@@ -1009,7 +1009,7 @@ do
 		["没有条件"] = { {}, false }, ["没有保存网络"] = { { network = false }, false },
 		["只有注释"] = { { domain_list = "# geosite:x\n\n" }, false }, ["只有 sing-box 的规则集"] = { { domain_list = "rule-set:remote:https://example.com/a.srs\nrs:local:/a.srs" }, false },
 		["端口加 sing-box 的规则集"] = { { port = "443", domain_list = "rule-set:remote:https://example.com/a.srs" }, false }, ["IP 都不支持"] = { { ip_list = "ext:a.dat:cn" }, false },
-		["部分支持"] = { { domain_list = "rs:local:/a.srs\ndomain:one.test" }, true },
+		["部分支持"] = { { domain_list = "rs:local:/a.srs\ndomain:one.test" }, true }, ["协议加 sing-box 的规则集"] = { { protocol = "bittorrent", domain_list = "rule-set:remote:https://example.com/a.srs" }, true },
 		["只有 UDP"] = { { network = "udp" }, true }, ["只有端口"] = { { port = "443" }, true }, ["只有协议"] = { { protocol = "bittorrent" }, true },
 		["只有协议，没有保存网络"] = { { protocol = "bittorrent", network = false }, true }, ["只有来源"] = { { source = "192.0.2.5" }, true }, ["只有入口"] = { { inbound = "socks" }, true },
 	}) do

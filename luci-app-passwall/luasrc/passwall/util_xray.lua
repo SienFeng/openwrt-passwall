@@ -1821,9 +1821,9 @@ function gen_config(var)
 						table.insert(rules, _rule)
 					end
 					-- 没有可用的域名和 IP 时，确实设了其他条件才输出，“TCP 和 UDP”不算条件：
-					-- 列表被清空、或者只有 Xray 不支持的写法时，规则不起作用，不能变成截走全部流量
-					local limited = rule.port or protocols or source or inbound_tag or network == "tcp" or network == "udp"
-					if not domains and not ip and limited and not unsupported then
+					-- 列表被清空、或者只有 Xray 不支持的写法时，规则不起作用，不能变成截走全部流量。限定了协议的规则一直按协议匹配
+					local limited = rule.port or source or inbound_tag or network == "tcp" or network == "udp"
+					if not domains and not ip and (protocols or limited and not unsupported) then
 						table.insert(rules, rule)
 					end
 				end
