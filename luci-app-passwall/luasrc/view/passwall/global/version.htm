@@ -112,6 +112,18 @@ local api = self.map.api
 		$("state").dataset.kind = kind || "";
 	}
 
+	// 检查和安装期间停用会启动另一项操作的按钮；Xray 过旧的版本始终停用
+	function setBusy(busy) {
+		$("refresh").disabled = $("update").disabled = busy;
+		$("list").querySelectorAll("button").forEach((b) => { b.disabled = busy || b.dataset.blocked === "1"; });
+	}
+
+	function parseResponse(response) {
+		if (response.status === 403) throw new Error('<%:Login has expired. Refresh the page and log in again.%>');
+		if (!response.ok) throw new Error();
+		return response.json();
+	}
+
 	function render() {
 		const latest = info.releases[0];
 		$("label").textContent = $("current").textContent = info.local_version;
@@ -139,10 +151,11 @@ local api = self.map.api
 			text.append(date);
 			btn.type = "button";
 			btn.className = "pwv-plain";
-			btn.textContent = '<%:Roll back%>';
-			btn.setAttribute("aria-label", '<%:Roll back%> ' + release.version);
+			btn.textContent = release.newer ? '<%:Update now%>' : '<%:Roll back%>';
+			btn.setAttribute("aria-label", btn.textContent + " " + release.version);
+			btn.dataset.blocked = release.need_xray ? "1" : "";
 			btn.disabled = !!release.need_xray;
-			btn.onclick = () => ask(release, true);
+			btn.onclick = () => ask(release, !release.newer);
 			li.append(text, btn);
 			return li;
 		}));
@@ -152,28 +165,27 @@ local api = self.map.api
 		if (checking || installing || target) return;
 		checking = true;
 		lastCheck = Date.now();
-		$("refresh").disabled = true;
+		setBusy(true);
 		setState('<%:Checking...%>');
 		try {
-			const response = await fetch(checkUrl, { cache: "no-store" });
-			const json = await response.json();
+			const json = await parseResponse(await fetch(checkUrl, { cache: "no-store" }));
 			if (json.code) throw new Error(json.error || "");
 			info = json;
 			render();
 		} catch (error) {
-			info = null;
-			$("update").hidden = $("xray").hidden = $("dot").hidden = true;
-			setState('<%:Get remote version info failed.%>', "bad");
+			// 保留上次的结果，仍可更新或回退
+			setState((error instanceof SyntaxError || error instanceof TypeError ? "" : error.message) || '<%:Get remote version info failed.%>', "bad");
 		}
 		checking = false;
-		$("refresh").disabled = false;
+		setBusy(false);
 	}
 
 	function ask(release, rollback) {
-		if (installing) return;
+		if (installing || checking) return;
 		target = release;
 		$("confirm-text").textContent = release.version + ": " +
 			'<%:PassWall will restart and the network may drop briefly. The current configuration is backed up first.%>' +
+			' <%:Unsaved changes on this page will be lost.%>' +
 			(rollback ? ' <%:The current configuration is kept, but older versions may not support newer settings.%>' : "");
 		$("actions").hidden = true;
 		$("confirm").hidden = false;
@@ -190,8 +202,7 @@ local api = self.map.api
 
 	async function call(url, options) {
 		const response = await fetch(url, Object.assign({ cache: "no-store" }, options));
-		if (!response.ok) throw new Error('<%:Update failed%>');
-		const json = await response.json();
+		const json = await parseResponse(response);
 		if (json.code) throw new Error(json.error || '<%:Update failed%>');
 		return json;
 	}
@@ -206,6 +217,7 @@ local api = self.map.api
 				json = await (await fetch(statusUrl + id + ".json?_=" + Date.now(), { cache: "no-store" })).json();
 			} catch (error) { continue; }
 			if (json.code === 0) return;
+			if (json.code === 3) throw new Error('<%:PassWall was updated, but the language package was not installed. Run a force update on the App Update page.%>');
 			if (json.code === 2) throw new Error('<%:Backup failed, nothing was installed.%>');
 			if (typeof json.code === "number") throw new Error('<%:Update failed%>');
 		}
@@ -220,8 +232,7 @@ local api = self.map.api
 		closeConfirm();
 		installing = true;
 		$("actions").hidden = true;
-		$("refresh").disabled = true;
-		$("list").querySelectorAll("button").forEach((b) => { b.disabled = true; });
+		setBusy(true);
 		window.addEventListener("beforeunload", leaving);
 		setState('<%:Downloading...%>');
 		let busy = false, downloading = true;
@@ -250,9 +261,8 @@ local api = self.map.api
 			downloading = false;
 			window.removeEventListener("beforeunload", leaving);
 			installing = false;
-			render();
 			$("actions").hidden = false;
-			$("refresh").disabled = false;
+			setBusy(false);
 			setState(error.message || '<%:Update failed%>', "bad");
 		}
 	}
@@ -269,7 +279,9 @@ local api = self.map.api
 	$("no").onclick = () => { closeConfirm(); $("refresh").focus(); };
 	$("yes").onclick = install;
 	document.addEventListener("click", (e) => {
-		if (!installing && !root.contains(e.target) && e.target.isConnected) toggle(false);
+		if (installing || root.contains(e.target) || !e.target.isConnected || $("panel").hidden) return;
+		closeConfirm();
+		toggle(false);
 	});
 	root.addEventListener("keydown", (e) => {
 		if (e.key === "Escape" && !installing && !$("panel").hidden) { closeConfirm(); toggle(false); $("toggle").focus(); }

@@ -52,7 +52,9 @@ eq("最新版本", r.remote_version, "26.12.26-102")
 eq("按内核选安装包", r.data.name, "23.05-24.10_luci-app-passwall_26.12.26.ipk")
 eq("语言包", r.i18n.name, "23.05-24.10_luci-i18n-passwall-zh-cn_26.12.26.ipk")
 eq("两个版本都可安装", count(digests), 4)
-eq("清单请求验证证书", requests[1]:find("k", 1, true) and requests[1]:match("^%-%a*k"), nil)
+eq("清单请求验证证书", (" " .. requests[1]):match("%s%-%a*k") or requests[1]:match("%-%-insecure"), nil)
+eq("清单请求只允许 HTTPS", requests[1]:find("--proto =https", 1, true) ~= nil, true)
+eq("新旧版本的标记", tostring(r.releases[1].newer) .. "," .. tostring(r.releases[2].newer), "true,false")
 
 apk = true
 eq("apk 系统", api.to_check_self().data.name, "25.12+_luci-app-passwall_26.12.26.apk")

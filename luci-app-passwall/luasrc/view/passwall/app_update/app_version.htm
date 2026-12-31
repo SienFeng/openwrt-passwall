@@ -120,7 +120,7 @@ local com = self.com
 				onRequestError(btn, json && json.error, true);
 			} else {
 				appInfoList[app] = json;
-				if (json.need_xray) {
+				if (json.has_update && json.need_xray) {
 					appInfoList[app] = undefined;
 					onRequestError(btn, '<%:Update Xray first. Required version:%> ' + json.need_xray, true);
 				} else if (json.has_update) {

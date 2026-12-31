@@ -56,7 +56,7 @@ url_test_node() (
 
 	set --
 	[ -n "${_type}" ] && {
-		if [ "${_type}" == "socks" ]; then
+		if [ "${_type}" = "socks" ]; then
 			# 防止socks节点密码包含 #、% 等字符，将地址和认证信息分开传递
 			_address=$(config_n_get "$node_id" address)
 			_port=$(config_n_get "$node_id" port)

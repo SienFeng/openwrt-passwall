@@ -1628,7 +1628,7 @@ end
 -- 版本清单带有安装包的校验值，因此必须验证 HTTPS 证书（curl_args 中的 -k 不适用）
 local function get_release_list()
 	local url = com[appname]:get_url()
-	local args = { "-sfL", "--connect-timeout 5", "--max-time 20", "--retry 1" }
+	local args = { "-sfL", "--proto =https", "--connect-timeout 5", "--max-time 20", "--retry 1" }
 	local gh_proxy = uci_get_c("@global_app[0]", "gh_proxy_url") or ""
 	local code, content
 	if gh_proxy ~= "" then
@@ -1654,6 +1654,7 @@ function to_check_self()
 		extension = ".ipk"
 	end
 
+	local local_version = get_version()
 	local xray_version = finded_com("xray") and get_app_version("xray") or ""
 	local releases, assets = {}, {}
 	for _, release in ipairs(get_release_list()) do
@@ -1676,17 +1677,17 @@ function to_check_self()
 			end
 			releases[#releases + 1] = {
 				version = release.tag_name, html_url = release.html_url, date = release.published_at,
-				notes = release.body, need_xray = need_xray, data = main, i18n = i18n_package
+				notes = release.body, need_xray = need_xray, data = main, i18n = i18n_package,
+				newer = compare_versions(local_version, "<", release.tag_name)
 			}
 		end
 	end
 	local latest = releases[1]
 	if not latest then
-		return {code = 1, local_version = get_version(), error = i18n.translate("Get remote version info failed.")}
+		return {code = 1, local_version = local_version, error = i18n.translate("Get remote version info failed.")}
 	end
 	cache_update_digests(appname, assets)
 
-	local local_version = get_version()
 	return {
 		code = 0, has_update = compare_versions(local_version, "<", latest.version),
 		local_version = local_version, remote_version = latest.version, xray_version = xray_version,

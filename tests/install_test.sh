@@ -8,7 +8,7 @@ total=0 failed=0
 check() { total=$((total + 1)); [ "$2" = "$3" ] || { failed=$((failed + 1)); echo "FAIL $1"; echo "  got:  $3"; echo "  want: $2"; }; }
 mkdir -p "$T/bin" "$T/etc/config" "$T/etc/passwall/rules" "$T/tmp/etc/passwall_tmp"
 echo conf > "$T/etc/config/passwall"; echo rule > "$T/etc/passwall/rules/direct_host"; echo 26.12.26-101 > "$T/tmp/etc/passwall_tmp/passwall_version"
-printf '#!/bin/sh\necho "$@" > "%s/args"\nexit $(cat "%s/rc")\n' "$T" "$T" > "$T/bin/opkg"
+printf '#!/bin/sh\ncase "$*" in *--help) [ -e "%s/oldapk" ] || echo " --force-reinstall"; exit 0 ;; esac\necho "$@" >> "%s/args"\ncase "$*" in *i18n*.ipk) exit $(cat "%s/rc_i18n") ;; esac\nexit $(cat "%s/rc")\n' "$T" "$T" "$T" "$T" > "$T/bin/opkg"
 cp "$T/bin/opkg" "$T/bin/apk"
 printf '#!/bin/sh\n[ "$1" = 60 ] || exec /bin/sleep "$@"\n' > "$T/bin/sleep"
 printf '#!/bin/sh\necho x\n' > "$T/bin/md5sum"
@@ -18,11 +18,12 @@ printf '#!/bin/sh\necho x >> "%s/ticks"\nprintf "203001010000%%02d\\n" "$(wc -l 
 printf '#!/bin/sh\ncase "$*" in "-f %s/status") ;; *) exec /bin/rm "$@" ;; esac\n' "$T" > "$T/bin/rm"
 chmod +x "$T/bin/"*
 sed "s#^ROOT=.*#ROOT=\"$T\"#; s#/tmp/luci-indexcache#$T/tmp/luci-indexcache#g; s#\"/tmp/etc/#\"$T/tmp/etc/#g" "$SRC" > "$T/run.sh"
-run() { mkdir -p "$T/work"; echo 26.12.26-101 > "$T/tmp/etc/passwall_tmp/passwall_version"; PATH="$T/bin:$PATH" sh "$T/run.sh" "$T/work" "$T/status" "$1" 0 2>/dev/null; cat "$T/status"; }
+run() { rm -f "$T/args"; mkdir -p "$T/work"; echo 26.12.26-101 > "$T/tmp/etc/passwall_tmp/passwall_version"; PATH="$T/bin:$PATH" sh "$T/run.sh" "$T/work" "$T/status" "$1" 0 2>/dev/null; cat "$T/status"; }
 
-echo 0 > "$T/rc"
+echo 0 > "$T/rc"; echo 0 > "$T/rc_i18n"
 check "安装成功" '{"code":0}' "$(run opkg)"
-check "opkg 允许重装和降级" "yes" "$(grep -q -- '--force-reinstall --force-downgrade' "$T/args" && echo yes)"
+check "opkg 主程序原地替换" "install --force-downgrade $T/work/luci-app-passwall.ipk" "$(sed -n 1p "$T/args")"
+check "opkg 语言包单独重装" "install --force-downgrade --force-reinstall $T/work/luci-i18n-passwall-zh-cn.ipk" "$(sed -n 2p "$T/args")"
 B=$(ls "$T/etc/passwall/backup/"*.tar.gz)
 check "备份内容" "conf rule 26.12.26-101" "$(mkdir "$T/x"; tar -xzf "$B" -C "$T/x"; echo $(cat "$T/x/etc/config/passwall" "$T/x/etc/passwall/rules/direct_host" "$T/x/passwall-version"))"
 check "备份不含旧备份" "" "$(tar -tzf "$B" | grep backup)"
@@ -30,8 +31,13 @@ check "备份仅所有者可读" "-rw-------" "$(ls -l "$B" | cut -c1-10)"
 check "成功后清除版本缓存" "" "$(ls "$T/tmp/etc/passwall_tmp")"
 check "apk 重装" '{"code":0}' "$(run apk)"
 check "apk 参数" "yes" "$(grep -q -- '--force-reinstall' "$T/args" && echo yes)"
+touch "$T/oldapk"; run apk > /dev/null
+check "旧 apk 不带不支持的参数" "" "$(grep -- '--force-reinstall' "$T/args")"
+echo 1 > "$T/rc_i18n"
+check "只有语言包失败" '{"code":3}' "$(run opkg)"
 echo 1 > "$T/rc"
 check "安装失败如实返回" '{"code":1}' "$(run opkg)"
+check "主程序失败后不动语言包" 1 "$(wc -l < "$T/args" | tr -d ' ')"
 for i in 1 2 3 4; do : > "$T/etc/passwall/backup/2020010100000$i-old.tar.gz"; done
 run opkg > /dev/null
 check "最多保留 3 份备份" 3 "$(ls "$T/etc/passwall/backup" | wc -l | tr -d ' ')"

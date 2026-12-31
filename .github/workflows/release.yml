@@ -3,7 +3,6 @@ name: Release
 on:
   push:
     branches: [release]
-    paths-ignore: ["docs/**", "**.md"]
 
 permissions:
   contents: read
@@ -20,6 +19,14 @@ jobs:
       min_xray: ${{ steps.v.outputs.min_xray }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: 确认工作流与默认分支一致
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          # 与默认分支不一致时，GitHub 会在最后一步拒绝发布，提前报错
+          git fetch -q --depth=1 origin "$DEFAULT_BRANCH"
+          git diff --exit-code --stat FETCH_HEAD HEAD -- .github/workflows ||
+            { echo "::error::请先把 .github/workflows 的改动合并到 $DEFAULT_BRANCH 分支"; exit 1; }
       - run: sudo apt-get update -q && sudo apt-get install -qy lua5.1
       - run: |
           for t in chain relay gen ui update subscribe haproxy; do lua5.1 tests/${t}_test.lua; done
@@ -29,7 +36,8 @@ jobs:
         run: |
           base=$(sed -n 's/^PKG_VERSION:=//p' luci-app-passwall/Makefile)
           min=$(sed -n 's/^local xray_min_version = "\(.*\)"/\1/p' luci-app-passwall/luasrc/passwall/util_xray.lua)
-          [ -n "$base" ] && [ -n "$min" ]
+          [ -n "$base" ]
+          [ -n "$min" ]
           echo "version=$base-$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
           echo "min_xray=$min" >> "$GITHUB_OUTPUT"
 
@@ -89,7 +97,7 @@ jobs:
       - run: |
           gh release list --exclude-drafts --exclude-pre-releases --limit 50 --json tagName -q '.[].tagName' > tags.txt
           echo '[]' > old.json
-          previous=$(head -1 tags.txt)
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" --jq '[.[] | select((.draft or .prerelease) | not) | select(any(.assets[]; .name == "versions.json"))][0].tag_name // empty')
           if [ -n "$previous" ]; then
             gh release download "$previous" -p versions.json -O old.json --clobber
             range="$previous..HEAD"
@@ -98,6 +106,5 @@ jobs:
           fi
           git log --no-merges --format='- %s' $range > notes.md
           python3 .github/scripts/make_versions.py "$GITHUB_REPOSITORY" "$VERSION" "$MIN_XRAY" notes.md packages old.json tags.txt versions.json
-          # 先建草稿并传完文件再公开，路由器不会看到缺文件的版本
-          gh release create "$VERSION" --draft --target "$GITHUB_SHA" --title "$VERSION" --notes-file notes.md packages/* versions.json
-          gh release edit "$VERSION" --draft=false --latest
+          # gh 会先建草稿、传完文件再公开，失败时删除草稿，路由器不会看到缺文件的版本
+          gh release create "$VERSION" --latest --target "$GITHUB_SHA" --title "$VERSION" --notes-file notes.md packages/* versions.json
