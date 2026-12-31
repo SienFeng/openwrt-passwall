@@ -12,6 +12,7 @@ util = require "luci.util"
 datatypes = require "luci.cbi.datatypes"
 jsonc = require "luci.jsonc"
 i18n = require "luci.i18n"
+chain = require "luci.passwall.chain"
 
 curl_args = { "-skfL", "--connect-timeout 3", "--retry 3", "-H 'Accept: */*'" }
 command_timeout = 300
@@ -2071,6 +2072,42 @@ function match_node_rule(name, rule)
 		end
 	end
 	return false
+end
+
+local function get_chain_section(id)
+	local section = uci_get_c(id)
+	if type(section) ~= "table" then return nil end
+	return (section[".type"] == "nodes" or section[".type"] == "socks") and section or nil
+end
+
+-- 校验节点的完整链路。node 可以是改写过的副本；front 为规则级前置或尚未保存的前置。
+-- 返回 true, nil, 完整路径；或 false, "missing"|"loop", 出错路径（均为 id 列表，最前一跳在首位）
+function check_chain(node, front)
+	local function get_node(id)
+		return id == node[".name"] and node or get_chain_section(id)
+	end
+	local ok, err, ids = chain.check(node[".name"], get_node, {
+		front = front,
+		members = function(group) return chain.members(group, get_batch_nodes) end
+	})
+	if ok then return true, nil, chain.path(node[".name"], get_node, front) end
+	return false, err, ids
+end
+
+-- 把路径转成可读文字，例如 "A -> B -> C"
+function get_chain_text(ids)
+	local names = {}
+	for i, id in ipairs(ids) do
+		local node = get_chain_section(id)
+		if not node then
+			names[i] = "?" .. id
+		elseif node[".type"] == "socks" then
+			names[i] = "Socks:" .. (node.port or "")
+		else
+			names[i] = node.remarks or id
+		end
+	end
+	return table.concat(names, " -> ")
 end
 
 local normal_nodes = {}

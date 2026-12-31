@@ -454,10 +454,8 @@ do
 						set = function(o, server)
 							uci_set(node_id, "preproxy_node", server)
 							o.newNodeId = server
-						end,
-						delete = function(o)
-							uci_del(node_id, "preproxy_node")
 						end
+						-- 找不到替代节点时保留引用，由生成配置时阻断，避免链路悄悄变短
 					}
 				end
 			end
@@ -2059,7 +2057,11 @@ local function update_node(manual)
 			domain_resolver_dns_https = sub_cfg.domain_resolver_dns_https
 			local map = { UseIPv4v6 = 1, UseIPv6v4 = 1, UseIPv4 = 1, UseIPv6 = 1 }
 			domain_strategy = (sub_cfg.domain_strategy and map[sub_cfg.domain_strategy]) and sub_cfg.domain_strategy or nil
-			preproxy_node_group = (sub_cfg.chain_proxy == "1") and valid_chain_node(sub_cfg.preproxy_node) or ""
+			if sub_cfg.chain_proxy == "1" and sub_cfg.preproxy_node and sub_cfg.preproxy_node ~= "" then
+				-- 前置节点可以是任意类型，也可以有自己的前置；失效时由生成配置时阻断
+				preproxy_node_group = sub_cfg.preproxy_node
+				chain_node_type = "front"
+			end
 			to_node_group = (sub_cfg.chain_proxy == "2") and valid_chain_node(sub_cfg.to_node) or ""
 			outbound_iface_group = (sub_cfg.chain_proxy == "3") and sub_cfg.outbound_iface or ""
 			chain_node_type = (outbound_iface_group ~= "") and "iface" or chain_node_type

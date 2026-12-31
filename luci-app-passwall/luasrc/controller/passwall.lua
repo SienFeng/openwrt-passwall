@@ -87,6 +87,7 @@ function index()
 	entry({"admin", "services", appname, "set_node"}, call("set_node")).leaf = true
 	entry({"admin", "services", appname, "copy_node"}, call("copy_node")).leaf = true
 	entry({"admin", "services", appname, "clear_all_nodes"}, call("clear_all_nodes")).leaf = true
+	entry({"admin", "services", appname, "chain_dependents"}, call("chain_dependents")).leaf = true
 	entry({"admin", "services", appname, "delete_select_nodes"}, call("delete_select_nodes")).leaf = true
 	entry({"admin", "services", appname, "reassign_group"}, call("reassign_group")).leaf = true
 	entry({"admin", "services", appname, "get_node"}, call("get_node")).leaf = true
@@ -623,6 +624,28 @@ function clear_all_nodes()
 	uci_save(true, true)
 end
 
+-- 列出以指定节点为前置的节点，供删除前提示
+function chain_dependents()
+	local selected, names = {}, {}
+	for id in (http.formvalue("ids") or ""):gmatch("[^,]+") do
+		selected[id] = true
+	end
+	uci_foreach("nodes", function(t)
+		if selected[t[".name"]] then return end
+		if selected[api.chain.front_id(t)] then
+			names[#names + 1] = t.remarks or t[".name"]
+		elseif t.protocol == "_shunt" then
+			for k, v in pairs(t) do
+				if type(k) == "string" and k:find("_proxy_tag$") and selected[v] then
+					names[#names + 1] = t.remarks or t[".name"]
+					break
+				end
+			end
+		end
+	end)
+	http_write_json(names)
+end
+
 function delete_select_nodes()
 	local ids = http.formvalue("ids") or ""
 	local redirect = http.formvalue("redirect")
@@ -653,15 +676,9 @@ function delete_select_nodes()
 	end
 
 	local function clear_chain_proxy(t)
-		local preproxy_removed = selected[t.preproxy_node]
-		local to_node_removed = selected[t.to_node]
-		if preproxy_removed then
-			uci_del(t[".name"], "preproxy_node")
-		end
-		if to_node_removed then
+		-- 前置节点的引用保留：清掉会让链路悄悄变短，保留则由生成配置时阻断并提示
+		if selected[t.to_node] then
 			uci_del(t[".name"], "to_node")
-		end
-		if preproxy_removed or to_node_removed then
 			uci_del(t[".name"], "chain_proxy")
 		end
 	end

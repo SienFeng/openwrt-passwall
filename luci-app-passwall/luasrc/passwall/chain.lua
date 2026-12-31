@@ -26,6 +26,18 @@ function relay_port(node)
 	return port and tonumber(tostring(port):match("%d+")) or nil
 end
 
+-- 负载均衡类节点的成员 id 列表；get_batch(node) 用于按组批量添加的节点
+function members(node, get_batch)
+	if node.node_add_mode == "batch" then return get_batch(node) end
+	local ids = {}
+	for _, option in ipairs({ "balancing_node", "urltest_node" }) do
+		local list = node[option] or {}
+		for _, id in ipairs(type(list) == "table" and list or { list }) do ids[#ids + 1] = id end
+	end
+	if node.fallback_node and node.fallback_node ~= "" then ids[#ids + 1] = node.fallback_node end
+	return ids
+end
+
 -- 节点测试使用的进程标记；不是测试时返回 nil
 function test_flag(flag)
 	flag = tostring(flag or "")

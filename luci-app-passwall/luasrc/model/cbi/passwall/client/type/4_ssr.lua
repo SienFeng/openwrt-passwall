@@ -65,4 +65,6 @@ o.default = 300
 o = s:option(Flag, "tcp_fast_open", "TCP " .. translate("Fast Open"), translate("Need node support required"))
 o.default = 0
 
+setfenv(loadfile("/usr/lib/lua/luci/model/cbi/passwall/client/include/chain_options.lua"), getfenv(1))(m, s)
+
 api.type_cbi_section(s1, s)

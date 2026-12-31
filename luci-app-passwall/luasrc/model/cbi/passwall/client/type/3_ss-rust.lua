@@ -71,4 +71,6 @@ end
 o = s:option(Value, "plugin_opts", translate("opts"))
 o:depends({ plugin_enabled = true })
 
+setfenv(loadfile("/usr/lib/lua/luci/model/cbi/passwall/client/include/chain_options.lua"), getfenv(1))(m, s)
+
 api.type_cbi_section(s1, s)

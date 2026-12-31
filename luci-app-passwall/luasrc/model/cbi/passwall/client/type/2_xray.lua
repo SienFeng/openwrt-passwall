@@ -896,7 +896,7 @@ if not load_shunt_options then
 	end
 	o:value("2", translate("Landing Node"))
 
-	o1 = s:option(ListValue, "preproxy_node", translate("Preproxy Node"), translate("Only support a layer of proxy."))
+	o1 = s:option(ListValue, "preproxy_node", translate("Preproxy Node"))
 	o1:depends({ chain_proxy = "1", hysteria2_realms = false })
 	o1.template = m:template_path("/cbi/nodes_listvalue")
 	o1.group = {}
@@ -928,6 +928,7 @@ if not load_shunt_options then
 			end
 		end
 	end
+	setfenv(loadfile("/usr/lib/lua/luci/model/cbi/passwall/client/include/chain_options.lua"), getfenv(1))(m, s, { option = o1 })
 end
 
 api.type_cbi_section(s1, s)

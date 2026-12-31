@@ -2132,3 +2132,21 @@ msgstr "显示全部行"
 
 msgid "The filter only hides rows on this page and changes nothing on the router. Select all skips hidden rows."
 msgstr "筛选只在本页隐藏行，不会改动路由器上的设置。全选会跳过隐藏行。"
+
+msgid "Traffic goes through the preproxy node first, then this node. A preproxy node can have its own preproxy node, with no limit on depth."
+msgstr "流量先经过前置节点，再到本节点。前置节点还可以有自己的前置节点，层数不限。"
+
+msgid "If the preproxy node does not support UDP, nodes based on UDP such as Hysteria2 and WireGuard cannot be used after it."
+msgstr "前置节点不支持 UDP 时，后面不能接 Hysteria2、WireGuard 等基于 UDP 的节点。"
+
+msgid "Saved path"
+msgstr "已保存的路径"
+
+msgid "Loop, blocked"
+msgstr "形成循环，已阻断"
+
+msgid "Missing node, blocked"
+msgstr "缺少节点，已阻断"
+
+msgid "These nodes use it as a preproxy node and will be blocked after deletion:"
+msgstr "以下节点以它为前置，删除后会被阻断："

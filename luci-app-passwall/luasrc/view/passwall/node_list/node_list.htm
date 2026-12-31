@@ -644,7 +644,9 @@ table td, .table .td {
 				window.location.href='<%=api.url("node_config")%>/' + cbi_id;
 				break;
 			case "del":
-				window.location.href = '<%=api.url("delete_select_nodes")%>' + "?redirect=1&ids=" + cbi_id;
+				confirm_chain_dependents([cbi_id]).then((ok) => {
+					if (ok) window.location.href = '<%=api.url("delete_select_nodes")%>' + "?redirect=1&ids=" + cbi_id;
+				});
 				break;
 			case "row_top":
 				let btn = a.btn;
@@ -746,6 +748,23 @@ table td, .table .td {
 		updateElement(selectAllBtn);
 	}
 
+	// 被删节点若是其他节点的前置，先列出会被阻断的节点；查询失败时不删除
+	async function confirm_chain_dependents(ids) {
+		try {
+			const response = await fetch('<%=api.url("chain_dependents")%>', {
+				method: 'POST',
+				body: new URLSearchParams({ ids: ids.join() })
+			});
+			if (!response.ok) throw new Error(response.status);
+			const names = Array.from(await response.json());
+			if (!names.length) return true;
+			return confirm("<%:These nodes use it as a preproxy node and will be blocked after deletion:%>\n\n" + names.join("\n"));
+		} catch (error) {
+			alert("<%:Error%>");
+			return false;
+		}
+	}
+
 	async function delete_select_nodes() {
 		const ids = [];
 		const visibleContainer = document.querySelector('#cbi-<%=appname%>-nodes > .cbi-tabcontainer[style*="display:block"], #cbi-<%=appname%>-nodes > .cbi-tabcontainer[style*="display: block"]');
@@ -761,6 +780,7 @@ table td, .table .td {
 			return;
 		}
 		if (!confirm('<%:Are you sure to delete select nodes?%>')) return;
+		if (!await confirm_chain_dependents(ids)) return;
 
 		const dom = document.getElementById('modal-mask');
 		dom.style.display = 'block';

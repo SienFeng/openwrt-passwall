@@ -301,7 +301,7 @@ o:value("3", translate("Outbound Interface"))
 
 local descrStr = "Chained proxy works only with Xray or Sing-box nodes.<br>"
 descrStr = descrStr .. "You can only use manual or imported nodes as chained nodes."
-descrStr = translate(descrStr) .. "<br>" .. translate("Only support a layer of proxy.")
+descrStr = translate(descrStr)
 
 o1 = s:option(ListValue, "preproxy_node", translate("Preproxy Node"))
 o1:depends({ ["chain_proxy"] = "1" })
@@ -311,7 +311,7 @@ o1.group = {}
 
 o2 = s:option(ListValue, "to_node", translate("Landing Node"))
 o2:depends({ ["chain_proxy"] = "2" })
-o2.description = descrStr
+o2.description = descrStr .. "<br>" .. translate("Only support a layer of proxy.")
 o2.template = m:template_path("/cbi/nodes_listvalue")
 o2.group = {}
 
@@ -324,9 +324,11 @@ for _, d in ipairs(iface) do
 end
 
 for k, v in pairs(nodes_table) do
-	if (v.type == "Xray" or v.type == "sing-box") and (not v.chain_proxy or v.chain_proxy == "") and v.add_mode ~= "2" then
+	if v.add_mode ~= "2" then
 		o1:value(v.id, v.remark)
 		o1.group[#o1.group+1] = (v.group and v.group ~= "") and v.group or translate("default")
+	end
+	if (v.type == "Xray" or v.type == "sing-box") and (not v.chain_proxy or v.chain_proxy == "") and v.add_mode ~= "2" then
 		o2:value(v.id, v.remark)
 		o2.group[#o2.group+1] = (v.group and v.group ~= "") and v.group or translate("default")
 	end

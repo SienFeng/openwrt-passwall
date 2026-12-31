@@ -1380,42 +1380,6 @@ function gen_config(var)
 			return default_outTag, last_insert_outbound
 		end
 
-		-- 供链路校验读取节点；起点可能是调用方改写过的副本，优先使用它
-		function gen_chain_reader(node)
-			return function(id)
-				if node and id == node[".name"] then return node end
-				local section = api.uci_get_c(id)
-				if type(section) ~= "table" then return nil end
-				return (section[".type"] == "nodes" or section[".type"] == "socks") and section or nil
-			end
-		end
-
-		function get_group_members(node)
-			if node.node_add_mode == "batch" then return api.get_batch_nodes(node) end
-			local members = {}
-			for _, option in ipairs({ "balancing_node", "urltest_node" }) do
-				local list = node[option] or {}
-				for _, id in ipairs(type(list) == "table" and list or { list }) do members[#members + 1] = id end
-			end
-			if node.fallback_node and node.fallback_node ~= "" then members[#members + 1] = node.fallback_node end
-			return members
-		end
-
-		-- 校验节点的完整链路，失败时写日志。front 为规则级前置。
-		function check_chain(node, front)
-			local get_node = gen_chain_reader(node)
-			local ok, err, ids = chain.check(node[".name"], get_node, { front = front, members = get_group_members })
-			if ok then return true end
-			local names = {}
-			for i, id in ipairs(ids) do
-				local n = get_node(id)
-				names[i] = n and (n.remarks or id) or string.format("%s(不存在)", id)
-			end
-			api.log(string.format("  - 节点【%s】的链式代理%s，已阻断：%s", node.remarks or node[".name"],
-				err == "loop" and "形成循环" or "缺少前置节点", table.concat(names, " -> ")))
-			return false
-		end
-
 		-- 让外部进程连接本地转发口，再由转发口经 front_tag 到达节点服务器；返回改写后的节点副本
 		function gen_relay(node, front_tag)
 			local server_port = chain.relay_port(node)
@@ -1472,7 +1436,12 @@ function gen_config(var)
 					front_id = proxy_table.front_id or chain.front_id(node)
 				end
 				if front_id then
-					if not check_chain(node, proxy_table.front_id) then return "blackhole" end
+					local ok, err, ids = api.check_chain(node, proxy_table.front_id)
+					if not ok then
+						api.log(string.format("  - 节点【%s】的链式代理%s，已阻断：%s", node.remarks or node[".name"],
+							err == "loop" and "形成循环" or "缺少前置节点", api.get_chain_text(ids)))
+						return "blackhole"
+					end
 					local is_native = node.type == "Xray" or node.type == "Socks"
 					-- 另一核心的节点由自己的进程处理自身的前置；规则级前置只有这里知道，须经转发口接入
 					if is_native or chain.is_external(node) or proxy_table.front_id then
