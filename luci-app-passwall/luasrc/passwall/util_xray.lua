@@ -1748,6 +1748,7 @@ function gen_config(var)
 							end
 						end
 					end
+					local unsupported = false -- 列表里有 Xray 不支持的写法
 					local domains = nil
 					if e.domain_list then
 						local domain_table = {
@@ -1760,8 +1761,8 @@ function gen_config(var)
 						string.gsub(e.domain_list, '[^' .. "\r\n" .. ']+', function(w)
 							w = api.trim(w)
 							if w == "" or w:find("#") == 1 then return end
-							if w:find("rule-set:", 1, true) == 1 or w:find("rs:") == 1 then return end
-							if w:find("ext:", 1, true) == 1 and not (e[".name"] == "GFW_Mode_List" and w == "ext:gfwlist.dat:all") then return end
+							if w:find("rule-set:", 1, true) == 1 or w:find("rs:") == 1 then unsupported = true return end
+							if w:find("ext:", 1, true) == 1 and not (e[".name"] == "GFW_Mode_List" and w == "ext:gfwlist.dat:all") then unsupported = true return end
 							table.insert(domains, w)
 							table.insert(domain_table.domain, w)
 						end)
@@ -1779,8 +1780,8 @@ function gen_config(var)
 						string.gsub(e.ip_list, '[^' .. "\r\n" .. ']+', function(w)
 							w = api.trim(w)
 							if w == "" or w:find("#") == 1 then return end
-							if w:find("rule-set:", 1, true) == 1 or w:find("rs:") == 1 then return end
-							if w:find("ext:", 1, true) == 1 then return end  -- Rule currently not support ext:
+							if w:find("rule-set:", 1, true) == 1 or w:find("rs:") == 1 then unsupported = true return end
+							if w:find("ext:", 1, true) == 1 then unsupported = true return end  -- Rule currently not support ext:
 							table.insert(ip, w)
 						end)
 						if #ip == 0 then ip = nil end
@@ -1819,7 +1820,10 @@ function gen_config(var)
 						_rule.ip = ip
 						table.insert(rules, _rule)
 					end
-					if not domains and not ip and (network ~= "" or rule.port) then
+					-- 没有可用的域名和 IP 时，确实设了其他条件才输出，“TCP 和 UDP”不算条件：
+					-- 列表被清空、或者只有 Xray 不支持的写法时，规则不起作用，不能变成截走全部流量
+					local limited = rule.port or protocols or source or inbound_tag or network == "tcp" or network == "udp"
+					if not domains and not ip and limited and not unsupported then
 						table.insert(rules, rule)
 					end
 				end

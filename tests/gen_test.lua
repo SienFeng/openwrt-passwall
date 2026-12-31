@@ -1002,6 +1002,25 @@ do
 	for _, r in ipairs(conf.route.rules) do if r.invert then found = r.outbound end end
 	eq("限定入口的反选规则", found, "R1:a")
 end
+-- 列表被清空或只有 Xray 不支持的写法时，规则一直不起作用，不能变成截走全部流量；确实设了条件的才生效
+do
+	core = "xray"
+	for name, case in pairs({
+		["没有条件"] = { {}, false }, ["没有保存网络"] = { { network = false }, false },
+		["只有注释"] = { { domain_list = "# geosite:x\n\n" }, false }, ["只有 sing-box 的规则集"] = { { domain_list = "rule-set:remote:https://example.com/a.srs\nrs:local:/a.srs" }, false },
+		["端口加 sing-box 的规则集"] = { { port = "443", domain_list = "rule-set:remote:https://example.com/a.srs" }, false }, ["IP 都不支持"] = { { ip_list = "ext:a.dat:cn" }, false },
+		["部分支持"] = { { domain_list = "rs:local:/a.srs\ndomain:one.test" }, true },
+		["只有 UDP"] = { { network = "udp" }, true }, ["只有端口"] = { { port = "443" }, true }, ["只有协议"] = { { protocol = "bittorrent" }, true },
+		["只有协议，没有保存网络"] = { { protocol = "bittorrent", network = false }, true }, ["只有来源"] = { { source = "192.0.2.5" }, true }, ["只有入口"] = { { inbound = "socks" }, true },
+	}) do
+		local r = with({ [".type"] = "shunt_rules", remarks = "one.test", network = "tcp,udp" }, case[1])
+		for k, v in pairs(r) do if v == false then r[k] = nil end end
+		local conf = gen({ a = native("a", front("b")), b = native("b"), R1 = r, s = shunt({ default_node = "a", R1 = "_direct" }) }, "s")
+		local found = false
+		for _, x in ipairs(conf.routing.rules) do found = found or x.outboundTag == "direct" end
+		eq("Xray 分流规则" .. name, found, case[2])
+	end
+end
 
 api.get_app_path = function(name) return "/usr/bin/" .. name end
 -- 服务端选用一个节点作出口：节点已不存在，或它自己还要经过其他节点时阻断，不能直连或少经过一跳
