@@ -120,9 +120,14 @@ local com = self.com
 				onRequestError(btn, json && json.error, true);
 			} else {
 				appInfoList[app] = json;
-				if (json.has_update && json.need_xray) {
+				if (json.need_xray) {
+					// 最新版本要求更新的 Xray，更新和强制更新都不可用
 					appInfoList[app] = undefined;
 					onRequestError(btn, '<%:Update Xray first. Required version:%> ' + json.need_xray, true);
+					if (!json.has_update) {
+						setButtonDisabled(btn, true);
+						btn.value = noUpdateText;
+					}
 				} else if (json.has_update) {
 					setButtonDisabled(btn, false);
 					btn.value = clickToUpdateText;
@@ -292,6 +297,8 @@ local com = self.com
 				onRequestError(checkBtn, code === 2 ? '<%:Backup failed, nothing was installed.%>' :
 					code === 3 ? '<%:NetPilot was updated, but the language package was not installed. Run a force update on the App Update page.%>' :
 					code === 4 ? '<%:The version has not changed. The package manager did not confirm a reinstallation.%>' :
+					code === 5 ? '<%:Another update is in progress. Please try again later.%>' :
+					code === 1 ? '<%:Update failed. See the runtime logs for the reason.%>' :
 					updateFailedText, true);
 				// 不是失败，不提示重试
 				if (code === 4) checkBtn.value = checkUpdateText;
@@ -322,14 +329,14 @@ local com = self.com
 		request.open('POST', url, true);
 		request.timeout = 300000;
 		request.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
-		request.onerror = request.ontimeout = function() { finishInstall(1); };
+		request.onerror = request.ontimeout = function() { finishInstall(-1); };
 		request.onload = function() {
 			if (finished) return;
 			var json;
 			try { json = JSON.parse(request.responseText); } catch (e) {}
 			if (request.status < 200 || request.status >= 300 || !json ||
 				typeof json.code !== 'number' || json.code) {
-				finishInstall(1);
+				finishInstall(-1);
 			}
 		};
 		request.send('token=' + encodeURIComponent(tokenStr) + '&task=install&id=' + encodeURIComponent(id) +
@@ -374,7 +381,7 @@ local com = self.com
 </style>
 
 <div class="cbi-value">
-	<label class="cbi-value-title">Passwall <%:Version%>
+	<label class="cbi-value-title">NetPilot <%:Version%>
 		<span class="app-version-sub"><span class="com_version" key="<%=api.appname%>"><%=translate("Null")%></span></span>
 	</label>
 	<div class="cbi-value-field">

@@ -12,7 +12,7 @@ api.util.trim = function(s) return (s:gsub("^%s*(.-)%s*$", "%1")) end
 getmetatable("").__mod = function(a, b) return a:format(unpack(type(b) == "table" and b or { b })) end
 package.loaded["luci.jsonc"].parse = function(text) local t = {}; for k, v in text:gmatch('"([^"]+)":"([^"]*)"') do t[k] = v end return t end
 local CLIENT = "luci-app-passwall/luasrc/model/cbi/passwall/client/"
-local real_loadfile = loadfile
+local real_loadfile, set_default_cbi = loadfile, api.set_default_cbi
 local failed, total = 0, 0
 local function eq(name, got, want)
 	total = total + 1
@@ -67,6 +67,8 @@ for file, t in pairs({ ["0_socks"] = "Socks", ["3_ss-rust"] = "SS-Rust", ["4_ssr
 	eq(t .. " 不含分流节点", f.preproxy_node.keys.s, nil)
 	eq(t .. " 选择前置节点后显示选项", H.encode(f.preproxy_node.deps), '[{"chain_proxy":"1"}]')
 end
+
+eq("SS-Rust 的加密方式存到生成配置时读取的选项", page("3_ss-rust", "SS-Rust", "n").ss_method.rewrite_option, "method")
 
 local f = page("0_socks", "Socks", "w")
 eq("显示完整路径且转义", f.preproxy_node.description:match("<b>(.*)</b>"), "A&lt;b> -> B -> W")
@@ -418,6 +420,40 @@ do
 	lost.n, lost.K1.node_lost = nil, api.jsonc.stringify({ [".name"] = "n", remarks = "旧节点" })
 	remove(lost)
 	eq("Socks 服务的节点原来就已丢失", blocked("@global[0]", "node") .. "," .. blocked("A1", "node") .. "," .. blocked("s", "R1"), "true,true,true")
+end
+
+-- 必填项按显示条件隐藏后不会提交：要能保存，并删掉原来的值；显示着却没有填的仍然不让保存
+do
+	local form, saved, missing
+	local cbi = { Map = {}, AbstractSection = {}, Table = {}, TextValue = {}, DynamicList = {}, DummyValue = {}, AbstractValue = {} }
+	-- 与 LuCI 的 cbi.lua 相同的判断
+	function cbi.AbstractValue:parse(section)
+		local value = self:formvalue(section)
+		if value and #value > 0 then saved = value elseif self.rmempty or self.optional then saved = "删除" elseif saved ~= value then missing = true end
+	end
+	local parse = api.jsonc.parse
+	package.loaded["luci.cbi"], package.loaded["luci.http"] = cbi, { formvalue = function(name) return form[name] end, getenv = function() end }
+	api.util.class = function(base) return setmetatable({}, { __index = base }) end
+	set_default_cbi()
+	local function save(name, deps, values, want)
+		form, saved, missing = values, "旧值", nil
+		api.jsonc.parse = function() return deps end
+		local o = setmetatable({ rmempty = false, formvalue = function() return form.x end, deplist2json = function() end }, { __index = cbi.AbstractValue })
+		o:parse("s")
+		eq("必填项：" .. name, (missing and "拒绝" or saved) .. "," .. tostring(o.rmempty), want .. ",false")
+	end
+	save("条件不满足", { { a = "1" } }, {}, "删除")
+	save("开关关闭", { { a = true } }, {}, "删除")
+	save("反向条件不满足", { { a = "", ["!reverse"] = true } }, {}, "删除")
+	save("所有条件都不满足", { { a = "1", b = "2" }, { c = false } }, { a = "1", c = "1" }, "删除")
+	save("条件满足但没有提交", { { a = "1" } }, { a = "1" }, "拒绝")
+	save("开关打开但没有提交", { { a = true, b = false } }, { a = "1", b = "0" }, "拒绝")
+	save("反向条件满足但没有提交", { { a = "", ["!reverse"] = true } }, { a = "n" }, "拒绝")
+	save("第二组条件满足但没有提交", { { a = "1" }, { c = false } }, {}, "拒绝")
+	save("显示着填了空值", { { a = "1" } }, { a = "1", x = "" }, "拒绝")
+	save("没有显示条件", {}, {}, "拒绝")
+	save("正常填写", { { a = "1" } }, { a = "1", x = "新值" }, "新值")
+	api.jsonc.parse, api.util.class = parse, nil
 end
 
 -- 更新面板和节点列表要兼容 Safari 15、Chrome 80：没有的接口只能可选调用，否则更新会一直停在“安装中”

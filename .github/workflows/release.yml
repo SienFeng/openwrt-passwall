@@ -1,4 +1,5 @@
-# 推送 release 分支后：测试 → 编译 → 全部成功才发布，路由器页面据此提示更新
+# 推送 release 分支后：测试 → 编译 → 全部成功才发布，路由器页面据此提示更新。
+# 安装包和发布流程没有变化时（例如只改了文档）只跑测试
 name: Release
 on:
   push:
@@ -17,19 +18,23 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       min_xray: ${{ steps.v.outputs.min_xray }}
+      previous: ${{ steps.changes.outputs.previous }}
+      publish: ${{ steps.changes.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - name: 确认工作流与默认分支一致
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           # 与默认分支不一致时，GitHub 会在最后一步拒绝发布，提前报错
-          git fetch -q --depth=1 origin "$DEFAULT_BRANCH"
+          git fetch -q origin "$DEFAULT_BRANCH"
           git diff --exit-code --stat FETCH_HEAD HEAD -- .github/workflows ||
             { echo "::error::请先把 .github/workflows 的改动合并到 $DEFAULT_BRANCH 分支"; exit 1; }
       - run: sudo apt-get update -q && sudo apt-get install -qy lua5.1
       - run: |
-          for t in chain relay gen ui update subscribe haproxy; do lua5.1 tests/${t}_test.lua; done
+          for t in chain relay gen ui update subscribe haproxy migrate backup; do lua5.1 tests/${t}_test.lua; done
           for t in shell install; do sh tests/${t}_test.sh; done
           python3 tests/versions_test.py
       - id: v
@@ -40,9 +45,24 @@ jobs:
           [ -n "$min" ]
           echo "version=$base-$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
           echo "min_xray=$min" >> "$GITHUB_OUTPUT"
+      - name: 与上一个发布版本比较
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 不用 on.push.paths：它只看这一次推送。与已发布的版本比较，首次推送、一次推送多个提交、上一次发布失败都不会漏发
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" --jq '[.[] | select((.draft or .prerelease) | not) | select(any(.assets[]; .name == "versions.json"))][0].tag_name // empty')
+          publish=true
+          if [ -n "$previous" ] && git diff --quiet "refs/tags/$previous" HEAD -- luci-app-passwall .github/scripts .github/workflows/release.yml; then
+            publish=false
+            echo "::notice::安装包与 $previous 相比没有变化，不发布"
+          fi
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
 
   build:
     needs: test
+    if: needs.test.outputs.publish == 'true'
     runs-on: ubuntu-26.04
     strategy:
       matrix:
@@ -52,13 +72,10 @@ jobs:
           - { arch: x86-64-SNAPSHOT, ver: "25.12+" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: 写入版本号和编译选项
+      - name: 写入修订号
         env:
           VERSION: ${{ needs.test.outputs.version }}
-        run: |
-          sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=${VERSION##*-}/" luci-app-passwall/Makefile
-          printf '%s\n' CONFIG_ALL_NONSHARED=n CONFIG_ALL_KMODS=n CONFIG_ALL=n CONFIG_AUTOREMOVE=n \
-            CONFIG_LUCI_LANG_zh_Hans=y CONFIG_LUCI_LANG_zh_Hant=y CONFIG_PACKAGE_luci-app-passwall=m > .config
+        run: sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=${VERSION##*-}/" luci-app-passwall/Makefile
       - uses: openwrt/gh-action-sdk@f5813d30eeef3534b58ac7e79c5d8842b6035434
         env:
           ARCH: ${{ matrix.arch }}
@@ -66,12 +83,13 @@ jobs:
       - name: 收集安装包
         env:
           VER: ${{ matrix.ver }}
+          VERSION: ${{ needs.test.outputs.version }}
         run: |
           mkdir upload
           find bin/packages/ -type f \( -name 'luci-app-passwall*' -o -name 'luci-i18n-passwall-zh-*' \) |
             while read -r f; do cp "$f" "upload/${VER}_$(basename "$f")"; done
           ls -l upload
-          [ "$(ls upload | wc -l)" = 3 ]
+          python3 .github/scripts/check_packages.py "$VERSION" upload/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages-${{ strategy.job-index }}
@@ -86,6 +104,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.test.outputs.version }}
       MIN_XRAY: ${{ needs.test.outputs.min_xray }}
+      PREVIOUS: ${{ needs.test.outputs.previous }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,24 +116,15 @@ jobs:
       - run: |
           gh release list --exclude-drafts --exclude-pre-releases --limit 50 --json tagName -q '.[].tagName' > tags.txt
           echo '[]' > old.json
-          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" --jq '[.[] | select((.draft or .prerelease) | not) | select(any(.assets[]; .name == "versions.json"))][0].tag_name // empty')
-          if [ -n "$previous" ]; then
-            gh release download "$previous" -p versions.json -O old.json --clobber
-            range="$previous..HEAD"
+          if [ -z "$PREVIOUS" ]; then
+            cp .github/first-release.md notes.md
           else
-            # 首次发布只列出本仓库的提交，从上游 26.12.26-1 之后算起；用提交号，标签被删除也不受影响
-            base=e32f9c4320fb316afb6c32cef9b5882f667a67f1
-            range=
-            if git merge-base --is-ancestor "$base" HEAD; then range="$base..HEAD"; fi
-          fi
-          if [ -n "$range" ]; then
+            gh release download "$PREVIOUS" -p versions.json -O old.json --clobber
+            range="refs/tags/$PREVIOUS..HEAD"
             # 合并上游只列一行，不逐条列出上游的提交；这类合并提交的说明要以 Merge upstream 开头
             git log --merges --grep='^Merge upstream' --format='- %s' "$range" > notes.md
             upstream=$(git log --merges --grep='^Merge upstream' --format=%P "$range" | cut -d' ' -f2)
             git log --no-merges --format='- %s' "$range" --not $upstream >> notes.md
-          else
-            # 历史中找不到基准时无法区分上游的提交，不列出
-            echo '- First release' > notes.md
           fi
           python3 .github/scripts/make_versions.py "$GITHUB_REPOSITORY" "$VERSION" "$MIN_XRAY" notes.md packages old.json tags.txt versions.json
           # gh 会先建草稿、传完文件再公开，失败时删除草稿，路由器不会看到缺文件的版本

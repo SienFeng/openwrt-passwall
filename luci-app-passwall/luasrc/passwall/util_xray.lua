@@ -714,7 +714,7 @@ function gen_config_server(node)
 		}
 	end
 
-	if node.fallback and node.fallback == "1" then
+	if settings and node.fallback == "1" and node.fallback_list then
 		local fallbacks = {}
 		for i = 1, #node.fallback_list do
 			local fallbackStr = node.fallback_list[i]

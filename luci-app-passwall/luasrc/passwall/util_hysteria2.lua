@@ -38,9 +38,13 @@ function gen_config_server(node)
 				password = node.hysteria2_obfs_password
 			}
 		} or nil,
+		-- 旧版本只有一个密码，没有用户；继续按密码认证，客户端才不用改
 		auth = users and {
 			type = "userpass",
 			userpass = users
+		} or node.hysteria2_auth_password and {
+			type = "password",
+			password = node.hysteria2_auth_password
 		} or nil,
 		bandwidth = (node.hysteria2_up_mbps or node.hysteria2_down_mbps) and {
 			up = node.hysteria2_up_mbps and node.hysteria2_up_mbps .. " mbps" or nil,

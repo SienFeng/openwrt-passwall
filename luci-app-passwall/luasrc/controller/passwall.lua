@@ -967,92 +967,129 @@ local backup_files = {
 }
 
 function create_backup()
-	local date = os.date("%y%m%d%H%M")
-	local tar_file = "/tmp/passwall-" .. date .. "-backup.tar.gz"
-	local version_file = "/tmp/passwall-version"
-	local version = api.get_version():match("^([^-]+)")
-	api.remove(tar_file)
-	fs.writefile(version_file, version .. "\n")
-	local cmd = "tar -czf " .. tar_file .. " " .. table.concat(backup_files, " ") .. " " .. "-C /tmp passwall-version"
-	luci.sys.call(cmd)
-	api.remove(version_file)
-	http.header("Content-Disposition", "attachment; filename=passwall-" .. date .. "-backup.tar.gz")
-	http.header("X-Backup-Filename", "passwall-" .. date .. "-backup.tar.gz")
+	if not luci.dispatcher.test_post_security() then return end
+	local files = {}
+	for _, file in ipairs(backup_files) do
+		if fs.access(file) then files[#files + 1] = file end
+	end
+	local dir = luci.sys.exec("mktemp -d /tmp/passwall_backup.XXXXXX"):match("%S+")
+	if not dir or #files == 0 then http.status(500, "Backup failed") return end
+	local tar_file = dir .. "/backup.tar.gz"
+	fs.writefile(dir .. "/passwall-version", (api.get_version():match("^([^-]+)") or "unknown") .. "\n")
+	local cmd = "tar -czf " .. tar_file .. " -C " .. dir .. " " .. table.concat(files, " ") .. " passwall-version 2>/dev/null"
+	local content = luci.sys.call(cmd) == 0 and fs.readfile(tar_file)
+	api.remove(dir)
+	if not content then http.status(500, "Backup failed") return end
+	local filename = "passwall-" .. os.date("%y%m%d%H%M") .. "-backup.tar.gz"
+	http.header("Content-Disposition", "attachment; filename=" .. filename)
+	http.header("X-Backup-Filename", filename)
 	http.prepare_content("application/octet-stream")
-	http.write(fs.readfile(tar_file))
-	api.remove(tar_file)
+	http.write(content)
 end
 
+-- 先写成新文件再替换，空间不足时原来的文件不受影响
+local function replace_file(source, target)
+	local new = target .. ".new"
+	local mode = fs.stat(target, "modedec") or (target:match("^/etc/config/") and 600 or 644)
+	if luci.sys.call("cp -f " .. source .. " " .. new .. " 2>/dev/null") == 0 and fs.chmod(new, mode) and fs.rename(new, target) then
+		return true
+	end
+	api.remove(new)
+end
+
+local function restore_archive(tar_file, temp_dir, type)
+	luci.sys.call("mkdir -p " .. temp_dir)
+	if luci.sys.call("tar -xzf " .. tar_file .. " -C " .. temp_dir .. " 2>/dev/null") ~= 0 then
+		return i18n.translate("The backup file is damaged.")
+	end
+	local version = (fs.readfile(temp_dir .. "/passwall-version") or ""):match("^%s*([%w._-]+)")
+	if version then
+		api.log(0, i18n.translatef("Backup created by PassWall %s.", version))
+	end
+	local restored = 0
+	for _, backup_file in ipairs(backup_files) do
+		local is_server_config = backup_file == "/etc/config/passwall_server"
+		if type == "all" or (type == "server") == is_server_config then
+			local temp_file = temp_dir .. backup_file
+			if not fs.access(temp_file) then
+				-- 26.9.26 及更早的版本，列表在这个位置
+				temp_file = temp_dir .. backup_file:gsub("^/etc/passwall/rules/", "/usr/share/passwall/rules/")
+			end
+			if fs.access(temp_file) then
+				if not replace_file(temp_file, backup_file) then
+					return i18n.translatef("Can't write %s.", backup_file)
+				end
+				restored = restored + 1
+			end
+		end
+	end
+	if restored == 0 then
+		return i18n.translate("The backup file does not contain the selected settings.")
+	end
+	-- 旧版本的备份要改成现在的写法
+	if luci.sys.call("lua /usr/share/passwall/migrate.lua >>/tmp/log/passwall.log 2>&1") ~= 0 then
+		api.log(0, i18n.translate("Failed to convert the settings of the older version. Please check the restored settings."))
+	end
+end
+
+-- 页面把文件分片依次上传：offset 是这一片的位置，size 是整个文件的大小
 function restore_backup()
-	local type = http.formvalue("type")
+	if not luci.dispatcher.test_post_security() then return end
+	local type, id, chunk = http.formvalue("type"), http.formvalue("id") or "", http.formvalue("chunk")
+	local offset, size = tonumber(http.formvalue("offset")), tonumber(http.formvalue("size"))
 	local result = { status = "error", message = "unknown error" }
 	local ok, err = pcall(function()
-		local filename = http.formvalue("filename")
-		local chunk = http.formvalue("chunk")
-		local chunk_index = tonumber(http.formvalue("chunk_index") or "-1")
-		local total_chunks = tonumber(http.formvalue("total_chunks") or "-1")
-		if not filename then
-			result = { status = "error", message = "Missing filename" }
+		if not (type == "all" or type == "client" or type == "server") or not id:match("^[%w_-]+$") or
+			not chunk or not offset or not size or size > 10 * 1024 * 1024 then
+			result.message = "Invalid request"
 			return
 		end
-		if not chunk then
-			result = { status = "error", message = "Missing chunk data" }
-			return
-		end
-		local file_path = "/tmp/" .. filename
 		local decoded = nixio.bin.b64decode(chunk)
 		if not decoded then
-			result = { status = "error", message = "Base64 decode failed" }
+			result.message = "Base64 decode failed"
 			return
 		end
-		local fp = io.open(file_path, "a+")
-		if not fp then
-			result = { status = "error", message = "Failed to open file: " .. file_path }
+		local file_path = "/tmp/passwall_restore." .. id
+		-- 第一片：清理以前中断的上传。之后的每一片必须接在上一片后面
+		if offset == 0 then api.remove("/tmp/passwall_restore.*") end
+		if (fs.stat(file_path, "size") or 0) ~= offset or offset + #decoded > size then
+			result.message = i18n.translate("The upload was interrupted. Please try again.")
 			return
 		end
-		fp:write(decoded)
-		fp:close()
-		if chunk_index + 1 == total_chunks then
-			uci:revert(c_config)
-			uci:revert(api.s_config)
-			luci.sys.call("echo '' > /tmp/log/passwall.log")
-			api.log(0, "PassWall " .. api.i18n.translate("Configuration file uploaded successfully…"))
-			local version_file = "passwall-version"
-			local version = luci.sys.exec("tar -xOf " .. file_path .. " " .. version_file .. " 2>/dev/null"):match("^%s*(.-)%s*$")
-			if version and version ~= "" then
-				api.log(0, api.i18n.translatef("Backup created by PassWall %s.", version))
-			end
-			local temp_dir = '/tmp/passwall_bak'
-			luci.sys.call("mkdir -p " .. temp_dir)
-			if luci.sys.call("tar -xzf " .. file_path .. " -C " .. temp_dir) == 0 then
-				for _, backup_file in ipairs(backup_files) do
-					local is_server_config = backup_file == "/etc/config/passwall_server"
-					if type == "all" or (type == "client" and not is_server_config) or (type == "server" and is_server_config) then
-						local temp_file = temp_dir .. backup_file
-						if fs.access(temp_file) then
-							luci.sys.call("cp -f " .. temp_file .. " " .. backup_file)
-						end
-					end
-				end
-				if type == "all" or type == "client" then
-					api.log(0, "PassWall " .. api.i18n.translate("Configuration restored successfully…"))
-					api.log(0, "PassWall " .. api.i18n.translate("Service restarting…") .. "\n")
-					api.sh_uci_set(c_config, "@global[0]", "flush_set", "1", true)
-					luci.sys.call('/etc/init.d/passwall restart > /dev/null 2>&1 &')
-				end
-				if type == "all" or type == "server" then
-					luci.sys.call('/etc/init.d/passwall_server restart > /dev/null 2>&1 &')
-				end
-				result = { status = "success", message = "Upload completed", path = file_path }
-			else
-				api.log(0, "PassWall " .. api.i18n.translate("Configuration file decompression failed, please try again!"))
-				result = { status = "error", message = "Decompression failed" }
-			end
-			api.remove(temp_dir)
+		local fp = io.open(file_path, "a")
+		local written = fp and fp:write(decoded)
+		if not (fp and fp:close() and written) then
 			api.remove(file_path)
-		else
-			result = { status = "success", message = "Chunk received" }
+			result.message = i18n.translatef("%s not enough space.", "/tmp")
+			return
 		end
+		if offset + #decoded < size then
+			result = { status = "success", message = "Chunk received" }
+			return
+		end
+
+		uci:revert(c_config)
+		uci:revert(api.s_config)
+		luci.sys.call("mkdir -p /tmp/log; echo '' > /tmp/log/passwall.log")
+		api.log(0, "PassWall " .. i18n.translate("Configuration file uploaded successfully…"))
+		local temp_dir = file_path .. ".d"
+		local message = restore_archive(file_path, temp_dir, type)
+		api.remove(temp_dir, file_path)
+		if message then
+			api.log(0, i18n.translate("Restore failed") .. ": " .. message)
+			result.message = message
+			return
+		end
+		if type ~= "server" then
+			api.log(0, "PassWall " .. i18n.translate("Configuration restored successfully…"))
+			api.log(0, "PassWall " .. i18n.translate("Service restarting…") .. "\n")
+			api.sh_uci_set(c_config, "@global[0]", "flush_set", "1", true)
+			luci.sys.call('/etc/init.d/passwall restart > /dev/null 2>&1 &')
+		end
+		if type ~= "client" then
+			luci.sys.call('/etc/init.d/passwall_server restart > /dev/null 2>&1 &')
+		end
+		result = { status = "success", message = "Upload completed" }
 	end)
 	if not ok then
 		result = { status = "error", message = tostring(err) }

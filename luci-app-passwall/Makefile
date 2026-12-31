@@ -7,9 +7,14 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-passwall
+# 修订号：1 是上游的发布，100 是自行编译，101 起是本仓库的发布（发布时自动写入）
 PKG_VERSION:=26.12.26
-PKG_RELEASE:=1
-PKG_PO_VERSION:=$(PKG_VERSION)
+PKG_RELEASE:=100
+PKG_PO_VERSION:=$(PKG_VERSION)-r$(PKG_RELEASE)
+# 21.02 到 23.05 的 luci.mk 不把修订号写进安装包版本，同一上游版本的两次发布会无法区分，在这里补上
+ifneq ($(shell grep -F 'VERSION:=$$(if $$(PKG_VERSION),$$(PKG_VERSION),$$(PKG_SRC_VERSION))' $(TOPDIR)/feeds/luci/luci.mk),)
+  PKG_VERSION:=$(PKG_PO_VERSION)
+endif
 
 PKG_CONFIG_DEPENDS:= \
 	CONFIG_PACKAGE_$(PKG_NAME)_Iptables_Transparent_Proxy \
@@ -161,6 +166,23 @@ define Package/$(PKG_NAME)/conffiles
 /etc/config/passwall
 /etc/config/passwall_server
 /etc/passwall/
+endef
+
+# 26.9.26 及更早的版本把用户的列表存在默认列表的位置。apk 升级时直接覆盖，不留备份，
+# 所以在替换文件之前把改过的搬到新位置（opkg 会留备份，由 uci-defaults 恢复）
+define Package/$(PKG_NAME)/preinst
+#!/bin/sh
+[ -z "$${IPKG_INSTROOT}" ] || exit 0
+[ -f /lib/apk/packages/luci-app-passwall.conffiles_static ] || exit 0
+while read -r file hash; do
+	list="/etc/passwall/rules/$${file##*/}"
+	case "$$file" in */passwall/rules/*) ;; *) continue ;; esac
+	[ -f "$$file" ] && [ ! -e "$$list" ] || continue
+	[ "$$(sha256sum "$$file" | cut -d ' ' -f 1)" = "$$hash" ] && continue
+	mkdir -p /etc/passwall/rules
+	cp "$$file" "$$list"
+done < /lib/apk/packages/luci-app-passwall.conffiles_static
+exit 0
 endef
 
 include $(TOPDIR)/feeds/luci/luci.mk

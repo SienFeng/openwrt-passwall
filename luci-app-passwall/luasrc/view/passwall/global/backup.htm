@@ -150,11 +150,12 @@ local api = map.api
 
 	function dl_backup(btn) {
 		fetch('<%= api.url("create_backup") %>', {
-			method: 'POST'
+			method: 'POST',
+			body: new URLSearchParams({ token: '<%=token%>' })
 		})
 		.then(response => {
 			if (!response.ok) {
-				throw new Error("备份失败！");
+				throw new Error(response.status === 403 ? '<%:Login has expired. Refresh the page and log in again.%>' : '<%:Backup failed%>');
 			}
 			const filename = response.headers.get("X-Backup-Filename");
 			if (!filename) {
@@ -214,6 +215,11 @@ local api = map.api
 			fileInput.value = "";
 			return;
 		}
+		if (!file.size) {
+			alert("<%:The backup file is damaged.%>");
+			fileInput.value = "";
+			return;
+		}
 		const maxSize = 10 * 1024 * 1024; // 10MB
 		if (file.size > maxSize) {
 			alert("<%:File size exceeds 10MB limit.%>");
@@ -236,40 +242,53 @@ local api = map.api
 			let chunkSize = Math.floor(targetByteSize * 4 / 3);
 			chunkSize = chunkSize + (4 - (chunkSize % 4)) % 4;
 			const totalChunks = Math.ceil(base64Data.length / chunkSize);
+			const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+			const uploadBtn = document.getElementById("upload-btn");
 			let currentChunk = 0;
+			uploadBtn.disabled = true;
+
+			function uploadFailed(message) {
+				uploadBtn.disabled = false;
+				uploadBtn.value = "<%:UL Restore%>";
+				alert('<%:Restore failed%>: ' + message);
+			}
 
 			function sendNextChunk() {
 				if (currentChunk < totalChunks) {
 					const chunk = base64Data.substring(currentChunk * chunkSize, (currentChunk + 1) * chunkSize);
 					const xhr = new XMLHttpRequest();
-					xhr.open("POST", '<%=api.url("restore_backup")%>?type=' + type, true);
+					xhr.open("POST", '<%=api.url("restore_backup")%>', true);
 					xhr.onreadystatechange = function () {
 						if (xhr.readyState === 4) {
 							if (xhr.status === 200) {
-								const resp = JSON.parse(xhr.responseText);
+								let resp = {};
+								try { resp = JSON.parse(xhr.responseText) || {}; } catch (e) {}
 								if (resp.status === "success") {
 									currentChunk++;
-									document.getElementById("upload-btn").value = "Uploading... " + Math.floor((currentChunk / totalChunks) * 100) + "%";
+									uploadBtn.value = '<%:Uploading...%> ' + Math.floor((currentChunk / totalChunks) * 100) + "%";
 									sendNextChunk();
 								} else {
-									alert("Upload error: " + resp.message);
-									document.getElementById("upload-btn").value = "<%:UL Restore%>";
+									uploadFailed(resp.message || '<%:Unexpected error%>');
 								}
+							} else if (xhr.status === 403) {
+								uploadFailed('<%:Login has expired. Refresh the page and log in again.%>');
 							} else {
-								alert("Upload failed with status " + xhr.status);
-								document.getElementById("upload-btn").value = "<%:UL Restore%>";
+								uploadFailed(xhr.status ? "HTTP " + xhr.status : '<%:Unexpected error%>');
 							}
 						}
 					};
 					const formData = new FormData();
-					formData.append("filename", file.name);
+					formData.append("token", '<%=token%>');
+					formData.append("type", type);
+					formData.append("id", id);
 					formData.append("chunk", chunk);
-					formData.append("chunk_index", currentChunk);
-					formData.append("total_chunks", totalChunks);
+					formData.append("offset", currentChunk * chunkSize / 4 * 3);
+					formData.append("size", file.size);
 					xhr.send(formData);
 				} else {
 					//alert("Upload completed.");
-					document.getElementById("upload-btn").value = "<%:UL Restore%>";
+					uploadBtn.disabled = false;
+					uploadBtn.value = "<%:UL Restore%>";
 					if (type === "server") {
 						window.location.href = '<%=api.url("server")%>';
 					} else {

@@ -17,25 +17,13 @@ boot() {
 	boot_func >/dev/null 2>&1 &
 }
 
+# 同时只执行一个操作，其余的排队等待；服务进程不能继承锁，否则锁不会释放
 run_locked() {
-	local action enabled
+	local action
 	mkdir -p /var/lock || return 1
 	{
-		case "$1" in
-			start) flock -xn 9 || return 0 ;;
-			stop) flock -x 9 || return 1 ;;
-			restart)
-				flock -xn 9 || {
-					config_load passwall_server
-					config_get_bool enabled global enable 0
-					[ "$enabled" = "1" ] && return 0
-					flock -x 9 || return 1
-				}
-				set -- stop start
-			;;
-		esac
+		flock -x 9 || return 1
 		for action in "$@"; do
-			# Do not pass the lock to background server processes.
 			lua /usr/lib/lua/luci/passwall/server_app.lua "$action" 9>&- || return $?
 		done
 	} 9>/var/lock/passwall_server.lock
@@ -50,7 +38,7 @@ stop() {
 }
 
 restart() {
-	run_locked restart
+	run_locked stop start
 }
 
 reload() {

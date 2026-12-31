@@ -9,18 +9,10 @@ if [ -e "/etc/config/ucitrack" ]; then
 EOF
 fi
 
-# Migrate server sections from the old `user` section type. New user entries
-# also use `user`, so only sections with a server `type` option are renamed.
-for sid in $(uci -q show passwall_server | sed -n 's/^passwall_server\.\([^.=]*\)=user$/\1/p'); do
-	if [ -n "$(uci -q get "passwall_server.${sid}.type")" ]; then
-		uci -q set "passwall_server.${sid}=server"
-	fi
-done
-for sid in $(uci -q show passwall_server | sed -n 's/^passwall_server\.\([^.=]*\)\.protocol=dokodemo-door$/\1/p'); do
-	uci -q set "passwall_server.${sid}.protocol=tunnel"
-done
-
-uci -q commit passwall_server
+# 旧版本自己管理服务端的防火墙规则，现在由系统防火墙放行，不再需要
+if uci -q delete firewall.passwall_server; then
+	uci -q commit firewall
+fi
 
 rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
 rm -rf /tmp/luci-modulecache/

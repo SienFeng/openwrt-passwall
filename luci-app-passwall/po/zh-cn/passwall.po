@@ -229,6 +229,66 @@ msgstr "订阅:【%s】以下节点手工设置过链式代理，更新后无法
 msgid "%s and others, %d in total"
 msgstr "%s 等 %d 个"
 
+msgid "Another update is in progress. Please try again later."
+msgstr "另一个更新正在进行，请稍后再试。"
+
+msgid "Update failed. See the runtime logs for the reason."
+msgstr "更新失败，原因见“运行日志”。"
+
+msgid "This file has no verification data. Please check for updates again."
+msgstr "没有这个文件的校验信息，请重新检查更新。"
+
+msgid "NetPilot was not updated to %s: another update is in progress."
+msgstr "NetPilot 没有更新到 %s：另一个更新正在进行。"
+
+msgid "NetPilot was not updated to %s: the configuration backup failed."
+msgstr "NetPilot 没有更新到 %s：备份配置失败。"
+
+msgid "NetPilot was not updated to %s: the version has not changed."
+msgstr "NetPilot 没有更新到 %s：版本没有变化。"
+
+msgid "NetPilot was updated to %s, but the language package was not installed."
+msgstr "NetPilot 已更新到 %s，但语言包没有装上。"
+
+msgid "Failed to update NetPilot to %s. The installed version is now %s."
+msgstr "NetPilot 更新到 %s 失败，现在安装的版本是 %s。"
+
+msgid "unknown"
+msgstr "未知"
+
+msgid "These files are incomplete. Free up storage space, then run a force update:"
+msgstr "这些文件没有写完整，请清理存储空间后强制更新："
+
+msgid "Failed to convert the settings of the older version. Free up storage space, then run a force update: %s"
+msgstr "转换旧版设置失败，请清理存储空间后强制更新：%s"
+
+msgid "Failed to convert the settings of the older version. Please check the restored settings."
+msgstr "转换旧版设置失败，请检查还原后的设置。"
+
+msgid "Backup failed"
+msgstr "备份失败"
+
+msgid "Restore failed"
+msgstr "还原失败"
+
+msgid "Uploading..."
+msgstr "上传中"
+
+msgid "The backup file is damaged."
+msgstr "备份文件已损坏。"
+
+msgid "The backup file does not contain the selected settings."
+msgstr "备份文件里没有所选的设置。"
+
+msgid "The upload was interrupted. Please try again."
+msgstr "上传中断，请重新上传。"
+
+msgid "Can't write %s."
+msgstr "无法写入 %s。"
+
+msgid "Saved by an older version. Only used when no user is selected."
+msgstr "由旧版本保存，仅在没有选择用户时使用。"
+
 msgid "Pass Wall"
 msgstr "PassWall"
 

@@ -1083,5 +1083,49 @@ for _, c in ipairs({ "xray", "sing-box" }) do
 	end
 end
 
+-- 真实的服务端启动脚本：返回按顺序执行的命令
+local function run_servers(sections, action)
+	H.load(sections)
+	H.calls = {}
+	setfenv(assert(loadfile("luci-app-passwall/luasrc/passwall/server_app.lua")), setmetatable({ arg = { action or "start" },
+		io = { open = function() return { write = function() end, close = function() end } end } }, { __index = _G }))()
+	return H.calls
+end
+local function find_call(calls, text)
+	for i, cmd in ipairs(calls) do if cmd:find(text, 1, true) then return i, cmd end end
+	return nil
+end
+local CLEAN = "pgrep -f '^/tmp/etc/passwall_server/bin/' | xargs -r kill -9"
+local ENABLED = { [".type"] = "global", enable = "1" }
+local socks = { [".type"] = "server", enable = "1", remarks = "S", type = "Socks", port = "1080", auth = "1", user = "u1" }
+local person = { [".type"] = "user", username = "me", password = "a b;$(id)'c" }
+local calls = run_servers({ ["@global[0]"] = ENABLED, srv = socks, u1 = person })
+local start_at, command = find_call(calls, "/microsocks_srv -i")
+eq("启动前先结束上次留下的服务端进程", (find_call(calls, CLEAN) or 99) < (start_at or 0), true)
+eq("用户名和密码作为一个参数传入", command and command:find("-u " .. api.util.shellquote("me") .. " -P " .. api.util.shellquote(person.password), 1, true) ~= nil, true)
+calls = run_servers({ ["@global[0]"] = { [".type"] = "global", enable = "0" }, srv = socks, u1 = person })
+eq("总开关关闭时也结束留下的进程，且不启动", tostring(find_call(calls, CLEAN) ~= nil) .. tostring(find_call(calls, "/microsocks_srv -i")), "truenil")
+eq("停止时结束进程", find_call(run_servers({}, "stop"), CLEAN) ~= nil, true)
+-- 一个服务端的设置不完整，不能让其他服务端都启动不了
+for name, broken in pairs({
+	["Trojan 没有用户但设置了回落"] = { protocol = "trojan", fallback = "1", fallback_list = { "80" } },
+	["VLESS 开启回落但没有填写"] = { protocol = "vless", fallback = "1", users = { "u1" } },
+}) do
+	local first = with(broken, { [".type"] = "server", enable = "1", remarks = "A", type = "Xray", port = "8443" })
+	local ok, result = pcall(run_servers, { ["@global[0]"] = ENABLED, a = first, srv = socks, u1 = person })
+	eq(name .. "：其他服务端照常启动", ok and find_call(result, "/microsocks_srv -i") ~= nil or result, true)
+end
+-- sing-box 转发服务端：同时转发 TCP 和 UDP 时不能写 network，否则 sing-box 拒绝启动
+for value, want in pairs({ ["tcp,udp"] = "没有", tcp = '"tcp"', udp = '"udp"' }) do
+	H.load({})
+	local conf = require("luci.passwall.util_sing-box").gen_config_server({ [".name"] = "srv", type = "sing-box", protocol = "direct", port = "8443", d_protocol = value, d_address = "192.0.2.9", d_port = "53" })
+	eq("sing-box 转发协议 " .. value, H.encode(conf.inbounds[1].network or "没有"):gsub('^"没有"$', "没有"), want)
+end
+-- Hysteria2 服务端：旧版本只有一个密码，没有用户。继续使用原来的密码，客户端不用改
+local function hy2_auth(server) H.load({ u1 = person }); return H.encode(require("luci.passwall.util_hysteria2").gen_config_server(with(server, { port = "8443" })).auth or "没有") end
+eq("Hysteria2 服务端沿用旧版本的密码", hy2_auth({ hysteria2_auth_password = "old" }), '{"password":"old","type":"password"}')
+eq("  选择了用户时不再使用", hy2_auth({ hysteria2_auth_password = "old", users = { "u1" } }), H.encode({ type = "userpass", userpass = { me = person.password } }))
+eq("  都没有时不变", hy2_auth({}), '"没有"')
+
 print(("gen_test: %d 项，失败 %d"):format(total, failed))
 os.exit(failed == 0 and 0 or 1)
