@@ -24,13 +24,14 @@ api.get_network_devices, api.get_singbox_tags, api.get_app_version = function() 
 local query = {}
 local http = { getenv = function(name) return name == "REQUEST_METHOD" and (query["cbi.submit"] and "POST" or "GET") or nil end, formvalue = function(name) return query[name] end }
 package.preload["luci.http"] = function() return http end
+local function load_page(path) return assert(real_loadfile((path:gsub("^/usr/lib/lua/luci/model/cbi/passwall/client/", CLIENT)))) end
 -- form：页面上正在提交的值；preview：预览的参数
 local function page(file, type_name, id, form, preview)
 	local fields = {}
 	query = form and { ["cbi.submit"] = "1" } or preview or {}
 	local s
 	s = { section = id, type_name = type_name, fields = fields, option = function(_, _, name, title, desc)
-		local o = { title = title, description = desc, keys = {}, labels = {}, keylist = {}, deps = {}, section = s }
+		local o = { title = title, description = desc, keys = {}, labels = {}, keylist = {}, deps = {}, section = s, option = name }
 		function o:value(k, v) self.keylist[#self.keylist + 1] = k; self.keys[k], self.labels[k] = true, v end
 		function o:depends(d) self.deps[#self.deps + 1] = d end
 		function o.validate(self, v) return self.keys[v] and v or nil end
@@ -39,11 +40,12 @@ local function page(file, type_name, id, form, preview)
 		fields[name] = o
 		return o
 	end }
-	local m = { api = api, get = function(_, sid, option) return api.uci_get_c(sid, option) end, template_path = function(_, p) return p end }
+	-- 预览分流协议时，规则表的选项也记在 fields 里
+	local m = { api = api, get = function(_, sid, option) return api.uci_get_c(sid, option) end, template_path = function(_, p) return p end,
+		foreach = function(_, t, fn) api.uci_foreach_c(t, fn) end, section = function() return s end, appendTemplate = function(_, _, data) return data or {} end }
 	local type_field = { value = function() end }
-	local env = setmetatable({ arg = { id }, api = api, user_list = {}, translate = function(x) return x end, NamedSection = function() return s end,
-		loadfile = function(p) return assert(real_loadfile((p:gsub("^/usr/lib/lua/luci/model/cbi/passwall/client/", CLIENT)))) end }, { __index = _G })
-	setfenv(assert(real_loadfile(CLIENT .. "type/" .. file .. ".lua")), env)(m, { fields = { type = type_field }, val = { type = type_name }, sectiontype = "nodes" })
+	local env = setmetatable({ arg = { id }, api = api, user_list = {}, translate = function(x) return x end, NamedSection = function() return s end, luci = { http = http }, loadfile = load_page }, { __index = _G })
+	setfenv(assert(real_loadfile(CLIENT .. "type/" .. file .. ".lua")), env)(m, { section = id, option = function(_, ...) return s:option(...) end, fields = { type = type_field }, val = { type = type_name }, sectiontype = "nodes" })
 	return fields
 end
 
@@ -195,11 +197,12 @@ eq("前置节点的分组与选项一一对应", #proxy_tag.group, proxy_tag.cou
 eq("节点列表本身不受影响", #api.get_node_list().normal_list, 1)
 
 -- 主页、访问控制、Socks 服务和订阅组设置：保留引用的节点已删除时同样如实显示，保存其他设置时不能清掉
-local function whole_page(file, id)
+local function whole_page(file, id, preview)
 	local sections = {}
+	query = preview or {}
 	local function section(_, _, name)
 		local fields = {}
-		local s = { section = name, fields = fields, tab = function() end }
+		local s = { section = name, fields = fields, tab = function() end, tab_names = {} }
 		function s.option(_, _, option)
 			local o = { keylist = {}, labels = {}, deps = {}, option = option, section = s }
 			function o:value(k, v) self.keylist[#self.keylist + 1] = k; self.labels[k] = v or k end
@@ -213,11 +216,14 @@ local function whole_page(file, id)
 		sections[name] = fields
 		return s
 	end
-	local env = { arg = { id }, translate = function(x) return x end, translatef = function(x) return x end, luci = { http = { redirect = function() end } } }
-	for _, name in ipairs({ "NamedSection", "TypedSection", "Flag", "Value", "ListValue", "DynamicList", "MultiValue", "DummyValue", "HideValue", "TextValue" }) do env[name] = { write = function() end } end
+	local env = { arg = { id }, translate = function(x) return x end, translatef = function(x) return x end, luci = { http = { redirect = function() end, formvalue = http.formvalue } }, loadfile = load_page }
+	for _, name in ipairs({ "NamedSection", "TypedSection", "Flag", "Value", "ListValue", "DynamicList", "MultiValue", "DummyValue", "HideValue", "TextValue", "Table" }) do env[name] = { write = function() end } end
 	env.Map = function() return { api = api, get = function(_, sid, option) return api.uci_get_c(sid, option) end, foreach = function(_, t, fn) api.uci_foreach_c(t, fn) end,
-		set = function(_, ...) api.uci_set_c(...) end, template_path = function(_, p) return p end, appendTemplate = function() end, section = section } end
+		set = function(_, ...) api.uci_set_c(...) end, template_path = function(_, p) return p end, appendTemplate = function(_, _, data) return data or {} end, section = section } end
 	setfenv(assert(real_loadfile(CLIENT .. file .. ".lua")), setmetatable(env, { __index = _G }))()
+	local rules
+	for _, fields in pairs(sections) do if fields._node then rules = fields end end
+	sections.rules = rules
 	return sections
 end
 api.set_default_cbi, api.return_map, api.url = function() end, function() end, function() return "" end
@@ -245,6 +251,42 @@ local field = whole_page("global").socks.node
 eq("已删除的节点不会成为默认值", field.keylist[1] .. " " .. tostring((table.concat(field.group, ",") .. ","):find("^,") or table.concat(field.group, ","):find(",,", 1, true)), "a nil")
 
 for _, name in ipairs({ "acl_config", "socks_config", "node_subscribe_config" }) do eq(name .. " 要编辑的部分已不存在时不报错", pcall(whole_page, name, "gone"), true) end
+
+-- 在主页和访问控制里选中分流节点时先预览：显示它的规则，规则里已删除的节点照样列出；预览不改动配置
+do
+	conf.s = { type = "Xray", protocol = "_shunt", remarks = "S", default_node = "a", R1 = "t", R1_proxy_tag = "a", R2 = "a", R2_proxy_tag = "t" }
+	conf.R1, conf.R2 = { [".type"] = "shunt_rules", remarks = "r1" }, { [".type"] = "shunt_rules", remarks = "r2" }
+	H.load(conf)
+	for _, option in ipairs({ "R1", "R2_proxy_tag" }) do api.save_lost_node("s", option, { [".name"] = "t", remarks = "T" }) end
+	for _, id in ipairs({ "@global[0]", "acl1" }) do api.save_lost_node(id, "node", api.uci_get_c("x")) end
+	api.uci_del_c("x")
+	for file, id in pairs({ global = "@global[0]", acl_config = "acl1" }) do
+		eq(file .. " 选中已删除的节点时没有规则", whole_page(file, id).rules, nil)
+		local before = H.encode(api.uci_get_c("s"))
+		local sections = whole_page(file, id, { pw_node = "s" })
+		eq(file .. " 预览分流节点", sections[id].node:cfgvalue(id) .. " " .. labels(sections[id].node), "s x=Deleted node: X")
+		eq("  规则里已删除的节点", labels(sections.rules._node) .. " " .. labels(sections.rules._proxy_tag), "t=Deleted node: T t=Deleted node: T")
+		eq("  不改动配置", api.uci_get_c(id, "node") .. " " .. tostring(H.encode(api.uci_get_c("s")) == before), "x true")
+		eq("  不能预览普通节点", whole_page(file, id, { pw_node = "a" })[id].node:cfgvalue(id), "x")
+	end
+end
+-- 编辑页切换协议时也是预览：换成分流再换回来，已保存的前置和落地都在；新建的节点还没有类型
+for file, t in pairs({ ["1_sing-box"] = "sing-box", ["2_xray"] = "Xray" }) do
+	H.load({ n = node(t, { protocol = "vmess", remarks = "N", chain_proxy = "1", preproxy_node = "x", to_node = "y" }), a = node(t, { protocol = "vmess", remarks = "A" }), new = { group = "g" },
+		s = { type = t, protocol = "_shunt", remarks = "S", default_node = "x", default_proxy_tag = "a" }, R1 = { [".type"] = "shunt_rules", remarks = "r1" } })
+	f = page(file, t, "n", nil, { pw_protocol = "_shunt" })
+	eq(t .. " 从普通节点预览分流", tostring(f._node ~= nil) .. " " .. tostring(f.preproxy_node), "true nil")
+	eq("  没有已删除的节点", tostring(f._node.keys.x) .. tostring(f._node.keys.a), "niltrue")
+	f = page(file, t, "n", nil, { pw_protocol = "vless" })
+	eq("  换成其他协议时前置和落地还在", tostring(f.preproxy_node.labels.x) .. " " .. tostring(f.to_node.labels.y), "Deleted node: x Deleted node: y")
+	f = page(file, t, "s")
+	eq("  已保存的分流节点", tostring(f._node.labels.x), "Deleted node: x")
+	f = page(file, t, "s", nil, { pw_protocol = "vmess" })
+	eq("  从分流预览普通协议", tostring(f._node) .. " " .. tostring(f.preproxy_node.keys.a) .. " " .. tostring(f.preproxy_node.description:find("Saved path", 1, true)), "nil true nil")
+	f = page(file, t, "new")
+	eq("  新建的节点", tostring(f.preproxy_node:validate("a", "new")) .. " " .. tostring(f.to_node:validate("a", "new")), "a a")
+end
+f = page("0_socks", "Socks", "new"); eq("新建的 Socks 节点", f.preproxy_node:validate("a", "new"), "a")
 
 -- 订阅组改名：节点的分组、按组批量添加的设置、已删除节点的记录都要跟着改，否则分组变空、重新订阅后找不回原节点
 for file, name in pairs({ node_subscribe_config = "sub1", node_subscribe = "subscribe_list" }) do
