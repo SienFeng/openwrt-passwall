@@ -92,6 +92,8 @@ function gen_config(var)
 			node.tls_serverName = node.address
 		end
 		node.hysteria2_hop = nil
+		-- 转发口可能晚于本进程就绪，首次使用时再连接，避免启动即退出
+		node.hysteria2_lazy_start = "1"
 	end
 	local server_host = var["server_host"] or (node.address or ""):lower()
 	local server_port = var["server_port"] or node.port

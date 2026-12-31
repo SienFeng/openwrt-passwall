@@ -163,7 +163,10 @@ function gen_outbound(flag, node, tag, proxy_table)
 							config_file = string.format("nodesocks_%s_%s_%s.json", tag, node_id, new_port)
 						end
 						-- 测试拉起的子进程沿用测试标记，测试结束时才能一并清理
-						if test_flag then config_file = test_flag .. "_" .. config_file end
+						local owner_flag = test_flag
+						-- 经转发口的子进程只属于当前 Socks 服务，带上服务标记，切换节点时才能一并结束
+						if relay_port ~= "" and not owner_flag and flag and (api.uci_get_c(flag) or {})[".type"] == "socks" then owner_flag = flag end
+						if owner_flag then config_file = owner_flag .. "_" .. config_file end
 						sys.call(string.format('/usr/share/passwall/app.sh run_socks "%s"> /dev/null',
 							string.format("flag=%s node=%s bind=%s socks_port=%s config_file=%s relay_port=%s",
 								test_flag and (test_flag .. "_" .. new_port) or new_port, --flag
@@ -1351,6 +1354,9 @@ function gen_config(var)
 				-- 经本地转发口连接：前置由调用方负责，证书仍按原服务器域名校验
 				if chain.is_relayed(node, server_host) then
 					node.chain_proxy = nil
+					-- 转发口只有一个端口，端口跳跃不适用
+					node.hysteria_hop = nil
+					node.hysteria2_hop = nil
 					if not node.tls_serverName and not api.is_ip(node.address) then
 						node.tls_serverName = node.address
 					end
@@ -1693,6 +1699,10 @@ function gen_config(var)
 				local outbound, exist
 				if node.protocol == "_urltest" then
 					outbound, exist = gen_urltest_outbound(node)
+					if not outbound then
+						api.log(string.format("  - URLTest 节点【%s】没有可用的子节点，已阻断", node.remarks or node_id))
+						return "block"
+					end
 					if exist and not node.chain_proxy then
 						return outbound.tag
 					end
@@ -2415,6 +2425,13 @@ function gen_config(var)
 				rewrite_ttl = tonumber(remote_rewrite_ttl)
 			}
 			table.insert(dns.rules, remote_dns_rule)
+		end
+		if remote_server.detour == "block" then
+			-- 默认节点被阻断：用空的 hosts 服务器代替远程 DNS，不建立任何连接
+			for key in pairs(remote_server) do remote_server[key] = nil end
+			remote_server.tag = "remote"
+			remote_server.type = "hosts"
+			remote_server.predefined = { ["blocked.invalid"] = "127.0.0.1" }
 		end
 		local dns_in_inbound = {
 			type = "direct",

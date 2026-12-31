@@ -921,8 +921,7 @@ socks_node_switch() {
 	[ -n "$flag" ] && [ -n "$new_node" ] && {
 		local suffix pf filename
 		# 结束 SS 插件进程
-		for suffix in "" "+http"; do
-			pf="$TMP_PATH/${flag}${suffix}_plugin.pid"
+		for pf in "$TMP_PATH/${flag}_plugin.pid" "$TMP_PATH/${flag}+http_plugin.pid" "$TMP_PATH/${flag}_"*_plugin.pid; do
 			[ -s "$pf" ] && kill -9 "$(head -n1 "$pf")" >/dev/null 2>&1
 		done
 

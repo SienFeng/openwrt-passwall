@@ -77,7 +77,10 @@ function gen_outbound(flag, node, tag, proxy_table)
 							config_file = string.format("nodesocks_%s_%s_%s.json", tag, node_id, new_port)
 						end
 						-- 测试拉起的子进程沿用测试标记，测试结束时才能一并清理
-						if test_flag then config_file = test_flag .. "_" .. config_file end
+						local owner_flag = test_flag
+						-- 经转发口的子进程只属于当前 Socks 服务，带上服务标记，切换节点时才能一并结束
+						if relay_port ~= "" and not owner_flag and flag and (api.uci_get_c(flag) or {})[".type"] == "socks" then owner_flag = flag end
+						if owner_flag then config_file = owner_flag .. "_" .. config_file end
 						sys.call(string.format('/usr/share/passwall/app.sh run_socks "%s"> /dev/null',
 							string.format("flag=%s node=%s bind=%s socks_port=%s config_file=%s relay_port=%s",
 								test_flag and (test_flag .. "_" .. new_port) or new_port, --flag
@@ -1085,6 +1088,9 @@ function gen_config(var)
 				-- 经本地转发口连接：前置由调用方负责，证书仍按原服务器域名校验
 				if chain.is_relayed(node, server_host) then
 					node.chain_proxy = nil
+					-- 转发口只有一个端口，端口跳跃不适用
+					node.hysteria_hop = nil
+					node.hysteria2_hop = nil
 					if not node.tls_serverName and not api.is_ip(node.address) then
 						node.tls_serverName = node.address
 					end
@@ -1244,7 +1250,8 @@ function gen_config(var)
 			if fallback_node_id and fallback_node_id ~= "_direct" then
 				local is_new_node = true
 				for _, outbound in ipairs(outbounds) do
-					if string.sub(outbound.tag, 1, #fallback_node_id) == fallback_node_id then
+					-- 以后备节点为前置的出站也带有相同前缀，它的出口是别的节点
+					if not outbound["_chain_front"] and string.sub(outbound.tag, 1, #fallback_node_id) == fallback_node_id then
 						is_new_node = false
 						fallback_node_tag = outbound.tag
 						break
@@ -1320,6 +1327,22 @@ function gen_config(var)
 			return balancer_tag, loopback_outbound
 		end
 
+		-- XHTTP 的下行可以单独连接另一个地址，必须与上行经过同一个前置
+		function set_dialer_proxy(outbound, dialer_tag)
+			local stream = outbound.streamSettings or {}
+			outbound.streamSettings = stream
+			stream.sockopt = stream.sockopt or {}
+			stream.sockopt.dialerProxy = dialer_tag
+			local extra = stream.xhttpSettings and stream.xhttpSettings.extra or {}
+			local download = extra.downloadSettings or extra.DownloadSettings
+			if type(download) == "table" then
+				local sockopt = download.sockopt or download.Sockopt or {}
+				if not download.Sockopt then download.sockopt = sockopt end
+				sockopt.DialerProxy = nil
+				sockopt.dialerProxy = dialer_tag
+			end
+		end
+
 		function set_outbound_detour(node, outbound, outbounds_table)
 			if not node or not outbound or not outbounds_table then return nil end
 			local default_outTag = outbound.tag
@@ -1363,9 +1386,7 @@ function gen_config(var)
 					if to_outbound then
 						to_outbound.tag = outbound.tag .. " -> " .. to_outbound.tag
 						if to_node.type == "Xray" then
-							to_outbound.streamSettings = to_outbound.streamSettings or {}
-							to_outbound.streamSettings.sockopt = to_outbound.streamSettings.sockopt or {}
-							to_outbound.streamSettings.sockopt.dialerProxy = outbound.tag
+							set_dialer_proxy(to_outbound, outbound.tag)
 						end
 						table.insert(outbounds_table, to_outbound)
 						default_outTag = to_outbound.tag
@@ -1481,6 +1502,9 @@ function gen_config(var)
 						outbound = loopback_outbound
 						node[".name"] = outbound.tag
 						has_add_outbound = true
+					else
+						api.log(string.format("  - 负载均衡节点【%s】没有可用的子节点，已阻断", node.remarks or node_id))
+						return "blackhole"
 					end
 				elseif node.protocol == "_iface" then
 					if node.iface then
@@ -1511,9 +1535,7 @@ function gen_config(var)
 							outbound.tag = front_tag .. " -> " .. outbound.tag
 						end
 						if not relayed then
-							outbound.streamSettings = outbound.streamSettings or {}
-							outbound.streamSettings.sockopt = outbound.streamSettings.sockopt or {}
-							outbound.streamSettings.sockopt.dialerProxy = front_tag
+							set_dialer_proxy(outbound, front_tag)
 						end
 					end
 					for _, _outbound in ipairs(outbounds) do
@@ -1982,6 +2004,13 @@ function gen_config(var)
 			end
 		end
 
+		-- 默认节点的链路不可用（不是用户主动选择阻断）时，默认的解析请求也不得改走直连
+		local chain_blocked = false
+		if dns_outbound_tag == "blackhole" and node_id then
+			local default_node = get_node_by_id(node_id)
+			chain_blocked = not (default_node and default_node.protocol == "_shunt" and default_node.default_node == "_blackhole")
+		end
+
 		local dns_rule_position = 1
 		local remote_dns_outbound
 		if dns_listen_port then
@@ -2001,7 +2030,7 @@ function gen_config(var)
 				tag = "dns-out",
 				protocol = "dns",
 				streamSettings = dns_outbound_tag and {
-					sockopt = { dialerProxy = (dns_outbound_tag ~= "blackhole") and dns_outbound_tag or "direct" }
+					sockopt = { dialerProxy = (dns_outbound_tag ~= "blackhole" or chain_blocked) and dns_outbound_tag or "direct" }
 				} or nil,
 				settings = {
 					rewriteAddress = (chn_list ~= "proxy") and "8.8.8.8" or "223.5.5.5",
@@ -2144,7 +2173,10 @@ function gen_config(var)
 					action = "hijack",
 					qType = "1,28"
 				})
-				table.insert(remote_dns_out_rules, {
+				table.insert(remote_dns_out_rules, chain_blocked and {
+					action = "return",
+					rCode = 0
+				} or {
 					action = "direct"
 				})
 				remote_dns_outbound.settings.rules = remote_dns_out_rules
