@@ -52,6 +52,14 @@ for i, v in ipairs(user_list) do
 end
 o:depends({ custom = false })
 
+-- 只有从旧版本升级来的服务端才有这个密码
+if m:get(arg[1], "hysteria2_auth_password") then
+	o = s:option(Value, "auth_password", translate("Auth Password"), translate("Saved by an older version. Only used when no user is selected."))
+	o.password = true
+	o.rewrite_option = o.option
+	o:depends({ custom = false })
+end
+
 o = s:option(Flag, "realms", translate("Realms"))
 o.default = "0"
 o.rewrite_option = o.option

@@ -129,5 +129,58 @@ for f in test.sh socks_auto_switch.sh; do
 	grep -q '"${TMP_PATH}/${test_flag}_"\*_plugin.pid' "$APP/$f"; check "$f 清理子进程插件" "0" "$?"
 done
 
+# 服务端：启动、停止、重启排队执行，服务进程不继承锁
+sed -n '/^run_locked() {/,$p' "$APP/../../../etc/init.d/passwall_server" | sed "s#/var/lock#$T/lock#" > "$T/server.sh"
+(
+	flock() { echo "加锁 $*"; }
+	lua() { echo "$2 $( { : >&9; } 2>/dev/null && echo 继承了锁)"; }
+	command mkdir -p "$T/lock"; . "$T/server.sh"; restart; stop; start
+) > "$T/out"
+check "服务端的操作排队执行" "加锁 -x 9,stop ,start ,加锁 -x 9,stop ,加锁 -x 9,start ,end" "$(tr '\n' ',' < "$T/out")end"
+
+# 26.9.26 及更早的版本把用户的列表存在默认列表的位置，升级后要搬到新位置。
+# 用法：lists <列表> <opkg 留下的备份>，两个参数为空表示没有；返回升级后的列表，再执行一次结果不变
+unset -f mkdir
+R=$T/root
+DEFAULTS=$APP/../../../etc/uci-defaults/luci-app-passwall
+rewrite() { sed -E "s#([ \"=]|^)/(etc|usr|lib)/#\1$R/\2/#g"; }
+sed -n '/^mkdir -p \/etc\/passwall\/rules/,/^done/p' "$DEFAULTS" | rewrite > "$T/lists.sh"
+lists() {
+	command rm -rf "$R"; mkdir -p "$R/usr/share/passwall/rules" "$R/etc/passwall/rules"
+	for f in direct_host direct_ip proxy_host proxy_ip block_host block_ip lanlist_ipv4 lanlist_ipv6 domains_excluded; do echo default > "$R/usr/share/passwall/rules/$f"; done
+	[ -z "$1" ] || cp "$1" "$R/etc/passwall/rules/direct_host"
+	[ -z "$2" ] || echo "$2" > "$R/usr/share/passwall/rules/direct_host-opkg.backup"
+	. "$T/lists.sh"; cat "$R/etc/passwall/rules/direct_host"
+	first=$(cat "$R/etc/passwall/rules/"*); . "$T/lists.sh"; [ "$first" = "$(cat "$R/etc/passwall/rules/"*)" ] || echo 再次执行后改变
+	[ "$(ls "$R/etc/passwall/rules" | wc -l | tr -d ' ')" = 9 ] || echo 缺少列表
+}
+echo mine > "$T/mine"; echo default > "$T/default"
+check "没有改过列表：使用新的默认列表" "default" "$(lists "" "")"
+check "用 opkg 的备份恢复改过的列表" "old" "$(lists "" old)"
+check "  已经换成默认列表时也恢复" "old" "$(lists "$T/default" old)"
+check "  升级后又改过的列表不覆盖" "mine" "$(lists "$T/mine" old)"
+check "    备份另外保存" "old" "$(lists "$T/mine" old > /dev/null; cat "$R/etc/passwall/backup/direct_host")"
+check "  恢复后再改回默认列表，不会再次恢复" "default" "$(lists "" old > /dev/null; cp "$T/default" "$R/etc/passwall/rules/direct_host"; . "$T/lists.sh"; cat "$R/etc/passwall/rules/direct_host")"
+md5sum() { [ "$(cat)" = middle ] && echo "641ed67f4d58744da77df846e9f1f2a6  -" || echo "0  -"; }
+echo middle > "$T/middle"; check "  正在用中间版本的默认列表时也恢复" "old" "$(lists "$T/middle" old)"
+
+# apk 升级时直接覆盖，不留备份：安装包在替换文件之前搬走改过的列表
+sed -n '/^define Package.*\/preinst$/,/^endef/p' "$APP/../../../../Makefile" | sed '1d;$d;s/\$\$/$/g' | rewrite > "$T/preinst.sh"
+command -v sha256sum > /dev/null || sha256sum() { shasum -a 256 "$@"; }
+preinst() {
+	command rm -rf "$R"; mkdir -p "$R/usr/share/passwall/rules" "$R/lib/apk/packages" "$R/etc/config"
+	echo config > "$R/etc/config/passwall_server"
+	for f in direct_host proxy_host; do echo default > "$R/usr/share/passwall/rules/$f"; done
+	for f in etc/config/passwall_server usr/share/passwall/rules/direct_host usr/share/passwall/rules/proxy_host; do echo "$R/$f $(sha256sum "$R/$f" | cut -d ' ' -f 1)"; done > "$R/lib/apk/packages/luci-app-passwall.conffiles_static"
+	echo old > "$R/usr/share/passwall/rules/direct_host"
+	[ -z "$1" ] || { mkdir -p "$R/etc/passwall/rules"; echo "$1" > "$R/etc/passwall/rules/direct_host"; }
+	( . "$T/preinst.sh" )
+	echo "$? $(cat "$R/etc/passwall/rules/direct_host" 2>/dev/null) $(ls "$R/etc/passwall/rules" 2>/dev/null | wc -l | tr -d ' ')"
+}
+check "apk 升级前搬走改过的列表，没有改过的不搬" "0 old 1" "$(preinst "")"
+check "  新位置已有列表时不覆盖" "0 mine 1" "$(preinst mine)"
+check "  编译固件时不执行" "0  0" "$(IPKG_INSTROOT=/x preinst "")"
+command rm -rf "$R"; mkdir -p "$R"; check "  首次安装时什么也不做" "0 " "$( ( . "$T/preinst.sh" ); echo "$? $(ls "$R")")"
+
 echo "shell_test: $total 项，失败 $failed"
 [ "$failed" = 0 ]

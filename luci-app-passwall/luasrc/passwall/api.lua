@@ -166,7 +166,7 @@ function sh_uci_commit(config)
 end
 
 function del_cache_var(key)
-	sys.call(string.format('. /usr/share/passwall2/utils.sh ; del_cache_var "%s"', key))
+	sys.call(string.format('. /usr/share/passwall/utils.sh ; del_cache_var "%s"', key))
 end
 
 function set_cache_var(key, val)
@@ -1310,7 +1310,8 @@ end
 local function cache_update_digests(app_name, assets)
 	local digests = {}
 	for _, asset in ipairs(assets) do
-		if asset.browser_download_url and type(asset.digest) == "string" then
+		-- 地址会写进 curl 命令，含有其他字符的不登记，也就不会下载
+		if (asset.browser_download_url or ""):match("^https://[%w._%%/+~-]+$") and type(asset.digest) == "string" then
 			digests[asset.browser_download_url] = asset.digest
 		end
 	end
@@ -1406,7 +1407,7 @@ function to_download(app_name, url, size, task_id, keep_files)
 	local digests = jsonc.parse(fs.readfile(CACHE_PATH .. "/update_" .. app_name .. ".json") or "{}")
 	local digest = type(digests) == "table" and digests[url]
 	if type(digest) ~= "string" then
-		return {code = 1, error = i18n.translate("File verification failed.")}
+		return {code = 1, error = i18n.translate("This file has no verification data. Please check for updates again.")}
 	end
 
 	if not keep_files then remove("/tmp/" .. app_name .. "_download.*") end
@@ -1625,20 +1626,22 @@ function get_version()
 	return (version:gsub("%-r(%d+)$", "-%1"))
 end
 
--- 版本清单带有安装包的校验值，因此必须验证 HTTPS 证书（curl_args 中的 -k 不适用）
+-- 版本清单带有安装包的校验值，因此必须验证 HTTPS 证书（curl_args 中的 -k 不适用）。
+-- 设了 GitHub 代理也先直接向 GitHub 取清单，这样能查出代理改动过的安装包；连不上时才用代理的清单
 local function get_release_list()
 	local url = com[appname]:get_url()
-	local args = { "-sfL", "--proto =https", "--connect-timeout 5", "--max-time 20", "--retry 1" }
 	local gh_proxy = uci_get_c("@global_app[0]", "gh_proxy_url") or ""
-	local code, content
-	if gh_proxy ~= "" then
-		if gh_proxy:sub(-1) ~= "/" then gh_proxy = gh_proxy .. "/" end
-		code, content = curl_direct(gh_proxy .. url, nil, args)
-	else
-		code, content = curl_auto(url, nil, args)
+	local args = { "-sfL", "--proto =https", "--connect-timeout 5", "--max-time 20", "--retry 1" }
+	local function parse(code, content)
+		local list = code == 0 and jsonc.parse(content or "")
+		return type(list) == "table" and #list > 0 and list
 	end
-	local list = code == 0 and jsonc.parse(content or "")
-	return type(list) == "table" and list or {}
+	if gh_proxy == "" then
+		return parse(curl_auto(url, nil, args)) or {}
+	end
+	if gh_proxy:sub(-1) ~= "/" then gh_proxy = gh_proxy .. "/" end
+	return parse(curl_auto(url, nil, { "-sfL", "--proto =https", "--connect-timeout 3", "--max-time 8" })) or
+		parse(curl_direct(gh_proxy .. url, nil, args)) or {}
 end
 
 -- 返回当前版本、最新版本，以及 releases：可安装的版本列表（新版本在前）。
@@ -1657,11 +1660,15 @@ function to_check_self()
 	local local_version = get_version()
 	local xray_version = finded_com("xray") and get_app_version("xray") or ""
 	local releases, assets = {}, {}
+	local download_url = com[appname]:get_url():match("^.-/releases/") .. "download/"
 	for _, release in ipairs(get_release_list()) do
 		local main, i18n_package
 		for _, asset in ipairs(release.assets or {}) do
-			local name = asset.name or ""
-			if name:sub(1, #prefix) == prefix and name:sub(-#extension) == extension then
+			local name, url = asset.name or "", asset.browser_download_url or ""
+			-- 清单可能来自代理，只接受本仓库这次发布的文件
+			local trusted = url:sub(1, #download_url) == download_url and
+				url:sub(#download_url + 1):match("^([%w._-]+)/[%w._%%+-]+$") == release.tag_name
+			if trusted and name:sub(1, #prefix) == prefix and name:sub(-#extension) == extension then
 				name = name:sub(#prefix + 1)
 				if name:match("^luci%-app%-" .. appname .. "[_%-]%d") then main = asset end
 				if name:match("^luci%-i18n%-" .. appname .. "%-zh%-cn[_%-]%d") then i18n_package = asset end
@@ -1771,6 +1778,37 @@ function set_default_cbi()
 			end
 			self:append(obj)
 			return obj
+		end
+	end
+	if true then
+		--AbstractValue
+		local AbstractValue = cbi.AbstractValue
+		local default_parse = AbstractValue.parse
+		-- 提交时选项是否显示，规则与 cbi.js 相同：任意一组条件成立就显示
+		local function is_shown(self, section)
+			local deps = jsonc.parse(self:deplist2json(section)) or {}
+			for _, dep in ipairs(deps) do
+				local matched = true
+				for name, want in pairs(dep) do
+					if name ~= "!reverse" then
+						local value = require "luci.http".formvalue(name) or ""
+						if type(value) == "table" then value = value[1] end
+						if type(want) == "boolean" then
+							want, value = want and 1 or 0, value == "" and 0 or tonumber(value)
+						end
+						matched = matched and value == want
+					end
+				end
+				if matched ~= (dep["!reverse"] ~= nil) then return true end
+			end
+			return #deps == 0
+		end
+		-- 隐藏的选项不会提交，LuCI 会把其中已有值的必填项当成漏填，整页都无法保存，所以隐藏时按选填处理
+		function AbstractValue.parse(self, section, novld)
+			local rmempty = self.rmempty
+			self.rmempty = rmempty or (self:formvalue(section) == nil and not is_shown(self, section))
+			default_parse(self, section, novld)
+			self.rmempty = rmempty
 		end
 	end
 	if true then

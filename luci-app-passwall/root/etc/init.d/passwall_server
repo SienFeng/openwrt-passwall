@@ -17,17 +17,28 @@ boot() {
 	boot_func >/dev/null 2>&1 &
 }
 
+# 同时只执行一个操作，其余的排队等待；服务进程不能继承锁，否则锁不会释放
+run_locked() {
+	local action
+	mkdir -p /var/lock
+	{
+		flock -x 9 || return 1
+		for action in "$@"; do
+			lua /usr/lib/lua/luci/passwall/server_app.lua "$action" 9>&- || return 1
+		done
+	} 9>/var/lock/passwall_server.lock
+}
+
 start() {
-	lua /usr/lib/lua/luci/passwall/server_app.lua start
+	run_locked start
 }
 
 stop() {
-	lua /usr/lib/lua/luci/passwall/server_app.lua stop
+	run_locked stop
 }
 
 restart() {
-	stop
-	start
+	run_locked stop start
 }
 
 reload() {

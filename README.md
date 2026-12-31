@@ -33,7 +33,7 @@ NetPilot 基于 [PassWall](https://github.com/Openwrt-Passwall/openwrt-passwall)
 ```shell
 # ipk
 opkg update
-opkg install ./*.ipk
+opkg install --force-downgrade ./*.ipk
 
 # apk
 apk update
@@ -42,7 +42,7 @@ apk add --allow-untrusted ./*.apk
 
 说明：
 
-- 如果提示缺少依赖，请从 [openwrt-passwall-packages](https://github.com/Openwrt-Passwall/openwrt-passwall-packages) 获取。
+- 如果提示缺少依赖，请添加 [openwrt-passwall-build](https://github.com/moetayuko/openwrt-passwall-build) 软件源，或从它的[下载页](https://sourceforge.net/projects/openwrt-passwall-build/files/)获取安装包。
 - 使用 Xray 时，版本需要不低于 26.12.22。
 - 为兼容现有配置，安装包、配置文件和菜单仍使用 PassWall 的名称。安装后会替换官方版 PassWall，请先备份配置。
 
@@ -56,7 +56,11 @@ apk add --allow-untrusted ./*.apk
 
 ### 更新
 
-点击页面顶部的版本号，可以检查更新或回退版本。更新前会自动备份配置，Xray、sing-box 等组件在“组件更新”页面更新。
+点击页面顶部的版本号，可以检查更新或回退版本。更新前会自动备份配置，保存在 `/etc/passwall/backup`，保留最近 3 份。Xray、sing-box 等组件在“组件更新”页面更新。
+
+### 换回官方版
+
+下载官方版的安装包，用“安装”一节的命令安装。版本号相同时，ipk 的 `--force-downgrade` 不能省略。官方版只使用一层前置节点，多层链路会变短，请先检查节点设置。
 
 ## 编译
 

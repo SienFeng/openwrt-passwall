@@ -2234,3 +2234,36 @@ msgstr "Hysteria2 Realms 节点要自行连接 Realm 服务器，不能接在其
 
 msgid "Nodes with a preproxy or landing node cannot be used as the outbound node of the server."
 msgstr "服务端的出站节点不能选用设有前置节点或落地节点的节点。"
+
+msgid "Another update is in progress. Please try again later."
+msgstr "另一个更新正在进行，请稍后再试。"
+
+msgid "Update failed. See the runtime logs for the reason."
+msgstr "更新失败，原因见“运行日志”。"
+
+msgid "This file has no verification data. Please check for updates again."
+msgstr "没有这个文件的校验信息，请重新检查更新。"
+
+msgid "Backup failed"
+msgstr "备份失败"
+
+msgid "Restore failed"
+msgstr "还原失败"
+
+msgid "Uploading..."
+msgstr "上传中"
+
+msgid "The backup file is damaged."
+msgstr "备份文件已损坏。"
+
+msgid "The backup file does not contain the selected settings."
+msgstr "备份文件里没有所选的设置。"
+
+msgid "The upload was interrupted. Please try again."
+msgstr "上传中断，请重新上传。"
+
+msgid "Can't write %s."
+msgstr "无法写入 %s。"
+
+msgid "Saved by an older version. Only used when no user is selected."
+msgstr "由旧版本保存，仅在没有选择用户时使用。"

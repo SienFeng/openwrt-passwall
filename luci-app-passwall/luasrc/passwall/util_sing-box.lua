@@ -1222,7 +1222,7 @@ function gen_config_server(node)
 
 	if node.protocol == "direct" then
 		protocol_table = {
-			network = (node.d_protocol ~= "TCP,UDP") and node.d_protocol or nil,
+			network = (node.d_protocol ~= "tcp,udp") and node.d_protocol or nil,
 			override_address = node.d_address,
 			override_port = tonumber(node.d_port)
 		}

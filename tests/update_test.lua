@@ -20,15 +20,20 @@ setfenv(assert(loadstring(source:match("\n(function compare_versions.-\nend)\n")
 api.compare_versions = env.compare_versions
 
 local list, digests, apk, kernel, requests = {}, nil, false, "6.1.100", {}
-package.loaded["luci.passwall.com"].passwall = { get_url = function() return "https://example.com/versions.json" end }
+local RELEASES = "https://github.com/SienFeng/openwrt-passwall/releases/"
+package.loaded["luci.passwall.com"].passwall = { get_url = function() return RELEASES .. "latest/download/versions.json" end }
 sys.call = function(cmd) return cmd:find("command -v apk", 1, true) and (apk and 0 or 1) or 0 end
 sys.exec = function() return kernel end
 api.trim = function(s) return s end
 api.finded_com = function() return true end
 api.get_version = function() return "26.12.26-101" end
 api.get_app_version = function() return "26.9.9" end
-api.curl_auto = function(url, _, args) requests[#requests + 1] = table.concat(args, " "); return 0, "json" end
-api.curl_direct = api.curl_auto
+local unreachable = {}
+local function curl(url, _, args)
+	requests[#requests + 1] = table.concat(args, " ") .. " " .. url
+	return unreachable[url:match("^https://[^/]+/")] and 28 or 0, "json"
+end
+api.curl_auto, api.curl_direct = curl, curl
 jsonc.parse = function() return list end
 jsonc.stringify = function(t) digests = t; return "" end
 fs.writefile = function() end
@@ -38,7 +43,7 @@ local function release(version, min_xray)
 	for _, p in ipairs({ { "22.03-_", ".ipk" }, { "23.05-24.10_", ".ipk" }, { "25.12+_", ".apk" } }) do
 		for _, n in ipairs({ "luci-app-passwall_26.12.26", "luci-i18n-passwall-zh-cn_26.12.26" }) do
 			local name = p[1] .. n .. p[2]
-			r.assets[#r.assets + 1] = { name = name, size = 1, digest = "sha256:x", browser_download_url = version .. "/" .. name }
+			r.assets[#r.assets + 1] = { name = name, size = 1, digest = "sha256:x", browser_download_url = RELEASES .. "download/" .. version .. "/" .. name:gsub("%+", "%%2B") }
 		end
 	end
 	return r
@@ -65,7 +70,7 @@ kernel = "6.1.100"
 list = { release("26.12.26-103", "26.12.22"), release("26.12.26-101", "26.9.9") }
 r = api.to_check_self()
 eq("Xray 过旧时标记", r.need_xray, "26.12.22")
-eq("Xray 过旧的版本不登记校验值", digests["26.12.26-103/23.05-24.10_luci-app-passwall_26.12.26.ipk"], nil)
+eq("Xray 过旧的版本不登记校验值", digests[RELEASES .. "download/26.12.26-103/23.05-24.10_luci-app-passwall_26.12.26.ipk"], nil)
 eq("其他版本仍可安装", count(digests), 2)
 
 list = { release("26.12.26-101") }
@@ -77,6 +82,61 @@ list = {}
 eq("取不到清单时报错", api.to_check_self().code, 1)
 list = { { tag_name = "26.12.26-109", assets = {} } }
 eq("缺安装包的版本不显示", api.to_check_self().code, 1)
+
+-- 官方在旧系统上的版本号不带修订号，自行编译的是 100，都要识别到本仓库的发布
+for _, version in ipairs({ "26.12.26", "26.12.26-1", "26.12.26-100" }) do
+	api.get_version = function() return version end
+	list = { release("26.12.26-101") }
+	eq("已装 " .. version .. " 时发现更新", api.to_check_self().has_update, true)
+end
+api.get_version = function() return "26.12.26-101" end
+
+-- GitHub 代理：清单先直接向 GitHub 取，连不上才用代理
+local uci_get = api.uci_get_c
+api.uci_get_c = function(section, option, ...) if option == "gh_proxy_url" then return "https://proxy.example.com" end return uci_get(section, option, ...) end
+list, requests = { release("26.12.26-102") }, {}
+eq("设了代理时仍取到清单", api.to_check_self().remote_version, "26.12.26-102")
+eq("  直接向 GitHub 取", #requests .. " " .. (requests[1]:match("https://%S+")), "1 " .. RELEASES .. "latest/download/versions.json")
+unreachable, requests = { ["https://github.com/"] = true }, {}
+eq("  连不上 GitHub 时用代理的清单", api.to_check_self().remote_version, "26.12.26-102")
+eq("  代理的地址", requests[2] and requests[2]:match("https://%S+"), "https://proxy.example.com/" .. RELEASES .. "latest/download/versions.json")
+eq("  两次都验证证书", ((" " .. table.concat(requests, " ")):match("%s%-%a*k") or table.concat(requests):match("%-%-insecure")), nil)
+unreachable = {}
+
+-- 清单里只接受本仓库发布页的下载地址
+for name, url in pairs({ ["其他仓库"] = "https://github.com/other/repo/releases/download/26.12.26-103/", ["其他网站"] = "https://example.com/SienFeng/openwrt-passwall/releases/download/26.12.26-103/", ["含命令"] = RELEASES .. "download/$(reboot)/", ["含上级目录"] = RELEASES .. "download/../../../../other/repo/releases/download/1/" }) do
+	list = { release("26.12.26-103"), release("26.12.26-102") }
+	for _, asset in ipairs(list[1].assets) do asset.browser_download_url = url .. asset.name end
+	r = api.to_check_self()
+	eq("不接受的下载地址：" .. name, r.remote_version .. "," .. count(digests), "26.12.26-102,2")
+end
+list = { release("$(reboot)"), release("26.12.26-102") }
+eq("不接受的版本号", api.to_check_self().remote_version, "26.12.26-102")
+api.uci_get_c = uci_get
+
+-- 没有校验值时说明原因，而不是说校验失败
+do
+	local parse = jsonc.parse
+	jsonc.parse, fs.readfile = function() return {} end, function() end
+	local result = api.to_download("passwall", RELEASES .. "download/26.12.26-103/x.ipk", 1, "t1")
+	eq("没有校验值时不下载", result.code, 1)
+	eq("  说明原因", result.error, "This file has no verification data. Please check for updates again.")
+	jsonc.parse = parse
+end
+
+-- 其他组件的下载地址同样不能含有命令
+do
+	local com = package.loaded["luci.passwall.com"]
+	com.demo = { match_fmt_str = "linux", get_url = function() return "https://example.com/demo.json" end }
+	api.default_file_tree, api.get_app_path = nil, function() return "/usr/bin/demo" end
+	for url, want in pairs({ ["https://github.com/a/b/releases/download/v1.0/x_linux-1%2B2.zip"] = 1, ["https://github.com/$(reboot)/x"] = 0, ['https://github.com/a";reboot;"'] = 0 }) do
+		list, digests = { { tag_name = "v99", assets = { { name = "linux", digest = "sha256:x", browser_download_url = url } } } }, nil
+		com.demo.file_tree = { arm = "arm" }
+		api.to_check("arm", "demo")
+		eq("组件的下载地址：" .. url, digests and count(digests), want)
+	end
+	com.demo = nil
+end
 
 -- 安装时把所选版本交给安装脚本，供安装后核对
 do

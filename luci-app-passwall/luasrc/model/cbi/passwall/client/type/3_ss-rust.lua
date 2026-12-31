@@ -37,6 +37,7 @@ o = s:option(Value, "password", translate("Password"))
 o.password = true
 
 o = s:option(Value, "ss_method", translate("Encrypt Method"))
+o.rewrite_option = "method"
 for a, t in ipairs(ssrust_encrypt_method_list) do o:value(t) end
 
 o = s:option(Value, "timeout", translate("Connection Timeout"))

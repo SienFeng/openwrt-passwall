@@ -54,7 +54,13 @@ local function remove_firewall_rules(defer_commit)
 	return false
 end
 
+-- 安装包更新后不一定先停止服务，启动前也要清理，否则会留下重复的进程
+local function stop_processes()
+	cmd(string.format("/bin/busybox pgrep -f '^%s/' | xargs -r kill -9 >/dev/null 2>&1", TMP_BIN_PATH))
+end
+
 local function start()
+	stop_processes()
 	local enabled = tonumber(api.uci_get_s("@global[0]", "enable") or 0)
 	if enabled == nil or enabled == 0 then
 		return
@@ -94,9 +100,7 @@ local function start()
 					local username = user and user.username or ""
 					local password = user and user.password or ""
 					if username ~= "" and password ~= "" then
-						username = "-u " .. username
-						password = "-P " .. password
-						auth = username .. " " .. password
+						auth = string.format("-u %s -P %s", api.util.shellquote(username), api.util.shellquote(password))
 					end
 				end
 				bin = ln_run("/usr/bin/microsocks", "microsocks_" .. id, string.format("-i :: -p %s %s", port, auth), log_path)
@@ -191,7 +195,7 @@ local function start()
 end
 
 local function stop()
-	cmd(string.format("/bin/busybox top -bn1 | grep -v 'grep' | grep '%s/' | awk '{print $1}' | xargs kill -9 >/dev/null 2>&1", CONFIG_PATH))
+	stop_processes()
 	remove_firewall_rules()
 	api.remove(CONFIG_PATH, LOG_APP_FILE)
 end

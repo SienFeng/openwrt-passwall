@@ -224,6 +224,8 @@ local api = self.map.api
 			if (json.code === 3) throw Object.assign(new Error('<%:NetPilot was updated, but the language package was not installed. Run a force update on the App Update page.%>'), { recheck: true });
 			if (json.code === 4) throw Object.assign(new Error('<%:The version has not changed. The package manager did not confirm a reinstallation.%>'), { neutral: true });
 			if (json.code === 2) throw new Error('<%:Backup failed, nothing was installed.%>');
+			if (json.code === 5) throw new Error('<%:Another update is in progress. Please try again later.%>');
+			if (json.code === 1) throw new Error('<%:Update failed. See the runtime logs for the reason.%>');
 			if (typeof json.code === "number") throw new Error('<%:Update failed%>');
 		}
 		throw new Error('<%:No result after 5 minutes. Refresh the page to check the version.%>');
