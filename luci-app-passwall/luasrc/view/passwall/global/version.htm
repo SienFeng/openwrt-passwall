@@ -1,0 +1,285 @@
+<%
+local api = self.map.api
+-%>
+<style>
+	.pwv { position: relative; margin: 0 0 .75rem; font-size: 14px; line-height: 1.5; }
+	.pwv button { font: inherit; cursor: pointer; margin: 0; }
+	.pwv button:disabled { cursor: default; opacity: .6; }
+	.pwv button:focus-visible, .pwv a:focus-visible, .pwv summary:focus-visible { outline: 2px solid var(--pwv-accent); outline-offset: 2px; }
+	.pwv [hidden] { display: none !important; }
+	#pwv-toggle {
+		display: inline-flex; align-items: center; gap: .5rem; min-height: 32px; padding: .2rem .75rem;
+		color: inherit; background: transparent; border: 1px solid var(--pwv-line); border-radius: 8px;
+	}
+	#pwv-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--pwv-accent); }
+	#pwv-panel {
+		position: absolute; z-index: 50; top: calc(100% + 6px); left: 0; box-sizing: border-box;
+		width: 340px; max-width: 100%; color: var(--pwv-fg); background: var(--pwv-bg);
+		border: 1px solid var(--pwv-line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+	}
+	.pwv, #pwv-panel { --pwv-accent: #2f5fd0; --pwv-ok: #18794e; --pwv-bad: #b42318; --pwv-line: rgba(128, 128, 128, .4); }
+	.pwv[data-dark], .pwv[data-dark] #pwv-panel { --pwv-accent: #8fb0ff; --pwv-ok: #5fd39a; --pwv-bad: #ff9c92; }
+	.pwv-head { display: flex; align-items: center; justify-content: space-between; padding: .5rem .5rem .5rem 1rem; border-bottom: 1px solid var(--pwv-line); }
+	#pwv-refresh { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; color: inherit; background: transparent; border: 0; border-radius: 8px; }
+	#pwv-refresh:hover:not(:disabled), #pwv-toggle:hover { background: rgba(128, 128, 128, .15); }
+	.pwv-body { padding: 1rem; text-align: center; }
+	#pwv-current { font-size: 24px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+	#pwv-state { margin: .25rem 0 0; overflow-wrap: anywhere; }
+	#pwv-state[data-kind="ok"] { color: var(--pwv-ok); }
+	#pwv-state[data-kind="bad"] { color: var(--pwv-bad); }
+	.pwv-main { min-height: 40px; padding: .4rem 1.25rem; color: var(--pwv-bg); background: var(--pwv-accent); border: 1px solid var(--pwv-accent); border-radius: 8px; }
+	.pwv-plain { min-height: 40px; padding: .4rem 1rem; color: inherit; background: transparent; border: 1px solid var(--pwv-line); border-radius: 8px; }
+	.pwv-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; margin-top: .75rem; }
+	#pwv a { color: var(--pwv-accent); text-shadow: none; }
+	#pwv-confirm p { margin: .75rem 0 0; text-align: left; }
+	.pwv details { padding: 0 1rem; text-align: left; border-top: 1px solid var(--pwv-line); }
+	.pwv summary { padding: .6rem 0; cursor: pointer; }
+	#pwv-notes { max-height: 160px; margin: 0 0 .75rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+	#pwv-list { margin: 0 0 .5rem; padding: 0; list-style: none; }
+	#pwv-list li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .25rem 0; }
+	#pwv-list small { display: block; opacity: .8; }
+	#pwv-list .pwv-plain { min-height: 36px; padding: .2rem .75rem; white-space: nowrap; }
+</style>
+
+<div class="pwv" id="pwv">
+	<button type="button" id="pwv-toggle" aria-expanded="false" aria-controls="pwv-panel">
+		<span>PassWall <span id="pwv-label"><%=api.util.pcdata(api.get_version())%></span></span>
+		<span id="pwv-dot" role="img" aria-label="<%:New version available%>" hidden></span>
+	</button>
+	<div id="pwv-panel" role="group" aria-label="<%:Current version%>" hidden>
+		<div class="pwv-head">
+			<strong><%:Current version%></strong>
+			<button type="button" id="pwv-refresh" aria-label="<%:Check update%>" title="<%:Check update%>">
+				<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16m0 5v-5h5M3 12A9 9 0 0 1 18.5 5.8L21 8m0-5v5h-5"/></svg>
+			</button>
+		</div>
+		<div class="pwv-body">
+			<div id="pwv-current"><%=api.util.pcdata(api.get_version())%></div>
+			<div id="pwv-state" role="status"></div>
+			<div class="pwv-actions" id="pwv-actions">
+				<button type="button" class="pwv-main" id="pwv-update" hidden><%:Update now%></button>
+				<a id="pwv-xray" href="<%=api.url("app_update")%>" hidden><%:Go to App Update%></a>
+			</div>
+			<div id="pwv-confirm" hidden>
+				<p id="pwv-confirm-text"></p>
+				<div class="pwv-actions">
+					<button type="button" class="pwv-main" id="pwv-yes"><%:Confirm install%></button>
+					<button type="button" class="pwv-plain" id="pwv-no"><%:Cancel%></button>
+				</div>
+			</div>
+			<div class="pwv-actions"><a href="https://github.com/SienFeng/openwrt-passwall/releases" target="_blank" rel="noopener noreferrer"><%:View releases%></a></div>
+		</div>
+		<details id="pwv-notes-box" hidden>
+			<summary><%:Release notes%></summary>
+			<div id="pwv-notes" tabindex="0"></div>
+		</details>
+		<details>
+			<summary><%:Version rollback%></summary>
+			<ul id="pwv-list"><li><%:No other versions to roll back to%></li></ul>
+		</details>
+	</div>
+</div>
+
+<script type="text/javascript">
+//<![CDATA[
+(function () {
+	const $ = (id) => document.getElementById("pwv-" + id);
+	const root = document.getElementById("pwv");
+	const checkUrl = '<%=api.url("check_" .. api.appname)%>';
+	const updateUrl = '<%=api.url("update_" .. api.appname)%>';
+	const statusUrl = '<%=resource%>/<%=api.appname%>-update/';
+	const token = '<%=token%>';
+	const INTERVAL = 10 * 60 * 1000;
+	let info = null, target = null, checking = false, installing = false, lastCheck = 0;
+
+	// 主题没有统一的配色变量，取页面实际背景色，深浅主题都能保持对比度
+	function applyColors() {
+		let bg = "rgb(255, 255, 255)";
+		for (let el = root.parentElement; el; el = el.parentElement) {
+			const color = getComputedStyle(el).backgroundColor;
+			const part = (color.match(/[\d.]+/g) || []).map(Number);
+			if (part.length === 3 || (part.length === 4 && part[3] === 1)) { bg = color; break; }
+		}
+		const [r, g, b] = bg.match(/[\d.]+/g).map(Number);
+		const dark = (r * 299 + g * 587 + b * 114) / 1000 < 128;
+		root.toggleAttribute("data-dark", dark);
+		root.style.setProperty("--pwv-bg", bg);
+		root.style.setProperty("--pwv-fg", dark ? "#f2f4f8" : "#1f2937");
+	}
+
+	function setState(text, kind) {
+		$("state").textContent = text;
+		$("state").dataset.kind = kind || "";
+	}
+
+	function render() {
+		const latest = info.releases[0];
+		$("label").textContent = $("current").textContent = info.local_version;
+		$("dot").hidden = !info.has_update;
+		$("update").hidden = !info.has_update || !!latest.need_xray;
+		$("xray").hidden = !info.has_update || !latest.need_xray;
+		if (!info.has_update) {
+			setState(info.local_version === latest.version ? '<%:It is the latest version%>' : '<%:Latest release is older than the installed version%>', "ok");
+		} else if (latest.need_xray) {
+			setState('<%:New version available%> ' + latest.version + '. <%:Update Xray first. Required version:%> ' +
+				latest.need_xray + ' (<%:Installed:%> ' + info.xray_version + ')', "bad");
+		} else {
+			setState('<%:New version available%> ' + latest.version);
+		}
+		$("notes-box").hidden = !latest.notes;
+		$("notes").textContent = latest.notes || "";
+
+		const old = info.releases.filter((r) => r.version !== info.local_version && !(info.has_update && r === latest)).slice(0, 5);
+		if (!old.length) return;
+		$("list").replaceChildren(...old.map((release) => {
+			const li = document.createElement("li"), text = document.createElement("span");
+			const date = document.createElement("small"), btn = document.createElement("button");
+			text.textContent = release.version;
+			date.textContent = release.need_xray ? '<%:Update Xray first. Required version:%> ' + release.need_xray : (release.date || "").slice(0, 10);
+			text.append(date);
+			btn.type = "button";
+			btn.className = "pwv-plain";
+			btn.textContent = '<%:Roll back%>';
+			btn.setAttribute("aria-label", '<%:Roll back%> ' + release.version);
+			btn.disabled = !!release.need_xray;
+			btn.onclick = () => ask(release, true);
+			li.append(text, btn);
+			return li;
+		}));
+	}
+
+	async function check() {
+		if (checking || installing || target) return;
+		checking = true;
+		lastCheck = Date.now();
+		$("refresh").disabled = true;
+		setState('<%:Checking...%>');
+		try {
+			const response = await fetch(checkUrl, { cache: "no-store" });
+			const json = await response.json();
+			if (json.code) throw new Error(json.error || "");
+			info = json;
+			render();
+		} catch (error) {
+			info = null;
+			$("update").hidden = $("xray").hidden = $("dot").hidden = true;
+			setState('<%:Get remote version info failed.%>', "bad");
+		}
+		checking = false;
+		$("refresh").disabled = false;
+	}
+
+	function ask(release, rollback) {
+		if (installing) return;
+		target = release;
+		$("confirm-text").textContent = release.version + ": " +
+			'<%:PassWall will restart and the network may drop briefly. The current configuration is backed up first.%>' +
+			(rollback ? ' <%:The current configuration is kept, but older versions may not support newer settings.%>' : "");
+		$("actions").hidden = true;
+		$("confirm").hidden = false;
+		$("yes").focus();
+	}
+
+	function closeConfirm() {
+		target = null;
+		$("confirm").hidden = true;
+		$("actions").hidden = false;
+	}
+
+	const query = (data) => updateUrl + "?" + new URLSearchParams(data);
+
+	async function call(url, options) {
+		const response = await fetch(url, Object.assign({ cache: "no-store" }, options));
+		if (!response.ok) throw new Error('<%:Update failed%>');
+		const json = await response.json();
+		if (json.code) throw new Error(json.error || '<%:Update failed%>');
+		return json;
+	}
+
+	// 安装会重启服务，期间单次请求失败属正常，只看结果文件
+	async function waitResult(id) {
+		const end = Date.now() + 5 * 60 * 1000;
+		while (Date.now() < end) {
+			await new Promise((resolve) => setTimeout(resolve, 1000));
+			let json = null;
+			try {
+				json = await (await fetch(statusUrl + id + ".json?_=" + Date.now(), { cache: "no-store" })).json();
+			} catch (error) { continue; }
+			if (json.code === 0) return;
+			if (json.code === 2) throw new Error('<%:Backup failed, nothing was installed.%>');
+			if (typeof json.code === "number") throw new Error('<%:Update failed%>');
+		}
+		throw new Error('<%:No result after 5 minutes. Refresh the page to check the version.%>');
+	}
+
+	const leaving = (e) => { e.preventDefault(); e.returnValue = ""; };
+
+	async function install() {
+		const release = target, id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+		const total = release.data.size + release.i18n.size;
+		closeConfirm();
+		installing = true;
+		$("actions").hidden = true;
+		$("refresh").disabled = true;
+		$("list").querySelectorAll("button").forEach((b) => { b.disabled = true; });
+		window.addEventListener("beforeunload", leaving);
+		setState('<%:Downloading...%>');
+		let busy = false, downloading = true;
+		const timer = setInterval(async () => {
+			if (busy) return;
+			busy = true;
+			try {
+				const json = await call(query({ task: "progress", id: id, total_size: total }));
+				if (downloading && json.percent != null) setState('<%:Downloading...%> ' + json.percent + "%");
+			} catch (error) { /* 进度只作显示，下载结果以下载请求为准 */ }
+			busy = false;
+		}, 1000);
+		try {
+			await call(query({ id: id, part: 1, url: release.data.browser_download_url, size: total / 1024 }));
+			await call(query({ id: id, part: 2, url: release.i18n.browser_download_url, size: release.i18n.size / 1024 }));
+			clearInterval(timer);
+			downloading = false;
+			setState('<%:Installing...%> <%:Do not refresh or switch pages during installation.%>');
+			await call(updateUrl, { method: "POST", body: new URLSearchParams({ token: token, task: "install", id: id, force: "0" }) });
+			await waitResult(id);
+			window.removeEventListener("beforeunload", leaving);
+			setState('<%:Update successful%>', "ok");
+			setTimeout(() => window.location.reload(), 1500);
+		} catch (error) {
+			clearInterval(timer);
+			downloading = false;
+			window.removeEventListener("beforeunload", leaving);
+			installing = false;
+			render();
+			$("actions").hidden = false;
+			$("refresh").disabled = false;
+			setState(error.message || '<%:Update failed%>', "bad");
+		}
+	}
+
+	function toggle(open) {
+		if (open) applyColors();
+		$("panel").hidden = !open;
+		$("toggle").setAttribute("aria-expanded", String(open));
+	}
+
+	$("toggle").onclick = () => toggle($("panel").hidden);
+	$("refresh").onclick = check;
+	$("update").onclick = () => ask(info.releases[0], false);
+	$("no").onclick = () => { closeConfirm(); $("refresh").focus(); };
+	$("yes").onclick = install;
+	document.addEventListener("click", (e) => {
+		if (!installing && !root.contains(e.target) && e.target.isConnected) toggle(false);
+	});
+	root.addEventListener("keydown", (e) => {
+		if (e.key === "Escape" && !installing && !$("panel").hidden) { closeConfirm(); toggle(false); $("toggle").focus(); }
+	});
+	document.addEventListener("visibilitychange", () => {
+		if (!document.hidden && Date.now() - lastCheck >= INTERVAL) check();
+	});
+	setInterval(() => { if (!document.hidden) check(); }, INTERVAL);
+	applyColors();
+	check();
+})();
+//]]>
+</script>

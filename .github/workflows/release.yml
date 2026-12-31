@@ -1,0 +1,103 @@
+# 推送 release 分支后：测试 → 编译 → 全部成功才发布，路由器页面据此提示更新
+name: Release
+on:
+  push:
+    branches: [release]
+    paths-ignore: ["docs/**", "**.md"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      min_xray: ${{ steps.v.outputs.min_xray }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update -q && sudo apt-get install -qy lua5.1
+      - run: |
+          for t in chain relay gen ui update; do lua5.1 tests/${t}_test.lua; done
+          for t in shell install; do sh tests/${t}_test.sh; done
+          python3 tests/versions_test.py
+      - id: v
+        run: |
+          base=$(sed -n 's/^PKG_VERSION:=//p' luci-app-passwall/Makefile)
+          min=$(sed -n 's/^local xray_min_version = "\(.*\)"/\1/p' luci-app-passwall/luasrc/passwall/util_xray.lua)
+          [ -n "$base" ] && [ -n "$min" ]
+          echo "version=$base-$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+          echo "min_xray=$min" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: test
+    runs-on: ubuntu-26.04
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64-21.02.7, ver: "22.03-" }
+          - { arch: x86_64-24.10.5, ver: "23.05-24.10" }
+          - { arch: x86-64-SNAPSHOT, ver: "25.12+" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: 写入版本号和编译选项
+        env:
+          VERSION: ${{ needs.test.outputs.version }}
+        run: |
+          sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=${VERSION##*-}/" luci-app-passwall/Makefile
+          printf '%s\n' CONFIG_ALL_NONSHARED=n CONFIG_ALL_KMODS=n CONFIG_ALL=n CONFIG_AUTOREMOVE=n \
+            CONFIG_LUCI_LANG_zh_Hans=y CONFIG_PACKAGE_luci-app-passwall=m > .config
+      - uses: openwrt/gh-action-sdk@f5813d30eeef3534b58ac7e79c5d8842b6035434
+        env:
+          ARCH: ${{ matrix.arch }}
+          PACKAGES: luci-app-passwall
+      - name: 收集安装包
+        env:
+          VER: ${{ matrix.ver }}
+        run: |
+          mkdir upload
+          find bin/packages/ -type f \( -name 'luci-app-passwall*' -o -name 'luci-i18n-passwall-zh-cn*' \) |
+            while read -r f; do cp "$f" "upload/${VER}_$(basename "$f")"; done
+          ls -l upload
+          [ "$(ls upload | wc -l)" = 2 ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-${{ strategy.job-index }}
+          path: upload/
+
+  publish:
+    needs: [test, build]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.test.outputs.version }}
+      MIN_XRAY: ${{ needs.test.outputs.min_xray }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: packages
+          merge-multiple: true
+      - run: |
+          gh release list --exclude-drafts --exclude-pre-releases --limit 50 --json tagName -q '.[].tagName' > tags.txt
+          echo '[]' > old.json
+          previous=$(head -1 tags.txt)
+          if [ -n "$previous" ]; then
+            gh release download "$previous" -p versions.json -O old.json --clobber
+            range="$previous..HEAD"
+          else
+            range="-20"
+          fi
+          git log --no-merges --format='- %s' $range > notes.md
+          python3 .github/scripts/make_versions.py "$GITHUB_REPOSITORY" "$VERSION" "$MIN_XRAY" notes.md packages old.json tags.txt versions.json
+          # 先建草稿并传完文件再公开，路由器不会看到缺文件的版本
+          gh release create "$VERSION" --draft --target "$GITHUB_SHA" --title "$VERSION" --notes-file notes.md packages/* versions.json
+          gh release edit "$VERSION" --draft=false --latest

@@ -19,11 +19,13 @@ _M.order = {
 	"hysteria"
 }
 
--- PassWall uses the same cached GitHub Release API, but is not listed as a
--- downloadable component because its LuCI package update flow is handled separately.
+-- PassWall is not listed as a downloadable component because its LuCI package
+-- update flow is handled separately. 本仓库每次发布都附带 versions.json，列出最近的版本。
 _M.passwall = {
 	name = "PassWall",
-	get_url = gh_release_url
+	get_url = function()
+		return "https://github.com/SienFeng/openwrt-passwall/releases/latest/download/versions.json"
+	end
 }
 
 _M.hysteria = {

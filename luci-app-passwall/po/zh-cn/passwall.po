@@ -2150,3 +2150,60 @@ msgstr "缺少节点，已阻断"
 
 msgid "These nodes use it as a preproxy node and will be blocked after deletion:"
 msgstr "以下节点以它为前置，删除后会被阻断："
+
+msgid "Current version"
+msgstr "当前版本"
+
+msgid "New version available"
+msgstr "有新版本"
+
+msgid "Update now"
+msgstr "立即更新"
+
+msgid "View releases"
+msgstr "查看发布"
+
+msgid "Release notes"
+msgstr "更新内容"
+
+msgid "Roll back"
+msgstr "回退"
+
+msgid "Version rollback"
+msgstr "版本回退"
+
+msgid "No other versions to roll back to"
+msgstr "暂无可回退的版本"
+
+msgid "Update Xray first. Required version:"
+msgstr "请先更新 Xray，至少需要"
+
+msgid "Installed:"
+msgstr "当前"
+
+msgid "Go to App Update"
+msgstr "去更新 Xray"
+
+msgid "PassWall will restart and the network may drop briefly. The current configuration is backed up first."
+msgstr "安装时 PassWall 会重启，网络可能短暂中断。安装前会自动备份当前配置。"
+
+msgid "The current configuration is kept, but older versions may not support newer settings."
+msgstr "回退会保留当前配置，但旧版本可能不支持较新的设置。"
+
+msgid "Confirm install"
+msgstr "确认安装"
+
+msgid "Backup failed, nothing was installed."
+msgstr "备份失败，未安装任何内容。"
+
+msgid "No result after 5 minutes. Refresh the page to check the version."
+msgstr "5 分钟内没有结果，请刷新页面查看版本。"
+
+msgid "Checking..."
+msgstr "正在检查…"
+
+msgid "Latest release is older than the installed version"
+msgstr "当前版本比最新发布更新"
+
+msgid "Cancel"
+msgstr "取消"

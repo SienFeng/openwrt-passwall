@@ -1625,48 +1625,73 @@ function get_version()
 	return (version:gsub("%-r(%d+)$", "-%1"))
 end
 
+-- 版本清单带有安装包的校验值，因此必须验证 HTTPS 证书（curl_args 中的 -k 不适用）
+local function get_release_list()
+	local url = com[appname]:get_url()
+	local args = { "-sfL", "--connect-timeout 5", "--max-time 20", "--retry 1" }
+	local gh_proxy = uci_get_c("@global_app[0]", "gh_proxy_url") or ""
+	local code, content
+	if gh_proxy ~= "" then
+		if gh_proxy:sub(-1) ~= "/" then gh_proxy = gh_proxy .. "/" end
+		code, content = curl_direct(gh_proxy .. url, nil, args)
+	else
+		code, content = curl_auto(url, nil, args)
+	end
+	local list = code == 0 and jsonc.parse(content or "")
+	return type(list) == "table" and list or {}
+end
+
+-- 返回当前版本、最新版本，以及 releases：可安装的版本列表（新版本在前）。
+-- 已装 Xray 低于要求的版本带 need_xray，且不登记校验值，下载时会被拒绝。
 function to_check_self()
-	local release = get_api_json(com[appname]:get_url())
-	if type(release) == "table" and #release > 0 then
-		release = release[1]
-	end
-	if type(release) ~= "table" or not release.tag_name then
-		return {code = 1, error = i18n.translate("Get remote version info failed.")}
-	end
-	local local_version  = get_version()
-	-- Keep the release suffix (-1, -2, ...) so package revisions are compared too.
-	local remote_version = release.tag_name:gsub("^v", "")
-	local has_update = compare_versions(local_version, "<", remote_version)
 	local prefix, extension
 	if sys.call("command -v apk >/dev/null 2>&1") == 0 then
 		prefix, extension = "25.12+_", ".apk"
 	else
-		if sys.call("command -v uname >/dev/null 2>&1") ~= 0 then return {code = 1} end
 		local kernel = trim(sys.exec("uname -r 2>/dev/null")):match("^(%d+%.%d+)")
 		if not kernel then return {code = 1} end
 		prefix = compare_versions(kernel, "<", "5.11") and "22.03-_" or "23.05-24.10_"
 		extension = ".ipk"
 	end
-	local main, i18n_package
-	for _, search_prefix in ipairs({prefix, ""}) do
+
+	local xray_version = finded_com("xray") and get_app_version("xray") or ""
+	local releases, assets = {}, {}
+	for _, release in ipairs(get_release_list()) do
+		local main, i18n_package
 		for _, asset in ipairs(release.assets or {}) do
 			local name = asset.name or ""
-			if name:find(search_prefix, 1, true) == 1 and name:sub(-#extension) == extension then
-				name = name:sub(#search_prefix + 1)
-				if not main and name:match("^luci%-app%-" .. appname .. "[_%-]%d") then main = asset end
-				if not i18n_package and name:match("^luci%-i18n%-" .. appname .. "%-zh%-cn[_%-]%d") then i18n_package = asset end
+			if name:sub(1, #prefix) == prefix and name:sub(-#extension) == extension then
+				name = name:sub(#prefix + 1)
+				if name:match("^luci%-app%-" .. appname .. "[_%-]%d") then main = asset end
+				if name:match("^luci%-i18n%-" .. appname .. "%-zh%-cn[_%-]%d") then i18n_package = asset end
 			end
 		end
-		if main and i18n_package then break end
+		if release.tag_name and main and i18n_package then
+			local need_xray
+			if xray_version ~= "" and release.min_xray and compare_versions(xray_version, "<", release.min_xray) then
+				need_xray = release.min_xray
+			else
+				assets[#assets + 1] = main
+				assets[#assets + 1] = i18n_package
+			end
+			releases[#releases + 1] = {
+				version = release.tag_name, html_url = release.html_url, date = release.published_at,
+				notes = release.body, need_xray = need_xray, data = main, i18n = i18n_package
+			}
+		end
 	end
-	if not main or not i18n_package then
-		return {code = 1, error = i18n.translate("Get remote version info failed.")}
+	local latest = releases[1]
+	if not latest then
+		return {code = 1, local_version = get_version(), error = i18n.translate("Get remote version info failed.")}
 	end
-	cache_update_digests(appname, {main, i18n_package})
+	cache_update_digests(appname, assets)
+
+	local local_version = get_version()
 	return {
-		code = 0, has_update = has_update, local_version = local_version,
-		remote_version = remote_version, html_url = release.html_url,
-		data = main, i18n = i18n_package
+		code = 0, has_update = compare_versions(local_version, "<", latest.version),
+		local_version = local_version, remote_version = latest.version, xray_version = xray_version,
+		html_url = latest.html_url, need_xray = latest.need_xray,
+		data = latest.data, i18n = latest.i18n, releases = releases
 	}
 end
 

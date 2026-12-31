@@ -96,6 +96,8 @@ local doh_validate = function(self, value, t)
 	return nil, translatef("%s request address","DoH") .. " " .. translate("Format must be:") .. " URL,IP"
 end
 
+m:appendTemplate("/global/version")
+
 m:appendTemplate("/global/status")
 
 s = m:section(NamedSection, "@global[0]", "global")

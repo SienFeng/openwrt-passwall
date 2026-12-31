@@ -1,5 +1,6 @@
 #!/bin/sh
 CONFIG=passwall
+ROOT="" # 仅测试时替换
 dir="$1"
 status="$2"
 manager="$3"
@@ -8,14 +9,38 @@ force="$4"
 acl_file="/usr/share/rpcd/acl.d/luci-app-${CONFIG}.json"
 acl_md5_before=$(md5sum "$acl_file" 2>/dev/null | awk '{print $1}')
 
+# 安装前备份配置，格式与“还原备份”页面一致；备份失败则不安装
+backup_config() {
+	local backup_dir="$ROOT/etc/${CONFIG}/backup" tmp="$dir/backup" f
+	(umask 077; mkdir -p "$backup_dir" "$tmp/etc/config" "$tmp/etc/${CONFIG}") && chmod 700 "$backup_dir" || return 1
+	for f in "etc/config/${CONFIG}" "etc/config/${CONFIG}_server" "etc/${CONFIG}/rules"; do
+		[ ! -e "$ROOT/$f" ] || cp -rp "$ROOT/$f" "$tmp/$f" || return 1
+	done
+	echo "$version" > "$tmp/${CONFIG}-version"
+	(umask 077; tar -czf "$backup_dir/new.tmp" -C "$tmp" etc "${CONFIG}-version") || {
+		rm -f "$backup_dir/new.tmp"
+		return 1
+	}
+	mv -f "$backup_dir/new.tmp" "$backup_dir/$(date +%Y%m%d%H%M%S)-${version:-unknown}.tar.gz" || return 1
+	ls "$backup_dir"/*.tar.gz | sort -r | sed '1,3d' | while read -r f; do rm -f "$f"; done
+}
+
+version=$(cat "$ROOT/tmp/etc/${CONFIG}_tmp/${CONFIG}_version" 2>/dev/null)
+if ! backup_config; then
+	rm -rf "$dir"
+	echo '{"code":2}' > "$status"
+	(sleep 60; rm -f "$status") >/dev/null 2>&1 &
+	exit 1
+fi
+
+# 语言包在同一上游版本内版本号不变，须强制重装才能更新；回退需要允许降级
 if [ "$manager" = apk ]; then
-	extra=""
-	[ "$force" = 1 ] && extra="--force-reinstall --force-overwrite"
+	extra="--force-reinstall"
+	[ "$force" = 1 ] && extra="$extra --force-overwrite"
 	apk add --allow-untrusted $extra "$dir/luci-app-${CONFIG}.apk" "$dir/luci-i18n-${CONFIG}-zh-cn.apk"
 	result=$?
 else
-	extra=""
-	[ "$force" = 1 ] && extra="--force-reinstall"
+	extra="--force-reinstall --force-downgrade"
 	opkg install $extra "$dir/luci-app-${CONFIG}.ipk" "$dir/luci-i18n-${CONFIG}-zh-cn.ipk"
 	result=$?
 fi
