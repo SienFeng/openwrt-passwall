@@ -201,6 +201,14 @@ for _, c in ipairs({ "xray", "sing-box" }) do
 	eq("组成员全部失效时阻断", main({ g = group({ "bad" }), bad = native("bad", front("gone")), b = native("b", front("g")) }, "b"), "blackhole")
 end
 
+-- 节点测试：子进程须带测试标记，才能随测试一起清理
+for _, c in ipairs({ "xray", "sing-box" }) do
+	core = c
+	H.load({ a = native("a"), h = hy2("h", front("a")) })
+	H.gen(core, "h", { flag = "url_test_h_99" })
+	eq("测试子进程带标记", H.calls[1]:match("flag=(url_test_h_99_)%d+") and H.calls[1]:match("config_file=(url_test_h_99_nodesocks_)"), "url_test_h_99_nodesocks_")
+end
+
 -- ShadowTLS：前置必须挂在最外层的 shadowtls 连接上
 core = "sing-box"
 local conf = gen({ a = native("a"), s = native("s", with(front("a"), { shadowtls = "1", shadowtls_version = "3", shadowtls_password = "p", shadowtls_serverName = "sni.example.com" })) }, "s")

@@ -1,6 +1,7 @@
 #!/usr/bin/lua
 
 local api = require ("luci.passwall.api")
+local chain = require ("luci.passwall.chain")
 local appname = api.appname
 local fs = api.fs
 local uci = api.uci
@@ -108,7 +109,7 @@ api.uci_foreach_c("haproxy_config", function(t)
 			t.origin_address = server_address
 			t.origin_port = server_port
 			if health_check_type == "script_logic" then
-				if server_node.type ~= "Socks" then
+				if server_node.type ~= "Socks" or chain.front_id(server_node) then
 					local new_port
 					local cache = api.get_socks_port_by_cache(server_node[".name"])
 					if cache then

@@ -58,6 +58,24 @@ config_n_get() {
 	printf '%s' "${ret:=$3}"
 }
 
+# 节点是否设置了前置节点
+node_has_front() {
+	[ "$(config_n_get "$1" chain_proxy)" = "1" ] && [ "$(config_n_get "$1" hysteria2_realms)" != "1" ]
+}
+
+# 输出用于串联非核心类型节点的核心，优先使用参数指定的；没有可用核心时返回失败
+get_chain_core() {
+	if [ "$1" = "xray" ] && [ -n "$XRAY_BIN" ]; then
+		echo "xray"
+	elif [ -n "$SINGBOX_BIN" ]; then
+		echo "sing-box"
+	elif [ -n "$XRAY_BIN" ]; then
+		echo "xray"
+	else
+		return 1
+	fi
+}
+
 config_t_get() {
 	local index=${4:-0}
 	local ret=$(uci -q get "${CONFIG}.@${1}[${index}].${2}" 2>/dev/null)

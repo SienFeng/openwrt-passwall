@@ -377,6 +377,14 @@ run_socks() {
 		remarks="Socks 配置($server_port 端口)"
 	fi
 
+	# 非核心类型的节点自己不会使用前置，交给核心串联；有 relay_port 说明已由核心接管
+	[ -z "$relay_port" ] && [ "$type" != "sing-box" ] && [ "$type" != "xray" ] && node_has_front "$node" && {
+		type=$(get_chain_core) || {
+			echolog "  - Socks节点：[$remarks]设置了前置节点，需要安装 Sing-Box 或 Xray，启动中止！"
+			return 1
+		}
+	}
+
 	[ -n "$relay_port" ] && {
 		server_host="127.0.0.1"
 		server_port=$relay_port
@@ -577,6 +585,14 @@ start_global() {
 			remarks="Socks 配置($port 端口)"
 		fi
 	fi
+	case "$(config_n_get $NODE type)" in sing-box|Xray) ;; *)
+		node_has_front "$NODE" && {
+			type=$(get_chain_core "$DNS_MODE") || {
+				echolog "全局节点：[$remarks]设置了前置节点，需要安装 Sing-Box 或 Xray，无法启动！"
+				return 1
+			}
+		}
+	;; esac
 
 	local enable_log=$(config_n_get @global[0] log_node 1)
 	[ "$enable_log" != "1" ] && log_file="/dev/null"
@@ -1547,6 +1563,8 @@ acl_app() {
 						else
 							type=$(echo $(config_n_get $node type) | tr 'A-Z' 'a-z')
 							protocol=$(config_n_get $node protocol)
+							# 没有可用核心时保持原类型，由 run_socks 报错并中止
+							[ "$type" != "sing-box" ] && [ "$type" != "xray" ] && node_has_front "$node" && type=$(get_chain_core "$dns_mode" || echo "$type")
 						fi
 						([ "$type" = "sing-box" ] || [ "$type" = "xray" ]) && [ "$protocol" = "_shunt" ] && [ "$type" != "$dns_mode" ] && {
 							dns_mode=$type

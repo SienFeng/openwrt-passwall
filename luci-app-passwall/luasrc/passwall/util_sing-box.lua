@@ -157,13 +157,16 @@ function gen_outbound(flag, node, tag, proxy_table)
 					end
 					if run_socks_instance then
 						new_port = api.get_new_port()
+						local test_flag = chain.test_flag(flag)
 						local config_file = string.format("nodesocks_%s_%s.json", node_id, new_port)
 						if tag and node_id and not tag:find(node_id) then
 							config_file = string.format("nodesocks_%s_%s_%s.json", tag, node_id, new_port)
 						end
+						-- 测试拉起的子进程沿用测试标记，测试结束时才能一并清理
+						if test_flag then config_file = test_flag .. "_" .. config_file end
 						sys.call(string.format('/usr/share/passwall/app.sh run_socks "%s"> /dev/null',
 							string.format("flag=%s node=%s bind=%s socks_port=%s config_file=%s relay_port=%s",
-								new_port, --flag
+								test_flag and (test_flag .. "_" .. new_port) or new_port, --flag
 								node_id, --node
 								"127.0.0.1", --bind
 								new_port, --socks port
@@ -172,7 +175,7 @@ function gen_outbound(flag, node, tag, proxy_table)
 								)
 							)
 						)
-						if relay_port == "" then
+						if relay_port == "" and not test_flag then
 							api.set_socks_port_to_cache(node_id, new_port)
 						end
 					end

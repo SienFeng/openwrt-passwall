@@ -51,6 +51,9 @@ url_test_node() (
 	local _address _port curlx _username _password _tmp_port probeUrl pid_file
 	local _type=$(config_n_get "$node_id" type | tr 'A-Z' 'a-z')
 
+	# 带前置的 Socks 节点须经核心测试完整链路
+	[ "${_type}" = "socks" ] && node_has_front "$node_id" && _type="chain"
+
 	set --
 	[ -n "${_type}" ] && {
 		if [ "${_type}" == "socks" ]; then

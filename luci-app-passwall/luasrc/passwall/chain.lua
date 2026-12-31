@@ -26,6 +26,12 @@ function relay_port(node)
 	return port and tonumber(tostring(port):match("%d+")) or nil
 end
 
+-- 节点测试使用的进程标记；不是测试时返回 nil
+function test_flag(flag)
+	flag = tostring(flag or "")
+	return (flag:find("^url_test_") or flag:find("^test_node_")) and flag or nil
+end
+
 -- 启动参数中的服务器地址与节点不同，说明要连接的是本地转发口
 function is_relayed(node, server_host)
 	return server_host ~= nil and server_host ~= "" and server_host:lower() ~= (node.address or ""):lower()
