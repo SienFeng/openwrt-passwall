@@ -12,6 +12,8 @@ printf '#!/bin/sh\necho "$@" > "%s/args"\nexit $(cat "%s/rc")\n' "$T" "$T" > "$T
 cp "$T/bin/opkg" "$T/bin/apk"
 printf '#!/bin/sh\n[ "$1" = 60 ] || exec /bin/sleep "$@"\n' > "$T/bin/sleep"
 printf '#!/bin/sh\necho x\n' > "$T/bin/md5sum"
+# 备份按秒命名，每次安装给出不同的时间，结果不依赖运行快慢
+printf '#!/bin/sh\necho x >> "%s/ticks"\nprintf "203001010000%%02d\\n" "$(wc -l < "%s/ticks")"\n' "$T" "$T" > "$T/bin/date"
 # 结果文件由脚本延时删除，测试只看写入的内容
 printf '#!/bin/sh\ncase "$*" in "-f %s/status") ;; *) exec /bin/rm "$@" ;; esac\n' "$T" > "$T/bin/rm"
 chmod +x "$T/bin/"*
