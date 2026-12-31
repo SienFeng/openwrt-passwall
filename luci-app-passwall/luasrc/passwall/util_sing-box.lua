@@ -1345,6 +1345,13 @@ function gen_config(var)
 		local node = api.uci_get_c(node_id)
 		if node then
 			if server_host and server_port then
+				-- 经本地转发口连接：前置由调用方负责，证书仍按原服务器域名校验
+				if chain.is_relayed(node, server_host) then
+					node.chain_proxy = nil
+					if not node.tls_serverName and not api.is_ip(node.address) then
+						node.tls_serverName = node.address
+					end
+				end
 				node.address = server_host
 				node.port = server_port
 			end

@@ -1,5 +1,6 @@
 module("luci.passwall.util_hysteria2", package.seeall)
 local api = require "luci.passwall.api"
+local chain = require "luci.passwall.chain"
 local jsonc = api.jsonc
 
 function gen_config_server(node)
@@ -85,6 +86,13 @@ function gen_config(var)
 	local local_http_username = var["local_http_username"]
 	local local_http_password = var["local_http_password"]
 	local tcp_proxy_way = var["tcp_proxy_way"]
+	if chain.is_relayed(node, var["server_host"]) then
+		-- 经本地转发口连接：证书仍按原服务器域名校验，端口跳跃不适用
+		if not node.tls_serverName and not api.is_ip(node.address) then
+			node.tls_serverName = node.address
+		end
+		node.hysteria2_hop = nil
+	end
 	local server_host = var["server_host"] or (node.address or ""):lower()
 	local server_port = var["server_port"] or node.port
 

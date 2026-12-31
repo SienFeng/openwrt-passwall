@@ -1,5 +1,6 @@
 module("luci.passwall.util_naiveproxy", package.seeall)
 local api = require "luci.passwall.api"
+local chain = require "luci.passwall.chain"
 local jsonc = api.jsonc
 
 function gen_config(var)
@@ -15,6 +16,13 @@ function gen_config(var)
 	local server_host = var["server_host"] or (node.address or ""):lower()
 	local server_port = var["server_port"] or node.port
 
+	local resolver_rules
+	if chain.is_relayed(node, server_host) then
+		-- 经本地转发口连接：URL 保留原域名供证书校验，只把连接地址改到本机
+		resolver_rules = "MAP " .. node.address:lower() .. " " .. server_host
+		server_host = node.address:lower()
+	end
+
 	if api.is_ipv6(server_host) then
 		server_host = api.get_ipv6_full(server_host)
 	end
@@ -22,7 +30,8 @@ function gen_config(var)
 
 	local config = {
 		listen = run_type .. "://" .. local_addr .. ":" .. local_port,
-		proxy = node.protocol .. "://" .. node.username .. ":" .. node.password .. "@" .. server
+		proxy = node.protocol .. "://" .. node.username .. ":" .. node.password .. "@" .. server,
+		["host-resolver-rules"] = resolver_rules
 	}
 
 	return jsonc.stringify(config, 1)

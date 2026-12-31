@@ -26,6 +26,11 @@ function relay_port(node)
 	return port and tonumber(tostring(port):match("%d+")) or nil
 end
 
+-- 启动参数中的服务器地址与节点不同，说明要连接的是本地转发口
+function is_relayed(node, server_host)
+	return server_host ~= nil and server_host ~= "" and server_host:lower() ~= (node.address or ""):lower()
+end
+
 -- 从最前一跳到节点自身的 id 列表，遇到缺失或循环即停止
 function path(node_id, get_node, front)
 	local ids, seen = { node_id }, { [node_id] = true }
