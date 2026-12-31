@@ -233,7 +233,7 @@ local api = self.map.api
 
 	async function install() {
 		const release = target, id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-		const total = release.data.size + release.i18n.size;
+		const packages = release.packages, total = packages.reduce((sum, item) => sum + (Number(item.size) || 0), 0);
 		closeConfirm();
 		installing = true;
 		$("actions").hidden = true;
@@ -251,12 +251,16 @@ local api = self.map.api
 			busy = false;
 		}, 1000);
 		try {
-			await call(query({ id: id, part: 1, url: release.data.browser_download_url, size: total / 1024 }));
-			await call(query({ id: id, part: 2, url: release.i18n.browser_download_url, size: release.i18n.size / 1024 }));
+			for (let i = 0; i < packages.length; i++) {
+				await call(query({ id: id, part: i + 1, url: packages[i].browser_download_url, size: (i ? packages[i].size : total) / 1024 }));
+			}
 			clearInterval(timer);
 			downloading = false;
 			setState('<%:Installing...%> <%:Do not refresh or switch pages during installation.%>');
-			await call(updateUrl, { method: "POST", body: new URLSearchParams({ token: token, task: "install", id: id, force: "0", version: release.version }) });
+			await call(updateUrl, { method: "POST", body: new URLSearchParams({
+				token: token, task: "install", id: id, force: "0", version: release.version,
+				packages: JSON.stringify(packages.map((item) => ({ package_name: item.package_name })))
+			}) });
 			await waitResult(id);
 			window.removeEventListener("beforeunload", leaving);
 			setState('<%:Update successful%>', "ok");

@@ -33,7 +33,7 @@ function check_geoview()
 		GEO_VAR.OK = (api.finded_com("geoview") and api.compare_versions(api.get_app_version("geoview"), ">=", "0.1.10")) and 1 or 0
 	end
 	if GEO_VAR.OK == 0 then
-		api.log("！！！注意：缺少 Geoview 组件或版本过低，Sing-Box 分流无法启用！")
+		api.log(0, api.i18n.translate("!!! Note: Geo rules cannot be used if the Geoview component is missing or the version is too low."))
 	else
 		GEO_VAR.DIR = GEO_VAR.DIR or (api.uci_get_c("@global_rules[0]", "v2ray_location_asset") or "/usr/share/v2ray/"):match("^(.*)/")
 		GEO_VAR.SITE_PATH = GEO_VAR.SITE_PATH or (GEO_VAR.DIR .. "/geosite.dat")
@@ -59,7 +59,7 @@ function geo_convert_srs(var)
 			bin, prefix, geo_path, rule_name, output_srs_file)
 		local code, out = api.exec_call(cmd)
 		if code ~= 0 or not fs.access(output_srs_file) then
-			api.log(string.format("  - %s:%s 转换为srs格式：%s [%s]", prefix, rule_name, "failed!", out))
+			api.log(0, api.i18n.translatef("%s:%s convert to srs failed! [%s]", prefix, rule_name, out))
 		end
 	end
 end
@@ -1576,7 +1576,7 @@ function gen_config(var)
 			end
 
 			if not NO_RUN and run_in_global then
-				api.log("  - 加载 Sing-Box URLTest 节点【" .. (_node.remarks or "") .. "】，子节点数量：" .. #(ut_nodes or {}))
+				api.log(2, api.i18n.translatef("Loading Sing-Box URLTest node [%s] with %s child nodes.", (_node.remarks or ""), #(ut_nodes or {})))
 			end
 
 			local valid_nodes = {}
@@ -1601,7 +1601,7 @@ function gen_config(var)
 				end
 			end
 			if #valid_nodes == 0 then
-				if (skipped or 0) > 0 then api.log(string.format("  - 分组【%s】匹配到的节点中有 %d 个因链式代理设置不能加入", _node.remarks or urltest_id, skipped)) end
+				if (skipped or 0) > 0 then api.log(2, api.i18n.translatef("Group [%s]: %d matching nodes cannot be added because of their chained proxy settings.", _node.remarks or urltest_id, skipped)) end
 				return nil
 			end
 			local outbound = {
@@ -1632,8 +1632,8 @@ function gen_config(var)
 				local to_node = get_node_by_id(node.to_node)
 				-- Landing Node not support use special node.
 				if not to_node or (to_node.protocol and to_node.protocol:find("^_")) then
-					api.log(string.format("  - 节点【%s】的落地节点【%s】%s，已阻断", node.remarks or node[".name"], to_node and to_node.remarks or node.to_node,
-						to_node and "是分组或网卡节点" or "已不存在"))
+					api.log(2, api.i18n.translatef(to_node and "Node [%s] is blocked: its landing node [%s] is a group or network interface node." or "Node [%s] is blocked: its landing node [%s] no longer exists.",
+						node.remarks or node[".name"], to_node and to_node.remarks or node.to_node))
 					return "block"
 				else
 					local chained_tag = outbound.tag .. " -> " .. to_node[".name"] .. (to_node.remarks and ":" .. to_node.remarks or "")
@@ -1738,7 +1738,7 @@ function gen_config(var)
 				})
 			end
 			if not front_tag then
-				api.log(string.format("  - 前置节点【%s】没有可用的出口，已阻断", front_node and front_node.remarks or front_id))
+				api.log(2, api.i18n.translatef("Preproxy node [%s] is blocked: it has no available outbound.", front_node and front_node.remarks or front_id))
 			end
 			front_tags[front_id] = front_tag or "block"
 			return front_tags[front_id]
@@ -1759,8 +1759,8 @@ function gen_config(var)
 				if front_id then
 					local ok, err, ids = api.check_chain(node, proxy_table.front_id)
 					if not ok then
-						api.log(string.format("  - 节点【%s】的链式代理%s，已阻断：%s", node.remarks or node[".name"],
-							err == "loop" and "形成循环" or "缺少前置节点", api.get_chain_text(ids)))
+						api.log(2, api.i18n.translatef(err == "loop" and "Node [%s] is blocked: its proxy chain forms a loop: %s" or "Node [%s] is blocked: its proxy chain lacks a preproxy node: %s",
+							node.remarks or node[".name"], api.get_chain_text(ids)))
 						return "block"
 					end
 					local is_native = node.type == "sing-box" or node.type == "Socks"
@@ -1792,7 +1792,7 @@ function gen_config(var)
 					outbound, exist = gen_urltest_outbound(node)
 					-- 没有成员时返回空值会改走默认出口甚至直连
 					if not outbound then
-						api.log(string.format("  - URLTest 节点【%s】没有可用的子节点，已阻断", node.remarks or node_id))
+						api.log(2, api.i18n.translatef("URLTest node [%s] is blocked: it has no available child nodes.", node.remarks or node_id))
 						return "block"
 					end
 					if exist and not node.chain_proxy then
@@ -1866,7 +1866,7 @@ function gen_config(var)
 				elseif _node_id then
 					local blocked = api.get_rule_blocked(node, rule_name == "default" and "default_node" or rule_name)
 					if blocked then
-						api.log(string.format("  - 分流规则【%s】%s，已阻断", rule_name == "default" and "默认" or api.uci_get_c(rule_name, "remarks") or rule_name, blocked))
+						api.log(2, api.i18n.translatef("Shunt rule [%s] is blocked: %s", rule_name == "default" and api.i18n.translate("Default") or api.uci_get_c(rule_name, "remarks") or rule_name, blocked))
 						return "block"
 					end
 					local target_node = get_node_by_id(_node_id)
@@ -2014,9 +2014,10 @@ function gen_config(var)
 					if e.network then
 						local network = {}
 						string.gsub(e.network, '[^' .. "," .. ']+', function(w)
-							table.insert(network, w)
+							w = api.trim(w)
+							if w ~= "" then table.insert(network, w) end
 						end)
-						rule.network = network
+						rule.network = #network > 0 and network or nil
 					end
 
 					if e.source then
@@ -2058,6 +2059,8 @@ function gen_config(var)
 						local port = {}
 						local port_range = {}
 						string.gsub(e.port, '[^' .. "," .. ']+', function(w)
+							w = api.trim(w)
+							if w == "" then return end
 							if tonumber(w) and tonumber(w) >= 1 and tonumber(w) <= 65535 then
 								table.insert(port, tonumber(w))
 							else
@@ -2163,6 +2166,10 @@ function gen_config(var)
 					end
 
 					rule.rule_set = #rule_set > 0 and rule_set or nil --适配srs
+					if not (has_domain_match or rule.ip_cidr or rule.ip_is_private or rule.rule_set or
+						rule.network or rule.port or rule.port_range) then
+						return
+					end
 					rule.invert = e.invert == "1" and true or nil
 
 					if ipv6_wireguard_tags[outboundTag] and has_domain_match then
@@ -2215,7 +2222,7 @@ function gen_config(var)
 			})
 			-- 没有出口时核心会用第一个出站直连，因此要明确阻断
 			if not COMMON.default_outbound_tag then
-				api.log(string.format("  - 节点【%s】%s，已阻断", node and node.remarks or node_id, node and "没有可用的出口" or "已不存在"))
+				api.log(2, api.i18n.translatef(node and "Node [%s] is blocked: it has no available outbound." or "Node [%s] is blocked: it no longer exists.", node and node.remarks or node_id))
 				COMMON.default_outbound_tag = "block"
 			end
 		end

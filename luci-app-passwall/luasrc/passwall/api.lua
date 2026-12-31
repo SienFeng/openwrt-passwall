@@ -15,7 +15,6 @@ i18n = require "luci.i18n"
 chain = require "luci.passwall.chain"
 
 curl_args = { "-skfL", "--connect-timeout 3", "--retry 3", "-H 'Accept: */*'" }
-command_timeout = 300
 DIRECT_GID = 9911
 OPENWRT_ARCH = nil
 DISTRIB_ARCH = nil
@@ -28,13 +27,43 @@ CACHE_PATH = TMP_PATH .. "_tmp"
 S_TMP_PATH = "/tmp/etc/" .. s_config
 TMP_IFACE_PATH = TMP_PATH .. "/iface"
 
-function log(...)
-	local result = os.date("%Y-%m-%d %H:%M:%S: ") .. table.concat({...}, " ")
+local lang = uci:get("luci", "main", "lang") or "auto"
+if lang == "auto" then
+	local auto_lang = uci:get(c_config, "@global[0]", "auto_lang")
+	if auto_lang then lang = auto_lang end
+end
+if lang == "auto" then
+	lang = i18n.default
+	for k in util.kspairs(uci:get_all("luci", "languages") or {}) do
+		if k:sub(1, 1) ~= "." and k ~= "en" then
+			lang = k
+			break
+		end
+	end
+end
+i18n.setlanguage(lang)
+
+function echolog(...)
+	local result = table.concat({...}, " ")
 	local f, err = io.open(LOG_FILE, "a")
 	if f and err == nil then
 		f:write(result .. "\n")
 		f:close()
 	end
+end
+
+function echolog_date(...)
+	local result = os.date("%Y-%m-%d %H:%M:%S: ") .. table.concat({...}, " ")
+	echolog(result)
+end
+
+function format_log(level, ...)
+	local prefix = level > 0 and (string.rep("  ", level) .. "- ") or ""
+	return prefix .. table.concat({...}, " ")
+end
+
+function log(level, ...)
+	echolog_date(format_log(level, ...))
 end
 
 function is_old_uci()
@@ -719,7 +748,7 @@ function get_valid_nodes()
 	return nodes
 end
 
-function get_node_list()
+function get_node_list(valid_nodes)
 	local node_list = {
 		socks_list = {},
 		normal_list = {},
@@ -733,7 +762,7 @@ function get_node_list()
 			}
 		end
 	end)
-	for k, e in ipairs(get_valid_nodes()) do
+	for k, e in ipairs(valid_nodes or get_valid_nodes()) do
 		if e.node_type == "normal" then
 			node_list.normal_list[#node_list.normal_list + 1] = {
 				id = e[".name"],
@@ -1412,7 +1441,7 @@ function to_download(app_name, url, size, task_id, keep_files)
 	if not keep_files then remove("/tmp/" .. app_name .. "_download.*") end
 
 	local tmp_file
-	if task_id and task_id:match("^[%w_-]+$") then
+	if task_id and task_id:match(app_name == appname and "^[%w_-]+%.[1-9]%d*$" or "^[%w_-]+$") then
 		tmp_file = "/tmp/" .. app_name .. "_download." .. task_id
 		remove(tmp_file)
 	else
@@ -1465,7 +1494,14 @@ function to_download_progress(app_name, task_id, total_size)
 	local tmp_file = "/tmp/" .. app_name .. "_download." .. task_id
 	local downloaded
 	if app_name == appname then
-		downloaded = (tonumber((fs.stat(tmp_file .. "1", "size"))) or 0) + (tonumber((fs.stat(tmp_file .. "2", "size"))) or 0)
+		local part = 1
+		downloaded = 0
+		while true do
+			local size = fs.stat(tmp_file .. "." .. part, "size")
+			if not size then break end
+			downloaded = downloaded + size
+			part = part + 1
+		end
 	else
 		downloaded = tonumber((fs.stat(tmp_file, "size"))) or 0
 	end
@@ -1582,17 +1618,9 @@ function to_move(app_name,file)
 		end
 	end
 
-	local flag = sys.call('busybox pgrep -af "passwall/.*'.. app_name ..'" >/dev/null')
-	if flag == 0 then
-		sys.call("/etc/init.d/passwall stop")
-	end
-
-	result = exec("/bin/mv", { "-f", bin_path, app_path }, nil, command_timeout) == 0
-
+	result = sys.call(string.format("/etc/init.d/passwall update_core %s %s %s >/dev/null 2>&1",
+		util.shellquote(app_name), util.shellquote(bin_path), util.shellquote(app_path))) == 0
 	remove(rm_tmp)
-	if flag == 0 then
-		sys.call("/etc/init.d/passwall restart >/dev/null 2>&1 &")
-	end
 
 	if not result or not fs.access(app_path) then
 		return {
@@ -1641,7 +1669,16 @@ local function get_release_list()
 	return type(list) == "table" and list or {}
 end
 
--- 返回当前版本、最新版本，以及 releases：可安装的版本列表（新版本在前）。
+local function get_current_language()
+	local lang = uci:get("luci", "main", "lang") or "auto"
+	if lang == "auto" then return "" end
+	lang = lang:lower():gsub("_", "-")
+	if lang == "zh" or lang == "zh-sg" or lang:match("^zh%-hans") then return "zh-cn" end
+	if lang == "zh-hk" or lang == "zh-mo" or lang:match("^zh%-hant") then return "zh-tw" end
+	return lang:match("^[a-z][a-z0-9%-]*$") or ""
+end
+
+-- 返回当前版本、最新版本，以及 releases：可安装的版本列表（新版本在前），各带 packages：主程序和要一起安装的语言包。
 -- 已装 Xray 低于要求的版本带 need_xray，且不登记校验值，下载时会被拒绝。
 function to_check_self()
 	local prefix, extension
@@ -1654,30 +1691,47 @@ function to_check_self()
 		extension = ".ipk"
 	end
 
+	local language, needed = get_current_language(), {}
+	-- 只更新正在使用或已安装的语言包
+	local function need_language(code)
+		if needed[code] == nil then
+			needed[code] = code == language or is_install("luci-i18n-" .. appname .. "-" .. code)
+		end
+		return needed[code]
+	end
 	local local_version = get_version()
 	local xray_version = finded_com("xray") and get_app_version("xray") or ""
 	local releases, assets = {}, {}
 	for _, release in ipairs(get_release_list()) do
-		local main, i18n_package
+		local main, translations, codes = nil, {}, {}
 		for _, asset in ipairs(release.assets or {}) do
 			local name = asset.name or ""
 			if name:sub(1, #prefix) == prefix and name:sub(-#extension) == extension then
 				name = name:sub(#prefix + 1)
-				if name:match("^luci%-app%-" .. appname .. "[_%-]%d") then main = asset end
-				if name:match("^luci%-i18n%-" .. appname .. "%-zh%-cn[_%-]%d") then i18n_package = asset end
+				local code = name:match("^luci%-i18n%-" .. appname .. "%-([a-z][a-z0-9%-]-)[_%-]%d")
+				if name:match("^luci%-app%-" .. appname .. "[_%-]%d") then
+					asset.package_name = "luci-app-" .. appname
+					main = asset
+				elseif code and need_language(code) then
+					asset.package_name = "luci-i18n-" .. appname .. "-" .. code
+					if not translations[code] then codes[#codes + 1] = code end
+					translations[code] = asset
+				end
 			end
 		end
-		if release.tag_name and main and i18n_package then
+		if release.tag_name and main then
+			table.sort(codes)
+			local packages = { main }
+			for _, code in ipairs(codes) do packages[#packages + 1] = translations[code] end
 			local need_xray
 			if xray_version ~= "" and release.min_xray and compare_versions(xray_version, "<", release.min_xray) then
 				need_xray = release.min_xray
 			else
-				assets[#assets + 1] = main
-				assets[#assets + 1] = i18n_package
+				for _, asset in ipairs(packages) do assets[#assets + 1] = asset end
 			end
 			releases[#releases + 1] = {
 				version = release.tag_name, html_url = release.html_url, date = release.published_at,
-				notes = release.body, need_xray = need_xray, data = main, i18n = i18n_package,
+				notes = release.body, need_xray = need_xray, packages = packages,
 				newer = compare_versions(local_version, "<", release.tag_name)
 			}
 		end
@@ -1692,22 +1746,34 @@ function to_check_self()
 		code = 0, has_update = compare_versions(local_version, "<", latest.version),
 		local_version = local_version, remote_version = latest.version, xray_version = xray_version,
 		html_url = latest.html_url, need_xray = latest.need_xray,
-		data = latest.data, i18n = latest.i18n, releases = releases
+		packages = latest.packages, releases = releases
 	}
 end
 
--- version 为所选版本，安装后据此核对
-function to_install_self(id, force, version)
-	if not id or not id:match("^[%w_-]+$") or not version or not version:match("^[%w._-]+$") then return {code = 1} end
+-- packages 按下载顺序给出各安装包的名称，version 为所选版本，安装后据此核对
+function to_install_self(id, force, packages, version)
+	if not id or not id:match("^[%w_-]+$") or type(packages) ~= "table" or #packages == 0 or
+		not version or not version:match("^[%w._-]+$") then return {code = 1} end
 	local dir = "/tmp/" .. appname .. "_luci_update." .. id
 	local manager = sys.call("command -v apk >/dev/null 2>&1") == 0 and "apk" or "opkg"
 	local extension = manager == "apk" and ".apk" or ".ipk"
 	local status_dir = "/www/luci-static/resources/" .. appname .. "-update"
 	local status = status_dir .. "/" .. id .. ".json"
-	fs.mkdir(dir)
+	if not fs.mkdir(dir) then return {code = 1} end
 	fs.mkdir(status_dir)
-	exec("/bin/mv", {"/tmp/" .. appname .. "_download." .. id .. "1", dir .. "/luci-app-" .. appname .. extension})
-	exec("/bin/mv", {"/tmp/" .. appname .. "_download." .. id .. "2", dir .. "/luci-i18n-" .. appname .. "-zh-cn" .. extension})
+	for part, package in ipairs(packages) do
+		local name = type(package) == "table" and package.package_name
+		if type(name) ~= "string" or not name:match("^luci%-[a-z0-9%-]+$") then
+			remove(dir)
+			return {code = 1}
+		end
+		local file = "/tmp/" .. appname .. "_download." .. id .. "." .. part
+		local target = dir .. "/" .. name .. extension
+		if not fs.rename(file, target) then
+			remove(dir)
+			return {code = 1, error = i18n.translate("File verification failed.")}
+		end
+	end
 	local script = dir .. "/luci_update.sh"
 	if exec("/bin/cp", {"/usr/share/" .. appname .. "/luci_update.sh", script}) ~= 0 then
 		remove(dir)
@@ -1755,6 +1821,27 @@ function set_default_cbi()
 			end
 			self:append(obj)
 			return obj
+		end
+
+		local lang = uci:get("luci", "main", "lang") or "auto"
+		if lang == "auto" then
+			local http = require "luci.http"
+			local aclang = http.getenv("HTTP_ACCEPT_LANGUAGE") or ""
+			for lpat in aclang:gmatch("[%w-]+") do
+				lpat = lpat and lpat:gsub("-", "_")
+				if uci:get("luci", "languages", lpat) then
+					lang = lpat
+					break
+				end
+				lpat = lpat and lpat:lower()
+				if uci:get("luci", "languages", lpat) then
+					lang = lpat
+					break
+				end
+			end
+			if lang ~= "auto" and lang ~= uci:get(c_config, "@global[0]", "auto_lang") then
+				sh_uci_set(c_config, "@global[0]", "auto_lang", lang, true)
+			end
 		end
 	end
 	if true then
@@ -1821,6 +1908,45 @@ function set_default_cbi()
 		end
 		cbi.HideValue = HideValue
 	end
+end
+
+-- 预览只改变本次 GET 的显示值。提交时按表单重建控件，保留原 cfgvalue 供 CBI 比较和写入。
+function cbi_preview(option, key, choices)
+	local http = require "luci.http"
+	local section = option.section.section
+	if http.getenv("REQUEST_METHOD") ~= "GET" or http.formvalue("cbi.submit") then
+		return option:formvalue(section) or option:cfgvalue(section)
+	end
+	local value = http.formvalue("pw_" .. key)
+	if type(value) == "string" and (not choices or choices[value]) then
+		option.cfgvalue = function() return value end
+		return value, true
+	end
+	return option:cfgvalue(section)
+end
+
+function cbi_preview_node(s, nodes)
+	local choices = {}
+	for _, node in ipairs(nodes) do
+		if node.protocol == "_shunt" then choices[node.id] = true end
+	end
+	local id, preview = cbi_preview(s.fields.node, "node", choices)
+	if preview and s.fields.use_global_config then
+		-- ACL 必须处于独立选择节点的状态，分流页签才可见。
+		s.fields.mode.cfgvalue = function() return "1" end
+		s.fields.use_global_config.cfgvalue = function() return "0" end
+	end
+	return id
+end
+
+function cbi_preview_protocol(s, parent)
+	local option = s.fields.protocol
+	local choices = {}
+	for _, key in ipairs(option.keylist) do choices[key] = true end
+	local protocol = cbi_preview(option, "protocol", choices)
+	if not choices[protocol] then protocol = option.keylist[1] end
+	parent.val.protocol = protocol
+	return protocol
 end
 
 function set_type_cbi(s)
@@ -1929,6 +2055,16 @@ function set_type_cbi(s)
 end
 
 function type_cbi_section(s, s2)
+	if not s2.fields.protocol then
+		local type_option = s.fields.type
+		local write_type = type_option.write
+		function type_option.write(self, section, value)
+			if value == s2.type_name then
+				self.map:del(section, "protocol")
+			end
+			return write_type(self, section, value)
+		end
+	end
 	for i, v in ipairs(s2.children) do
 		local o = s2.children[i]
 		o.section = s
@@ -2181,9 +2317,9 @@ end
 function get_rule_blocked(node, target_option)
 	local target, front = get_chain_section(node[target_option]), get_rule_front(node, target_option)
 	if not target then
-		return front and "设置了前置，但目标节点已不存在" or get_lost_node(node, target_option) and "的目标节点已不存在，它原来设有链式代理" or nil
+		return front and i18n.translate("it has a preproxy node, but the target node no longer exists") or get_lost_node(node, target_option) and i18n.translate("the target node no longer exists, and it used chained proxies") or nil
 	end
-	if front and target.protocol and target.protocol:find("^_") then return "设置了前置，但目标是分组或网卡节点，不能接在其他节点之后" end
+	if front and target.protocol and target.protocol:find("^_") then return i18n.translate("it has a preproxy node, but the target is a group or network interface node, which cannot be used after other nodes") end
 	return nil
 end
 
@@ -2202,9 +2338,9 @@ function get_server_blocked(server)
 	local id = server.outbound_node or ""
 	if id == "" or id:find("^_") then return nil end
 	local node = get_chain_section(id)
-	if not node then return "的出口节点已不存在" end
-	if node[".type"] ~= "nodes" or (node.protocol or ""):find("^_") then return "的出口不是单个节点" end
-	return is_chained(node) and "的出口节点设有前置或落地节点，服务端不支持" or nil
+	if not node then return i18n.translate("the outbound node no longer exists") end
+	if node[".type"] ~= "nodes" or (node.protocol or ""):find("^_") then return i18n.translate("the outbound is not a single node") end
+	return is_chained(node) and i18n.translate("the outbound node has a preproxy or landing node, which the server does not support") or nil
 end
 
 -- 负载均衡节点的后备是另一个负载均衡节点时逐个往后找。stops：不能再指回的分组 id 集合。
@@ -2414,16 +2550,16 @@ function is_hop_blocked(node, relayed)
 	local extra = is_xray and node.transport == "xhttp" and parse_xhttp_extra(node) or {}
 	local reason
 	if is_xray and (has_string(parse_base64_json(node.finalmask), "xicmp") or has_string(extra, "xicmp")) then
-		reason = "FinalMask 的 xicmp 由核心直接收发 ICMP"
+		reason = i18n.translate("the core sends and receives ICMP directly for xicmp in FinalMask")
 	elseif (relayed or is_xray) and node.hysteria2_realms and (node.type == "Hysteria2" or node.protocol == "hysteria2") then
-		reason = "Hysteria2 Realms 要自行连接 Realm 服务器，只有 sing-box 核心内的节点支持"
+		reason = i18n.translate("Hysteria2 Realms connects to the realm server on its own, which only nodes of the Sing-Box core support here")
 	elseif relayed and type(extra.downloadSettings) == "table" then
-		reason = "XHTTP 的下行使用独立的地址"
+		reason = i18n.translate("XHTTP uses a separate address for downloads")
 	elseif relayed and not (node.address and chain.relay_port(node)) then
-		reason = "缺少服务器地址或端口"
+		reason = i18n.translate("the server address or port is missing")
 	end
 	if not reason then return false end
-	log(string.format("  - 节点【%s】不能接在其他节点之后，已阻断：%s", node.remarks or node[".name"], reason))
+	log(2, i18n.translatef("Node [%s] cannot be used after other nodes and is blocked: %s", node.remarks or node[".name"], reason))
 	return true
 end
 
@@ -2566,7 +2702,8 @@ function fetch_cert_sha256(host, port, sni, timeout, http3)
 			timeout, host, port, sni
 		)
 	end
-	local out = trim(sys.exec(cmd))
+	local _, result = exec_call_as_direct(cmd)
+	local out = trim(result or "")
 	local fp = out:match("^([0-9a-fA-F]+)")
 	if not fp or fp:lower():match("^e3b0c44298fc1c149afbf4c8996fb924") then
 		return ""

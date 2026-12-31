@@ -53,21 +53,25 @@ for name in "$CONFIG" "${CONFIG}_server"; do
 	"$ROOT/etc/init.d/$name" enabled 2>/dev/null && is_running "$name" && running="$running $name"
 done
 
-# 语言包在同一上游版本内版本号不变，须强制重装才能更新；回退需要允许降级
-app="$dir/luci-app-${CONFIG}" i18n="$dir/luci-i18n-${CONFIG}-zh-cn"
+# 语言包可能有几个，也可能没有。它在同一上游版本内版本号不变，须强制重装才能更新；回退需要允许降级
+ext=ipk
+[ "$manager" = apk ] && ext=apk
+app="$dir/luci-app-${CONFIG}.$ext"
+set -- "$dir/luci-i18n-${CONFIG}-"*."$ext"
+[ -f "$1" ] || shift
 before=$(installed_version)
 if [ "$manager" = apk ]; then
 	extra=""
 	# 25.12.0 自带的 apk 还没有这个参数；25.12.1、25.12.2 支持，但没有写进帮助
 	apk add --force-reinstall --help 2>&1 | grep -q "unrecognized option" || extra="--force-reinstall"
 	[ "$force" = 1 ] && extra="$extra --force-overwrite"
-	output=$(apk add --allow-untrusted $extra "$app.apk" "$i18n.apk" 2>&1)
+	output=$(apk add --allow-untrusted $extra "$app" "$@" 2>&1)
 	result=$?
 else
 	# opkg 的 --force-reinstall 会先卸载再检查能否安装，主程序只做原地替换，失败时旧版本仍在
 	extra="--force-downgrade"
 	[ "$force" = 1 ] && extra="$extra --force-reinstall"
-	output=$(opkg install $extra "$app.ipk" 2>&1)
+	output=$(opkg install $extra "$app" 2>&1)
 	result=$?
 fi
 
@@ -79,10 +83,10 @@ if [ "$(installed_version)" != "$target" ]; then
 elif [ "$changed" = 0 ]; then
 	[ "$result" != 0 ] || result=4
 elif [ "$manager" = apk ]; then
-	# 两个包一起安装，主程序已装好时出错的是语言包
+	# 几个包一起安装，主程序已装好时出错的是语言包
 	[ "$result" = 0 ] || result=3
-elif [ "$result" = 0 ]; then
-	opkg install --force-downgrade --force-reinstall "$i18n.ipk" || result=3
+elif [ "$result" = 0 ] && [ "$#" -gt 0 ]; then
+	opkg install --force-downgrade --force-reinstall "$@" || result=3
 fi
 
 rm -rf "$dir"

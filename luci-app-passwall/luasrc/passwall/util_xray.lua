@@ -592,8 +592,8 @@ function gen_config_server(node)
 	local settings = nil
 	local routing = nil
 	local outbounds = {
-		{ protocol = "freedom", tag = "direct", settings = { firewall = {{ action = "allow" }}}},
-		{ protocol = "freedom", tag = "blocked", settings = { firewall = {{ action = "block", delay = 0, logLevel = "none" }} } }
+		{ protocol = "direct", tag = "direct", settings = { firewall = {{ action = "allow" }}}},
+		{ protocol = "direct", tag = "blocked", settings = { firewall = {{ action = "block", delay = 0, logLevel = "none" }} } }
 	}
 
 	local users = node.users or {}
@@ -753,7 +753,7 @@ function gen_config_server(node)
 		local outbound = nil
 		if node.outbound_node == "_iface" and node.outbound_node_iface then
 			outbound = {
-				protocol = "freedom",
+				protocol = "direct",
 				tag = "outbound",
 				streamSettings = {
 					sockopt = {
@@ -1245,7 +1245,7 @@ function gen_config(var)
 			end
 
 			if not NO_RUN and run_in_global then
-				api.log("  - 加载 Xray 负载均衡 节点【" .. (_node.remarks or "") .. "】，子节点数量：" .. #(blc_nodes or {}))
+				api.log(2, api.i18n.translatef("Loading Xray load balancing node [%s] with %s child nodes.", (_node.remarks or ""), #(blc_nodes or {})))
 			end
 
 			local valid_nodes = {}
@@ -1274,7 +1274,7 @@ function gen_config(var)
 				end
 			end
 			if #valid_nodes == 0 then
-				if (skipped or 0) > 0 then api.log(string.format("  - 分组【%s】匹配到的节点中有 %d 个因链式代理设置不能加入", _node.remarks or balancer_id, skipped)) end
+				if (skipped or 0) > 0 then api.log(2, api.i18n.translatef("Group [%s]: %d matching nodes cannot be added because of their chained proxy settings.", _node.remarks or balancer_id, skipped)) end
 				return nil
 			end
 
@@ -1284,14 +1284,14 @@ function gen_config(var)
 			local fallback_node = get_node_by_id(fallback_node_id)
 			local fallback_node_tag = "blackhole"
 			if hop and fallback_node_id == "_direct" then
-				api.log(string.format("  - 负载均衡节点【%s】后面还要接其他节点，不使用直连后备", _node.remarks or balancer_id))
+				api.log(2, api.i18n.translatef("Load balancing node [%s] is followed by other nodes, so its direct fallback is not used.", _node.remarks or balancer_id))
 			elseif fallback_node_id == "_direct" then
 				fallback_node_tag = "direct"
 			elseif fallback_node and fallback_node.protocol == "_balancing" then
 				trail = api.clone(trail)
 				trail[balancer_id] = true
 				if trail[fallback_node_id] then
-					api.log(string.format("  - 负载均衡节点【%s】的后备【%s】形成循环，已忽略这个后备", _node.remarks or balancer_id, fallback_node.remarks or fallback_node_id))
+					api.log(2, api.i18n.translatef("Load balancing node [%s]: fallback [%s] forms a loop and is ignored.", _node.remarks or balancer_id, fallback_node.remarks or fallback_node_id))
 				else
 					local _, loopback_outbound = gen_balancer(fallback_node, nil, hop, trail)
 					-- 后备分组自己设置的落地节点
@@ -1318,7 +1318,7 @@ function gen_config(var)
 				strategy = {
 					type = _node.balancingStrategy,
 					settings = {
-						expected = math.max(2, tonumber(_node.expected) or 2),
+						expected = math.max(1, tonumber(_node.expected) or 2),
 						maxRTT = math.max(1, tonumber(_node.maxRTT) or 1) .. "s",
 						tolerance = (function(t)
 							t = math.max(1, tonumber(t) or 10)
@@ -1409,8 +1409,8 @@ function gen_config(var)
 				local to_node = get_node_by_id(node.to_node)
 				-- Landing Node not support use special node.
 				if not to_node or (to_node.protocol and to_node.protocol:find("^_")) then
-					api.log(string.format("  - 节点【%s】的落地节点【%s】%s，已阻断", node.remarks or node[".name"], to_node and to_node.remarks or node.to_node,
-						to_node and "是分组或网卡节点" or "已不存在"))
+					api.log(2, api.i18n.translatef(to_node and "Node [%s] is blocked: its landing node [%s] is a group or network interface node." or "Node [%s] is blocked: its landing node [%s] no longer exists.",
+						node.remarks or node[".name"], to_node and to_node.remarks or node.to_node))
 					return "blackhole"
 				else
 					local chained_tag = outbound.tag .. " -> " .. to_node[".name"] .. (to_node.remarks and ":" .. to_node.remarks or "")
@@ -1498,7 +1498,7 @@ function gen_config(var)
 				})
 			end
 			if not front_tag then
-				api.log(string.format("  - 前置节点【%s】没有可用的出口，已阻断", front_node and front_node.remarks or front_id))
+				api.log(2, api.i18n.translatef("Preproxy node [%s] is blocked: it has no available outbound.", front_node and front_node.remarks or front_id))
 			end
 			front_tags[front_id] = front_tag or "blackhole"
 			return front_tags[front_id]
@@ -1519,8 +1519,8 @@ function gen_config(var)
 				if front_id then
 					local ok, err, ids = api.check_chain(node, proxy_table.front_id)
 					if not ok then
-						api.log(string.format("  - 节点【%s】的链式代理%s，已阻断：%s", node.remarks or node[".name"],
-							err == "loop" and "形成循环" or "缺少前置节点", api.get_chain_text(ids)))
+						api.log(2, api.i18n.translatef(err == "loop" and "Node [%s] is blocked: its proxy chain forms a loop: %s" or "Node [%s] is blocked: its proxy chain lacks a preproxy node: %s",
+							node.remarks or node[".name"], api.get_chain_text(ids)))
 						return "blackhole"
 					end
 					local is_native = node.type == "Xray" or node.type == "Socks"
@@ -1564,14 +1564,14 @@ function gen_config(var)
 						node[".name"] = outbound.tag
 						has_add_outbound = true
 					else
-						api.log(string.format("  - 负载均衡节点【%s】没有可用的子节点，已阻断", node.remarks or node_id))
+						api.log(2, api.i18n.translatef("Load balancing node [%s] is blocked: it has no available child nodes.", node.remarks or node_id))
 						return "blackhole"
 					end
 				elseif node.protocol == "_iface" then
 					if node.iface then
 						outbound = {
 							tag = tag,
-							protocol = "freedom",
+							protocol = "direct",
 							streamSettings = {
 								sockopt = {
 									mark = 255,
@@ -1641,7 +1641,7 @@ function gen_config(var)
 					}
 					local blocked = api.get_rule_blocked(node, rule_name == "default" and "default_node" or rule_name)
 					if blocked then
-						api.log(string.format("  - 分流规则【%s】%s，已阻断", rule_name == "default" and "默认" or api.uci_get_c(rule_name, "remarks") or rule_name, blocked))
+						api.log(2, api.i18n.translatef("Shunt rule [%s] is blocked: %s", rule_name == "default" and api.i18n.translate("Default") or api.uci_get_c(rule_name, "remarks") or rule_name, blocked))
 						return "blackhole"
 					end
 					proxy_table.front_id = api.get_rule_front(node, rule_name == "default" and "default_node" or rule_name)
@@ -1792,14 +1792,16 @@ function gen_config(var)
 							table.insert(source, w)
 						end)
 					end
+					local network = api.trim(e.network or "")
+					local port = api.trim(e.port or "")
 					local rule = {
 						ruleTag = e.remarks,
 						inboundTag = inbound_tag,
 						outboundTag = outbound_tag,
-						network = e["network"] or "tcp,udp",
+						network = network ~= "" and network or "tcp,udp",
 						source = source,
 						--sourcePort = e["sourcePort"] ~= "" and e["sourcePort"] or nil,
-						port = e["port"] ~= "" and e["port"] or nil,
+						port = port ~= "" and port or nil,
 						protocol = protocols
 					}
 					if domains then
@@ -1814,7 +1816,7 @@ function gen_config(var)
 						_rule.ip = ip
 						table.insert(rules, _rule)
 					end
-					if not domains and not ip and protocols then
+					if not domains and not ip and (network ~= "" or rule.port) then
 						table.insert(rules, rule)
 					end
 				end
@@ -1856,7 +1858,7 @@ function gen_config(var)
 			})
 			-- 没有出口时核心会用第一个出站直连，因此要明确阻断
 			if not COMMON.default_outbound_tag then
-				api.log(string.format("  - 节点【%s】%s，已阻断", node and node.remarks or node_id, node and "没有可用的出口" or "已不存在"))
+				api.log(2, api.i18n.translatef(node and "Node [%s] is blocked: it has no available outbound." or "Node [%s] is blocked: it no longer exists.", node and node.remarks or node_id))
 				COMMON.default_outbound_tag = "blackhole"
 			end
 			routing = {
@@ -2324,7 +2326,7 @@ function gen_config(var)
 		}
 
 		local direct_outbound = {
-			protocol = "freedom",
+			protocol = "direct",
 			tag = "direct",
 			settings = {
 				firewall = {{ action = "allow" }}
@@ -2343,7 +2345,7 @@ function gen_config(var)
 		end
 
 		local blackhole_outbound = {
-			protocol = "freedom",
+			protocol = "direct",
 			tag = "blackhole",
 			settings = { firewall = {{ action = "block", delay = 0, logLevel = "none" }} }
 		}
@@ -2354,7 +2356,7 @@ function gen_config(var)
 		end
 		for index, value in ipairs(config.outbounds) do
 			local pt = value.protocol
-			local exclude = { blackhole=1, dns=1, freedom=1, loopback=1 }
+			local exclude = { blackhole=1, dns=1, direct=1, loopback=1 }
 			if not value["_flag_proxy_tag"] and value["_id"] and pt and not exclude[pt] and not NO_RUN then
 				sys.call(string.format("echo '%s' >> %s", value["_id"], api.TMP_PATH .. "/direct_node_list"))
 			end
@@ -2437,18 +2439,10 @@ function gen_proto_config(var)
 				security = "none"
 			},
 			settings = {
-				servers = {
-					{
-						address = server_address,
-						port = tonumber(server_port),
-						users = (server_username and server_password) and {
-							{
-								user = server_username,
-								pass = server_password
-							}
-						} or nil
-					}
-				}
+				address = server_address,
+				port = tonumber(server_port),
+				user = (server_username and server_password) and server_username or nil,
+				pass = (server_username and server_password) and server_password or nil
 			}
 		}
 		if outbound then table.insert(outbounds, outbound) end
@@ -2456,7 +2450,7 @@ function gen_proto_config(var)
 
 	-- 额外传出连接
 	table.insert(outbounds, {
-		protocol = "freedom",
+		protocol = "direct",
 		tag = "direct",
 		settings = {
 			firewall = {{ action = "allow" }}
