@@ -5,13 +5,15 @@ APP=luci-app-passwall/root/usr/share/passwall
 T=$(mktemp -d) || exit 1
 trap 'rm -rf "$T"' EXIT
 fn() { sed -n "/^$2() [({]/,/^[)}]/p" "$APP/$1"; }
-{ fn utils.sh node_has_front; fn utils.sh is_lost_node; fn utils.sh is_node_enabled; fn utils.sh get_chain_core; fn app.sh run_socks; fn app.sh start_global; fn app.sh start_socks; fn app.sh acl_app; fn nftables.sh dns_nftsets_need_interval; fn test.sh url_test_node; } > "$T/fn.sh"
-[ "$(grep -c '^[a-z_]*() [({]' "$T/fn.sh")" = 10 ] || { echo "FAIL 缺少函数"; exit 1; }
+{ fn utils.sh log; fn utils.sh log_i18n; fn utils.sh node_has_front; fn utils.sh is_lost_node; fn utils.sh is_node_enabled; fn utils.sh get_chain_core; fn app.sh run_socks; fn app.sh start_global; fn app.sh start_socks; fn app.sh acl_app; fn nftables.sh dns_nftsets_need_interval; fn test.sh url_test_node; } > "$T/fn.sh"
+[ "$(grep -c '^[a-z0-9_]*() [({]' "$T/fn.sh")" = 12 ] || { echo "FAIL 缺少函数"; exit 1; }
 
 UTIL_SINGBOX=u UTIL_XRAY=u
 config_n_get() { eval "printf '%s' \"\${$(echo "$1" | sed 's/^@\(.*\)\[0\]$/\1/')_${2}:-$3}\""; }
 config_get_type() { case "$1" in svc) echo socks ;; lost|gone|"") ;; *) echo nodes ;; esac; }
-echolog() { echo "LOG $*" >> "$T/out"; }
+echolog_date() { echo "LOG $*" >> "$T/out"; }
+# 路由器上由 i18n.lua 翻译，这里只把参数填进原文
+i18n() { text="$1"; shift; printf "$text\n" "$@"; }
 check_host() { return 0; }
 run_singbox() { echo "sing-box $*" >> "$T/out"; }
 run_xray() { echo "xray $*" >> "$T/out"; }
@@ -78,7 +80,7 @@ for n in a:1 svc:1 lost:1 gone:0; do global_node=${n%:*}; get_config; check "主
 start() { : > "$T/out"; NODE=$1; start_global > /dev/null; echo "$?" > "$T/rc"; grep -v LOG "$T/out" | head -1; }
 GLOBAL_ACL_PATH=$T TCP_PROXY_WAY=redirect REDIR_PORT=1041 PROXY_IPV6=0 REDIRECT_LIST="socks ss-rust ssr sing-box xray naiveproxy hysteria2"
 DNS_MODE=tcp; check "已丢失的主节点由核心阻断" "sing-box flag=global node=lost" "$(start lost)"
-check "  写日志" "yes" "$(grep -q 'LOG.*已不存在' "$T/out" && echo yes)"
+check "  写日志" "yes" "$(grep -q '^LOG The global node no longer exists' "$T/out" && echo yes)"
 get_direct_dns_mode() { echo auto; }; normalize_dns() { echo "$1"; }
 DNS_MODE=xray; check "  按 DNS 方式选择核心" "xray flag=global node=lost" "$(start lost)"
 check "  Xray 节点照旧" "xray flag=global node=x" "$(start x)"
@@ -94,14 +96,15 @@ uci() {
 	esac
 }
 printf '#!/bin/sh\n' > "$T/app.sh"; chmod +x "$T/app.sh"
-: > "$T/out"; start_socks; check "Socks 服务的节点已丢失时写日志" "yes" "$(grep -q '1081.*已不存在' "$T/out" && echo yes)"
-svc_node=a; : > "$T/out"; start_socks; check "  节点存在时不提示" "no" "$(grep -q '已不存在' "$T/out" || echo no)"
+: > "$T/out"; start_socks; check "Socks 服务的节点已丢失时写日志" "yes" "$(grep -q '^LOG   - The node of Socks service \[1081\] no longer exists' "$T/out" && echo yes)"
+svc_node=a; : > "$T/out"; start_socks; check "  节点存在时不提示" "no" "$(grep -q 'no longer exists' "$T/out" || echo no)"
 # 访问控制的节点丢失时同样由核心阻断
 lua_api() { echo ip; }; get_cache_var() { :; }; has_1_65535() { return 1; }; need_shunt_rules() { return 1; }; md5sum() { cat > /dev/null; echo "k -"; }
 run_dns2socks() { echo "dns2socks $*" >> "$T/out"; }; run_ipt2socks() { echo "ipt2socks $*" >> "$T/out"; }
 TMP_ACL_PATH=$T/acl acl1_enabled=1 acl1_node_lost=$global_node_lost acl1_dns_mode=dns2socks acl1_dns_shunt=chinadns-ng ENABLED_ACLS=1 ENABLED_DEFAULT_ACL=0 DNS_SHUNT=dnsmasq
 acl() { acl1_node=$1 acl1_dns_mode=${2:-dns2socks}; : > "$T/out"; acl_app; grep -v LOG "$T/out" | head -1; }
 check "访问控制：节点丢失时由核心阻断" "sing-box flag=lost node=lost" "$(acl lost)"
+check "  写日志" "yes" "$(grep -q '^LOG     - The node of ACL \[.*\] no longer exists' "$T/out" && echo yes)"
 check "  DNS 经过它的 Socks 端口" "yes" "$(grep -q 'dns2socks .*socks_address=127.0.0.1' "$T/out" && echo yes)"
 check "  按 DNS 方式选择核心" "xray flag=lost node=lost" "$(acl lost xray)"
 check "  Xray 节点照旧" "xray flag=x node=x" "$(acl x)"

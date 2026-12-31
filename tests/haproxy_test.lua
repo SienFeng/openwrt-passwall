@@ -2,6 +2,7 @@
 -- 运行真实的 haproxy.lua，检查直接连接节点的检测模式不会绕过前置
 package.path = "tests/?.lua;" .. package.path
 local H = require "harness"
+H.set_language("zh-cn")
 local api = require "luci.passwall.api"
 local failed, total = 0, 0
 local function eq(name, got, want)

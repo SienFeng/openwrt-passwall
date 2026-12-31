@@ -64,6 +64,36 @@ function cursor:section(_, stype, id, values)
 end
 setmetatable(cursor, { __index = function() return function() end end })
 
+-- 读取真实的译文文件，按出现的顺序返回 { msgid, msgstr }
+function H.load_po(language)
+	local entries, field = {}
+	for line in io.lines("luci-app-passwall/po/" .. language .. "/passwall.po") do
+		local name, text = line:match('^(msg%a+) "(.*)"$')
+		if name == "msgid" then entries[#entries + 1] = { msgid = "", msgstr = "" } end
+		field, text = name or field, text or line:match('^"(.*)"$')
+		if text then
+			local entry = entries[#entries]
+			entry[field] = entry[field] .. text:gsub("\\(.)", function(c) return c == "n" and "\n" or c end)
+		end
+	end
+	return entries
+end
+
+-- 界面和日志使用的语言；不指定时直接显示原文
+local messages = {}
+function H.set_language(language)
+	messages = {}
+	for _, entry in ipairs(language and H.load_po(language) or {}) do messages[entry.msgid] = entry.msgstr end
+end
+local function translate(text) return messages[text] or text end
+
+local function kspairs(t)
+	local keys, i = {}, 0
+	for k in pairs(t) do keys[#keys + 1] = k end
+	table.sort(keys)
+	return function() i = i + 1; return keys[i], t[keys[i]] end
+end
+
 local function sys_call(cmd) H.calls[#H.calls + 1] = cmd; return 1 end
 local mods = {
 	["luci.passwall.com"] = {},
@@ -72,10 +102,10 @@ local mods = {
 	["nixio.fs"] = { access = function() return false end, readfile = function() end, mkdir = function() end, mkdirr = function() end, unlink = function() end },
 	["luci.sys"] = { call = sys_call, exec = function() return "" end },
 	["luci.model.uci"] = { cursor = function() return cursor end },
-	["luci.util"] = { shellquote = function(s) return "'" .. s .. "'" end },
+	["luci.util"] = { shellquote = function(s) return "'" .. s .. "'" end, kspairs = kspairs },
 	["luci.cbi.datatypes"] = setmetatable({ hostname = function(h) return type(h) == "string" and h:match("%a") ~= nil end }, { __index = function() return function() return false end end }),
 	["luci.jsonc"] = { stringify = function(t) last = t; return encode(t) end, parse = function() end },
-	["luci.i18n"] = { translate = function(s) return s end, translatef = function(s) return s end },
+	["luci.i18n"] = { default = "en", setlanguage = function() end, translate = translate, translatef = function(text, ...) return translate(text):format(...) end },
 }
 for name, m in pairs(mods) do package.preload[name] = function() return m end end
 for _, name in ipairs({ "api", "chain", "util_xray", "util_sing-box", "util_hysteria2", "util_naiveproxy" }) do
@@ -86,7 +116,8 @@ end
 arg = {}
 local api = require "luci.passwall.api"
 local port = 0
-api.log = function(...) H.logs[#H.logs + 1] = table.concat({ ... }, " ") end
+-- 使用真实的格式：第一个参数必须是级别，漏写时与路由器上一样出错
+api.log = function(...) H.logs[#H.logs + 1] = api.format_log(...) end
 api.get_new_port = function() port = port + 1; return 40000 + port end
 api.get_socks_port_by_cache = function() end
 api.set_socks_port_to_cache = function() end

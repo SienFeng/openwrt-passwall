@@ -2,6 +2,7 @@
 package.path = "tests/?.lua;" .. package.path
 local dump_dir = (...)
 local H = require "harness"
+H.set_language("zh-cn")
 local UUID = "11111111-1111-4111-8111-111111111111"
 local failed, total, dumped = 0, 0, 0
 local core

@@ -19,9 +19,11 @@ end } }, { __index = _G })
 setfenv(assert(loadstring(source:match("\n(function compare_versions.-\nend)\n"))), env)()
 api.compare_versions = env.compare_versions
 
-local list, digests, apk, kernel, requests = {}, nil, false, "6.1.100", {}
+local list, digests, apk, kernel, requests, installed, language = {}, nil, false, "6.1.100", {}, { ["zh-cn"] = true }
 package.loaded["luci.passwall.com"].passwall = { get_url = function() return "https://example.com/versions.json" end }
 sys.call = function(cmd) return cmd:find("command -v apk", 1, true) and (apk and 0 or 1) or 0 end
+api.is_install = function(name) return installed[name:match("^luci%-i18n%-passwall%-(.+)$")] or false end
+api.uci.get = function(_, config, section, option) if config == "luci" and section == "main" and option == "lang" then return language end end
 sys.exec = function() return kernel end
 api.trim = function(s) return s end
 api.finded_com = function() return true end
@@ -33,15 +35,20 @@ jsonc.parse = function() return list end
 jsonc.stringify = function(t) digests = t; return "" end
 fs.writefile = function() end
 
-local function release(version, min_xray)
+local function release(version, min_xray, ...)
 	local r = { tag_name = version, min_xray = min_xray, body = "- x", assets = {} }
 	for _, p in ipairs({ { "22.03-_", ".ipk" }, { "23.05-24.10_", ".ipk" }, { "25.12+_", ".apk" } }) do
-		for _, n in ipairs({ "luci-app-passwall_26.12.26", "luci-i18n-passwall-zh-cn_26.12.26" }) do
-			local name = p[1] .. n .. p[2]
+		for _, n in ipairs({ "luci-app-passwall", "luci-i18n-passwall-zh-cn", ... }) do
+			local name = p[1] .. n .. "_26.12.26" .. p[2]
 			r.assets[#r.assets + 1] = { name = name, size = 1, digest = "sha256:x", browser_download_url = version .. "/" .. name }
 		end
 	end
 	return r
+end
+local function names(packages)
+	local t = {}
+	for i, asset in ipairs(packages) do t[i] = asset.package_name .. "=" .. asset.name end
+	return table.concat(t, " ")
 end
 local function count(t) local n = 0; for _ in pairs(t) do n = n + 1 end return n end
 
@@ -49,18 +56,42 @@ list = { release("26.12.26-102", "26.9.9"), release("26.12.26-101", "26.9.9") }
 local r = api.to_check_self()
 eq("发现新版本", r.has_update, true)
 eq("最新版本", r.remote_version, "26.12.26-102")
-eq("按内核选安装包", r.data.name, "23.05-24.10_luci-app-passwall_26.12.26.ipk")
-eq("语言包", r.i18n.name, "23.05-24.10_luci-i18n-passwall-zh-cn_26.12.26.ipk")
+local BOTH = "luci-app-passwall=23.05-24.10_luci-app-passwall_26.12.26.ipk luci-i18n-passwall-zh-cn=23.05-24.10_luci-i18n-passwall-zh-cn_26.12.26.ipk"
+eq("按内核选安装包和语言包，主程序在前", names(r.packages), BOTH)
+eq("各版本带有自己的安装包", names(r.releases[2].packages) .. " " .. r.releases[2].packages[1].browser_download_url:match("^[^/]+"), BOTH .. " 26.12.26-101")
 eq("两个版本都可安装", count(digests), 4)
 eq("清单请求验证证书", (" " .. requests[1]):match("%s%-%a*k") or requests[1]:match("%-%-insecure"), nil)
 eq("清单请求只允许 HTTPS", requests[1]:find("--proto =https", 1, true) ~= nil, true)
 eq("新旧版本的标记", tostring(r.releases[1].newer) .. "," .. tostring(r.releases[2].newer), "true,false")
 
 apk = true
-eq("apk 系统", api.to_check_self().data.name, "25.12+_luci-app-passwall_26.12.26.apk")
+eq("apk 系统", names(api.to_check_self().packages), (BOTH:gsub("23%.05%-24%.10_", "25.12+_"):gsub("%.ipk", ".apk")))
 apk, kernel = false, "5.4.1"
-eq("旧内核", api.to_check_self().data.name, "22.03-_luci-app-passwall_26.12.26.ipk")
+eq("旧内核", names(api.to_check_self().packages), (BOTH:gsub("23%.05%-24%.10_", "22.03-_")))
 kernel = "6.1.100"
+
+-- 语言包：只更新正在使用或已安装的；旧发布没有某种语言包时照样能安装
+local function languages(packages)
+	local t = {}
+	for i, asset in ipairs(packages) do t[i] = asset.package_name:match("^luci%-i18n%-passwall%-(.+)$") or "主程序" end
+	return table.concat(t, " ")
+end
+list = { release("26.12.26-102", nil, "luci-i18n-passwall-zh-tw", "luci-i18n-passwall-extra"), release("26.12.26-101") }
+for _, case in ipairs({
+	{ "只装了简体", "zh_cn", { "zh-cn" }, "主程序 zh-cn", "主程序 zh-cn" },
+	{ "两种都装了", "auto", { "zh-cn", "zh-tw" }, "主程序 zh-cn zh-tw", "主程序 zh-cn" },
+	{ "界面用繁体但还没装", "zh_Hant", {}, "主程序 zh-tw", "主程序" },
+	{ "界面用简体，旧写法", "zh_Hans", {}, "主程序 zh-cn", "主程序 zh-cn" },
+	{ "只用英文", "en", {}, "主程序", "主程序" },
+}) do
+	language, installed = case[2], {}
+	for _, code in ipairs(case[3]) do installed[code] = true end
+	r = api.to_check_self()
+	eq("语言包：" .. case[1], languages(r.packages), case[4])
+	eq("  回退到没有繁体的旧发布", languages(r.releases[2].packages), case[5])
+	eq("  全部安装包都登记校验值", count(digests), #r.packages + #r.releases[2].packages)
+end
+language, installed = nil, { ["zh-cn"] = true }
 
 list = { release("26.12.26-103", "26.12.22"), release("26.12.26-101", "26.9.9") }
 r = api.to_check_self()
@@ -82,17 +113,48 @@ eq("缺安装包的版本不显示", api.to_check_self().code, 1)
 do
 	local cmd
 	local nixio, fd = require "nixio", { close = function() end }
-	fs.mkdir, nixio.pipe, nixio.fork = function() end, function() return fd, fd end, function() return 1 end
+	local moved = {}
+	fs.rename = function(from, to) moved[#moved + 1] = from .. ">" .. to; return true end
+	fs.mkdir, nixio.pipe, nixio.fork = function() return true end, function() return fd, fd end, function() return 1 end
 	nixio.waitpid, fs.chmod = function() return 1, "exited", 0 end, function() end
 	sys.call = function(c) if c:find("^nohup ") then cmd = c end return c:find("command -v apk", 1, true) and 1 or 0 end
-	eq("开始安装", api.to_install_self("t1", "1", "26.12.26-102").code, 0)
+	local packages = { { package_name = "luci-app-passwall" }, { package_name = "luci-i18n-passwall-zh-cn" } }
+	eq("开始安装", api.to_install_self("t1", "1", packages, "26.12.26-102").code, 0)
+	eq("安装包按包名放好", table.concat(moved, " "), "/tmp/passwall_download.t1.1>/tmp/passwall_luci_update.t1/luci-app-passwall.ipk " ..
+		"/tmp/passwall_download.t1.2>/tmp/passwall_luci_update.t1/luci-i18n-passwall-zh-cn.ipk")
 	eq("安装脚本的参数", cmd:match("luci_update%.sh (.-) >"), "/tmp/passwall_luci_update.t1 /www/luci-static/resources/passwall-update/t1.json opkg 1 26.12.26-102")
 	cmd = nil
 	for _, version in ipairs({ "", "26.12.26-102;reboot", "$(reboot)", "a b" }) do
-		eq("版本格式不对时不安装：" .. version, api.to_install_self("t1", "0", version).code, 1)
+		eq("版本格式不对时不安装：" .. version, api.to_install_self("t1", "0", packages, version).code, 1)
 	end
-	eq("没有版本时不安装", api.to_install_self("t1", "0").code, 1)
+	eq("没有版本时不安装", api.to_install_self("t1", "0", packages).code, 1)
+	for name, list in pairs({ ["没有安装包"] = {}, ["不是列表"] = "x", ["没有包名"] = { {} }, ["包名带路径"] = { { package_name = "luci-app/../../x" } }, ["包名带命令"] = { { package_name = "luci-app;reboot" } } }) do
+		eq(name .. "时不安装", api.to_install_self("t1", "0", list, "26.12.26-102").code, 1)
+	end
+	for _, id in ipairs({ "", "a b", "../x", "t1;reboot" }) do eq("任务编号不对时不安装：" .. id, api.to_install_self(id, "0", packages, "26.12.26-102").code, 1) end
+	fs.rename = function() end
+	eq("安装包没有下载好时不安装", api.to_install_self("t1", "0", packages, "26.12.26-102").code, 1)
 	eq("没有执行安装脚本", cmd, nil)
+end
+
+-- 下载任务的编号会写进临时文件名和清理命令，格式不对时改用随机名称。NetPilot 自己的安装包按“编号.序号”分开存放
+do
+	local url, saved, removed = "https://example.com/x"
+	list, api.uci.get = { [url] = "sha256:x" }, function() end
+	api.get_app_path = function() return "/usr/bin/xray" end
+	api.util.exec = function() return "随机名称" end
+	api.curl_auto = function(_, file) saved = file; return 1 end
+	sys.call = function(cmd) removed[#removed + 1] = cmd; return 0 end
+	for _, case in ipairs({
+		{ "xray", "a1_-", "/tmp/xray_download.a1_-" }, { "xray", "a1.1", "随机名称" }, { "xray", "../x", "随机名称" }, { "xray", "a;reboot", "随机名称" },
+		{ "passwall", "a1.2", "/tmp/passwall_download.a1.2" }, { "passwall", "a1", "随机名称" }, { "passwall", "a1.0", "随机名称" }, { "passwall", "a;reboot.1", "随机名称" },
+	}) do
+		removed = {}
+		eq("下载 " .. case[1] .. " 的编号 " .. case[2], api.to_download(case[1], url, nil, case[2]).code, 1)
+		eq("  临时文件", saved, case[3])
+		eq("  编号没有带进命令", table.concat(removed, "\n"):find("reboot", 1, true) or table.concat(removed, "\n"):find("..", 1, true), nil)
+	end
+	eq("没有登记校验值的地址不下载", api.to_download("passwall", "https://example.com/y", nil, "a1.1").error, "File verification failed.")
 end
 
 print(("update_test: %d 项，失败 %d"):format(total, failed))

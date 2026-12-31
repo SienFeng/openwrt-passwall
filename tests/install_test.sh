@@ -65,13 +65,17 @@ printf '#!/bin/sh\necho x >> "%s/ticks"\nprintf "203001010000%%02d\\n" "$(wc -l 
 printf '#!/bin/sh\ncase "$*" in "-f %s/status") ;; *) exec /bin/rm "$@" ;; esac\n' "$T" > "$T/bin/rm"
 chmod +x "$T/bin/"*
 sed "s#^ROOT=.*#ROOT=\"$T\"#; s#/tmp/luci-indexcache#$T/tmp/luci-indexcache#g; s#\"/tmp/etc/#\"$T/tmp/etc/#g" "$SRC" > "$T/run.sh"
-# 用法：run <包管理器> [安装包版本] [是否强制]。已装 101，页面选定的版本始终是安装包应有的版本
+# 用法：run <包管理器> [安装包版本] [是否强制]。已装 101，页面选定的版本始终是安装包应有的版本；languages 是一起下载的语言包
 run() {
-	rm -f "$T/args" "$T/started"; mkdir -p "$T/work"; echo 26.12.26-101 > "$T/tmp/etc/passwall_tmp/passwall_version"
+	rm -f "$T/args" "$T/started"; mkdir -p "$T/work"
+	case "$1" in apk) ext=apk ;; *) ext=ipk ;; esac
+	for name in luci-app-passwall $(for i in $languages; do echo "luci-i18n-passwall-$i"; done); do : > "$T/work/$name.$ext"; done
+	echo 26.12.26-101 > "$T/tmp/etc/passwall_tmp/passwall_version"
 	new="${2:-26.12.26-102}"; echo "$new" > "$T/new"; echo "${old:-26.12.26-101}" > "$T/installed"
 	PATH="$T/bin:$PATH" sh "$T/run.sh" "$T/work" "$T/status" "$1" "${3:-0}" "$(echo "$new" | sed 's/-r/-/')" > /dev/null 2>&1; cat "$T/status"
 }
 
+languages=zh-cn
 echo 0 > "$T/rc"; echo 0 > "$T/rc_i18n"
 check "安装成功" '{"code":0}' "$(run opkg)"
 check "opkg 主程序原地替换" "install --force-downgrade $T/work/luci-app-passwall.ipk" "$(sed -n 1p "$T/args")"
@@ -85,6 +89,20 @@ check "apk 重装" '{"code":0}' "$(run apk)"
 check "apk 参数" "yes" "$(grep -q -- '--force-reinstall' "$T/args" && echo yes)"
 echo 25.12.0 > "$T/apk"; run apk > /dev/null
 check "旧 apk 不带不支持的参数" "" "$(grep -- '--force-reinstall' "$T/args")"
+
+# 语言包可能有几个，也可能没有
+languages="zh-cn zh-tw"
+check "两个语言包" '{"code":0}' "$(run opkg)"
+check "opkg 重装全部语言包" "install --force-downgrade --force-reinstall $T/work/luci-i18n-passwall-zh-cn.ipk $T/work/luci-i18n-passwall-zh-tw.ipk" "$(sed -n 2p "$T/args")"
+run apk > /dev/null
+check "apk 一次装完" 1 "$(grep -c "$T/work/luci-app-passwall.apk $T/work/luci-i18n-passwall-zh-cn.apk $T/work/luci-i18n-passwall-zh-tw.apk\$" "$T/args")"
+echo 1 > "$T/rc_i18n"; languages=
+check "没有语言包" '{"code":0}' "$(run opkg)"
+check "opkg 只装主程序" "install --force-downgrade $T/work/luci-app-passwall.ipk" "$(cat "$T/args")"
+echo 0 > "$T/rc_i18n"
+check "apk 没有语言包" '{"code":0}' "$(run apk)"
+check "apk 只装主程序" "" "$(grep i18n "$T/args")"
+languages=zh-cn
 
 # 核对实际装上的版本
 old=26.12.26-r101

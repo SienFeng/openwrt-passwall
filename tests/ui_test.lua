@@ -20,15 +20,22 @@ local function eq(name, got, want)
 end
 
 api.get_network_devices, api.get_singbox_tags, api.get_app_version = function() return {} end, function() return "with_quic" end, function() return "1.13.0" end
--- form：页面上正在提交的值
-local function page(file, type_name, id, form)
+-- 切换类型、协议和节点时，页面用 GET 参数预览，不写入配置
+local query = {}
+local http = { getenv = function(name) return name == "REQUEST_METHOD" and (query["cbi.submit"] and "POST" or "GET") or nil end, formvalue = function(name) return query[name] end }
+package.preload["luci.http"] = function() return http end
+-- form：页面上正在提交的值；preview：预览的参数
+local function page(file, type_name, id, form, preview)
 	local fields = {}
-	local s = { section = id, type_name = type_name, fields = fields, option = function(_, _, name, title, desc)
-		local o = { title = title, description = desc, keys = {}, labels = {}, keylist = {}, deps = {} }
+	query = form and { ["cbi.submit"] = "1" } or preview or {}
+	local s
+	s = { section = id, type_name = type_name, fields = fields, option = function(_, _, name, title, desc)
+		local o = { title = title, description = desc, keys = {}, labels = {}, keylist = {}, deps = {}, section = s }
 		function o:value(k, v) self.keylist[#self.keylist + 1] = k; self.keys[k], self.labels[k] = true, v end
 		function o:depends(d) self.deps[#self.deps + 1] = d end
 		function o.validate(self, v) return self.keys[v] and v or nil end
 		function o.formvalue() return form and form[name] end
+		function o.cfgvalue(_, sid) return api.uci_get_c(sid, name) end
 		fields[name] = o
 		return o
 	end }
@@ -149,19 +156,21 @@ eq("保存后没有循环提示", page("0_socks", "Socks", "n").preproxy_node.de
 -- 分流页：设了前置的规则，目标或前置节点已删除时要如实显示，保存其他设置时不能清掉
 local function shunt_page(id)
 	local fields, template = {}, nil
-	local function section() return { section = id, option = function(_, _, name)
-		local o = { keys = {}, keylist = {}, group = {}, deps = {}, count = 0 }
+	query = {}
+	local function section() local s; s = { section = id, option = function(_, _, name)
+		local o = { keys = {}, keylist = {}, group = {}, deps = {}, count = 0, section = s, option = name }
 		function o:value(k, v) self.count = self.count + 1; self.keylist[self.count] = k; self.keys[k] = v or k end
 		function o:depends() end
 		function o.validate(self, v) return self.keys[v] and v or nil end
+		function o.formvalue() end
 		fields[name] = o
 		return o
-	end } end
+	end } return s end
 	local m = { api = api, get = function(_, sid, option) if option then return api.uci_get_c(sid, option) end return api.uci_get_c(sid) end, template_path = function(_, p) return p end,
-		foreach = function(_, t, fn) api.uci_foreach_c(t, fn) end, section = section, appendTemplate = function(_, _, data) template = data end }
+		foreach = function(_, t, fn) api.uci_foreach_c(t, fn) end, section = section, appendTemplate = function(_, _, data) template = data; return data end }
 	local env = setmetatable({ translate = function(x) return x end, luci = { http = { formvalue = function() end } } }, { __index = _G })
 	setfenv(assert(real_loadfile(CLIENT .. "include/shunt_options.lua")), env)(m, section(), { node = api.uci_get_c(id) })
-	return fields._node, fields._proxy_tag, template.normal_list
+	return fields._node, fields._proxy_tag, template.normal_ids
 end
 local rules = { a = node("Xray", { protocol = "vmess", remarks = "A" }), t = node("Xray", { protocol = "vmess", remarks = "T", add_mode = "2" }),
 	s = { type = "Xray", protocol = "_shunt", remarks = "S", default_node = "gone1", default_proxy_tag = "a", R1 = "t", R1_proxy_tag = "a", R2 = "a", R2_proxy_tag = "t", R3 = "gone3", R4 = "_direct", R4_proxy_tag = "gone4" } }
@@ -192,10 +201,11 @@ local function whole_page(file, id)
 		local fields = {}
 		local s = { section = name, fields = fields, tab = function() end }
 		function s.option(_, _, option)
-			local o = { keylist = {}, labels = {}, deps = {}, option = option }
+			local o = { keylist = {}, labels = {}, deps = {}, option = option, section = s }
 			function o:value(k, v) self.keylist[#self.keylist + 1] = k; self.labels[k] = v or k end
 			function o:depends(d) self.deps[#self.deps + 1] = d end
 			function o:formvalue() end
+			function o:cfgvalue(sid) return api.uci_get_c(sid, option) end
 			fields[option] = o
 			return o
 		end
@@ -330,6 +340,70 @@ for _, name in ipairs({ "global/version", "app_update/app_version", "node_list/n
 	local text = file:read("*a")
 	file:close()
 	eq(name .. " 不直接使用旧浏览器没有的接口", text:match("AbortSignal%.%a+%(") or text:match("replaceChildren"), nil)
+end
+
+-- 译文：两种中文的条目相同，没有重复和空白；占位符与原文一致，否则写日志时会出错
+local translated = {}
+for _, language in ipairs({ "zh-cn", "zh-tw" }) do
+	local seen, bad = {}, {}
+	for _, entry in ipairs(H.load_po(language)) do
+		local id, text = entry.msgid, entry.msgstr
+		local function specs(value) local t = {}; for spec in value:gmatch("%%[%d.]*[%a%%]") do t[#t + 1] = spec end return table.concat(t, " ") end
+		if seen[id] then bad[#bad + 1] = "重复：" .. id end
+		if text == "" then bad[#bad + 1] = "空白：" .. id end
+		if specs(id) ~= specs(text) then bad[#bad + 1] = "占位符：" .. id end
+		seen[id] = true
+	end
+	eq(language .. " 译文", table.concat(bad, "\n"), "")
+	translated[language] = seen
+end
+for _, pair in ipairs({ { "zh-cn", "zh-tw" }, { "zh-tw", "zh-cn" } }) do
+	local missing = {}
+	for id in pairs(translated[pair[1]]) do if not translated[pair[2]][id] then missing[#missing + 1] = id end end
+	eq(pair[2] .. " 没有缺少条目", table.concat(missing, "\n"), "")
+end
+-- 日志：第一个参数是级别，漏写会让生成配置中途出错；文字都有译文
+do
+	local bad, count = {}, 0
+	local function check_text(file, text) if not translated["zh-cn"][text] then bad[#bad + 1] = file .. " 没有译文：" .. text end end
+	local list = io.popen("find luci-app-passwall/luasrc luci-app-passwall/root -type f")
+	for path in list:lines() do
+		local is_lua, is_shell = path:find("%.lua$"), path:find("%.sh$") or path:find("/init%.d/")
+		if is_lua or is_shell then
+			local name = path:match("[^/]+$")
+			for line in io.lines(path) do
+				if is_lua and not line:find("^%s*%-%-") then
+					local level = line:match("^%s*log(%b())") or line:match("[^%w_]api%.log(%b())") or line:match(" log(%b())")
+					if level and not line:find("function", 1, true) and level ~= "(...)" then
+						count = count + 1
+						if not level:find("^%(%d,") and not level:find("^%(log_level,") then bad[#bad + 1] = name .. " 缺少级别：" .. line end
+						for text in level:gmatch('translatef?%("(.-)"[,)]') do check_text(name, text) end
+						for text in level:gmatch('translatef%([%w_%s="]+ and "(.-)" or') do check_text(name, text) end
+						for text in level:gmatch(' and ".-" or "(.-)",') do check_text(name, text) end
+					end
+				elseif is_shell and not line:find("^%s*#") then
+					local level = line:match("[%s;&|{(]log_i18n%s+(%S+)") or line:match("^%s*log%s+(%S+)") or line:match("&& log%s+(%S+)")
+					if level and level ~= '"$num"' then
+						count = count + 1
+						if not level:find("^%d$") then bad[#bad + 1] = name .. " 缺少级别：" .. line end
+					end
+					for text in line:gmatch('i18n%s+%d?%s*"(.-)"') do if text ~= "$@" then check_text(name, text) end end
+				end
+			end
+		end
+	end
+	list:close()
+	eq("日志的级别和译文", table.concat(bad, "\n"), "")
+	eq("  检查到的日志数量", count > 300, true)
+	-- 阻断原因由几个函数返回，由调用它们的地方写进日志
+	local file = assert(io.open("luci-app-passwall/luasrc/passwall/api.lua"))
+	local source = file:read("*a"); file:close()
+	bad, count = {}, 0
+	for _, name in ipairs({ "get_rule_blocked", "get_server_blocked", "is_hop_blocked" }) do
+		for text in source:match("\nfunction " .. name .. "%b()(.-)\nend\n"):gmatch('translatef?%("(.-)"[,)]') do count = count + 1; check_text(name, text) end
+	end
+	eq("阻断原因的译文", table.concat(bad, "\n"), "")
+	eq("  检查到的原因数量", count, 11)
 end
 
 print(("ui_test: %d 项，失败 %d"):format(total, failed))

@@ -16,6 +16,7 @@ end
 
 package.path = "tests/?.lua;" .. package.path
 local H = require "harness"
+H.set_language("zh-cn")
 local api = require "luci.passwall.api"
 local old = { [".name"] = "old", type = "Xray", remarks = "旧", address = "old.example.com", port = "443", group = "g", add_mode = "2" }
 local new = { [".name"] = "new", type = "Xray", remarks = "新", address = "new.example.com", port = "443", group = "g", add_mode = "2" }
@@ -169,7 +170,7 @@ eq("清空其他订阅组不影响", refs(), "default=t/p R1=t/p R2=t/- R3=p/t R
 clear()
 -- R5 的前置就是目标自己，等于没有前置，沿用官方行为
 eq("清空订阅：设了前置的目标保留引用", refs(), "default=(t)/p R1=(t)/p R2=-/- R3=p/(t) R4=_direct/p R5=-/(t) m=(t)")
-eq("  写日志", has_log("分流r1节点") and has_log("分流默认节点"), true)
+eq("  写日志", has_log("【分流 [r1] 节点】原节点已不存在") and has_log("【分流 [默认] 节点】原节点已不存在"), true)
 blocked("清空订阅后")
 update("g", sub("u"))
 eq("重新订阅但没有原节点：继续保留", refs(), "default=(t)/p R1=(t)/p R2=-/- R3=p/(t) R4=_direct/p R5=-/(t) m=(t)")
@@ -242,7 +243,7 @@ for name, case in pairs({ ["前置"] = { { chain_proxy = "1", preproxy_node = "p
 	world(chain); delete("t"); eq(name .. "：界面删除", state(), LOST)
 	blocked(name .. "：界面删除后")
 	world(chain); update("g", sub("u")); eq(name .. "：更新后没有这个节点", state(), LOST)
-	eq("  写日志", has_log("全局节点") and has_log("Socks节点列表[1]") and has_log("访问控制列表[1]") and has_log("后备节点") and has_log("HAProxy"), true)
+	eq("  写日志", has_log("【节点】原节点已不存在") and has_log("【Socks 节点列表 [1]】原节点已不存在") and has_log("【访问控制列表 [1]】原节点已不存在") and has_log("后备节点】原节点设有链式代理") and has_log("【HAProxy 节点列表 [1]】原节点设有链式代理"), true)
 	blocked(name .. "：更新后没有这个节点")
 	-- 地址或备注相同、但已经不能确定是同一节点：没有链式设置就不能顶替；它只作落地节点时不受影响
 	world(chain); update("g", manual("t", { group = "g", add_mode = "2", port = "8443" }))
@@ -277,7 +278,7 @@ world(nil, { G = { type = "Xray", protocol = "_balancing", remarks = "G", balanc
 clear("g"); eq("清空订阅保留分组里的 Socks 服务", table.concat(api.uci_get_c("G", "balancing_node"), ",") .. " " .. table.concat(api.uci_get_c("U", "urltest_node"), ","), "K2,a K2")
 -- 引用所在的节点也被清空时，不给它写入记录，也不提示
 world(nil, { x = sub("x") }); api.uci_set_c("x", "chain_proxy", "1"); api.uci_set_c("x", "preproxy_node", "t")
-clear("g"); eq("引用所在的节点也被清空", tostring(api.uci_get_c("x")) .. " " .. tostring(has_log("节点[x]")), "nil false")
+clear("g"); eq("引用所在的节点也被清空", tostring(api.uci_get_c("x")) .. " " .. tostring(has_log("节点 [x]")), "nil false")
 -- 找不到替代时换上的节点必须存在，不能是刚被删除重建的旧编号
 for name, lose in pairs({ ["更新"] = function() update("g", sub("0")) end, ["清空"] = function() clear("g") end }) do
 	H.load({ ["0"] = sub("0"), ["1"] = manual("1", { add_mode = "2", group = "h" }), t = sub("t"), K = { [".type"] = "socks", enabled = "1", node = "t", port = "1081" }, g = { [".type"] = "subscribe_list", remark = "g" } })
@@ -312,7 +313,7 @@ do
 	local function start(node_id) world(nil, { V = { [".type"] = "server", type = "Xray", remarks = "V", outbound_node = node_id or "t" } }) end
 	start(); server("更新后仍在", function() update("g", sub("t")) end, "t", "变化")
 	server("更新后没有这个节点", function() update("g", sub("u")) end, "(" .. api.uci_get_c("V", "outbound_node") .. ") 阻断", "变化")
-	eq("  写日志", has_log("服务端【V】的出口节点"), true)
+	eq("  写日志", has_log("【服务端 [V] 出站节点】原节点已不存在"), true)
 	server("之后又有原节点", function() update("g", sub("t")) end, "t", "变化")
 	eq("  不留下记录", api.uci_get_c("V", "outbound_node_lost"), nil)
 	start(); server("清空订阅", function() clear("g") end, "(t) 阻断", "变化")
