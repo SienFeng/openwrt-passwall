@@ -28,11 +28,15 @@ end
 
 -- 负载均衡类节点的成员 id 列表；get_batch(node) 用于按组批量添加的节点
 function members(node, get_batch)
-	if node.node_add_mode == "batch" then return get_batch(node) end
 	local ids = {}
-	for _, option in ipairs({ "balancing_node", "urltest_node" }) do
-		local list = node[option] or {}
+	local function add(list)
 		for _, id in ipairs(type(list) == "table" and list or { list }) do ids[#ids + 1] = id end
+	end
+	if node.node_add_mode == "batch" then
+		add(get_batch(node))
+	else
+		add(node.balancing_node)
+		add(node.urltest_node)
 	end
 	if node.fallback_node and node.fallback_node ~= "" then ids[#ids + 1] = node.fallback_node end
 	return ids

@@ -64,5 +64,11 @@ eq("转发端口：普通", chain.relay_port({ port = "443" }), 443)
 eq("转发端口：端口跳跃", chain.relay_port({ hysteria2_hop = "20000:30000,40000" }), 20000)
 eq("转发端口：无端口", chain.relay_port({}), nil)
 
+-- 按组批量添加的负载均衡，后备节点也要参与循环检查
+local batch = { protocol = "_balancing", node_add_mode = "batch", fallback_node = "b" }
+local batch_opts = { members = function(n) return chain.members(n, function() return { "x" } end) end }
+eq("批量组成员含后备节点", table.concat(batch_opts.members(batch), ","), "x,b")
+eq("批量组后备节点成环", check("b", nodes({ g = batch, x = N(), b = N("g") }), batch_opts), "loop:b,g,b")
+
 print(("chain_test: %d 项，失败 %d"):format(total, failed))
 os.exit(failed == 0 and 0 or 1)

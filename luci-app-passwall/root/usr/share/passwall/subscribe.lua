@@ -338,6 +338,7 @@ do
 							log = false,
 							currentNode = section,
 							remarks = "分流" .. e.remarks .. "节点",
+							keep = e[".name"]:find("_proxy_tag$") ~= nil,
 							set = function(o, server)
 								if not server then server = "" end
 								uci_set(node_id, e[".name"], server)
@@ -450,12 +451,12 @@ do
 						log = true,
 						id = node_id,
 						remarks = "节点[" .. node_id .. "]前置代理节点",
+						keep = true,
 						currentNode = uci_get(currentNode.preproxy_node) or nil,
 						set = function(o, server)
 							uci_set(node_id, "preproxy_node", server)
 							o.newNodeId = server
 						end
-						-- 找不到替代节点时保留引用，由生成配置时阻断，避免链路悄悄变短
 					}
 				end
 			end
@@ -1827,7 +1828,8 @@ local function truncate_nodes(group)
 				config.set(config, newNodes)
 			end
 		else
-			if config.currentNode and config.currentNode.add_mode == "2" then
+			-- keep：前置节点的引用，找不到替代节点时保留，由生成配置时阻断，避免链路悄悄变短或换成别的节点
+			if config.currentNode and config.currentNode.add_mode == "2" and not config.keep then
 				if (not group) or (group:lower() == (config.currentNode.group or ""):lower()) then
 					if config.delete then
 						config.delete(config)
@@ -1967,8 +1969,10 @@ local function select_node(nodes, config, parentConfig)
 			end
 		end
 		if not parentConfig and not usedNodes then
+			if not server and config.keep then
+				log('【' .. config.remarks .. '】' .. '无法找到最匹配的节点，已保留原设置，使用该前置的节点会被阻断，请重新选择。')
 			-- 还不行 随便找一个
-			if not server then
+			elseif not server then
 				if #nodes_table > 0 then
 					if config.log == nil or config.log == true then
 						log('【' .. config.remarks .. '】' .. '无法找到最匹配的节点，当前已更换为：' .. nodes_table[1].remarks)

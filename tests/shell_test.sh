@@ -61,5 +61,14 @@ LOCK_PATH=$T TMP_BIN_PATH=$T CONFIG=passwall
 : > "$T/curl"; url_test_node w >/dev/null; check "测速：Socks 无前置直连" "yes" "$(grep -q '192.0.2.1:1080' "$T/curl" && echo yes)"
 : > "$T/curl"; url_test_node c >/dev/null; check "测速：Socks 带前置走链路" "yes" "$(grep -q '192.0.2.1' "$T/curl" || { grep -q '127.0.0.1:48900' "$T/curl" && echo yes; })"
 
+# 测速和切换节点时，转发子进程的插件也要结束
+kill() { echo "$*" >> "$T/kill"; }
+echo 71 > "$T/svc_plugin.pid"; echo 72 > "$T/svc_nodesocks_h_1_plugin.pid"; echo 73 > "$T/svc2_plugin.pid"; echo 74 > "$T/nodesocks_h_1_plugin.pid"
+fn app.sh socks_node_switch | sed '/busybox pgrep/,$d' > "$T/sw.sh"; printf '}\n}\n' >> "$T/sw.sh"; . "$T/sw.sh"
+socks_node_switch flag=svc new_node=h; check "切换节点只结束本服务的插件" "-9 71 -9 72 end" "$(tr '\n' ' ' < "$T/kill")end"
+for f in test.sh socks_auto_switch.sh; do
+	grep -q '"${TMP_PATH}/${test_flag}_"\*_plugin.pid' "$APP/$f"; check "$f 清理子进程插件" "0" "$?"
+done
+
 echo "shell_test: $total 项，失败 $failed"
 [ "$failed" = 0 ]

@@ -214,5 +214,84 @@ core = "sing-box"
 local conf = gen({ a = native("a"), s = native("s", with(front("a"), { shadowtls = "1", shadowtls_version = "3", shadowtls_password = "p", shadowtls_serverName = "sni.example.com" })) }, "s")
 eq("ShadowTLS 节点带前置（内层出站没有地址）", trace(conf, main_tag(conf)), "a>s>?")
 
+-- 失败时必须断开：组成员全部失效、默认链路失效时，流量和 DNS 都不得直连
+local DNS = { dns_listen_port = "15353", redir_port = "1041", tcp_proxy_way = "redirect", remote_dns_tcp_server = "8.8.8.8", remote_dns_tcp_port = "53", remote_dns_query_strategy = "UseIPv4",
+	direct_dns_udp_server = "223.5.5.5", direct_dns_port = "53" }
+local function remote_dns(conf)
+	for _, s in ipairs(conf.dns.servers) do if s.tag == "remote" then return s.type, s.detour end end
+end
+local function dns_out_last(conf)
+	for _, o in ipairs(conf.outbounds) do
+		if o.tag == "dns-out" then return o.settings.rules[#o.settings.rules].action, o.streamSettings.sockopt.dialerProxy end
+	end
+end
+for _, c in ipairs({ "xray", "sing-box" }) do
+	core = c
+	local gp, gl = "_balancing", "balancing_node"
+	if core == "sing-box" then gp, gl = "_urltest", "urltest_node" end
+	local function S(extra) return { g = { type = TYPE[core], protocol = gp, remarks = "g", [gl] = { "bad" } }, bad = native("bad", front("gone")), a = native("a"),
+		s = shunt(extra), R1 = rule("one.test") } end
+	for name, case in pairs({ ["组作主节点"] = { S(), "g" }, ["组作默认节点"] = { S({ default_node = "g", R1 = "a" }), "s" }, ["主节点缺少前置"] = { S(), "bad" } }) do
+		local conf = gen(case[1], case[2], DNS)
+		eq(name .. "全部失效时阻断", trace(conf, main_tag(conf)), "blackhole")
+		if core == "sing-box" then
+			local kind, detour = remote_dns(conf)
+			eq(name .. "失效时远程 DNS 不联网", kind .. tostring(detour), "hostsnil")
+		else
+			local action, dialer = dns_out_last(conf)
+			eq(name .. "失效时其他类型的查询不直连", action .. "," .. dialer, "return,blackhole")
+			for _, r in ipairs(conf.routing.rules) do
+				if type(r.inboundTag) == "table" and r.inboundTag[1] == "dns-global" then eq(name .. "失效时默认 DNS 阻断", r.outboundTag, "blackhole") end
+			end
+		end
+		if case[2] == "s" then eq("其他规则不受影响（带 DNS）", trace(conf, rule_tag(conf, "one.test")), "a") end
+	end
+	local conf = gen(S({ R1 = "g" }), "s", DNS)
+	eq("规则指向失效的组时阻断", trace(conf, rule_tag(conf, "one.test")), "blackhole")
+	conf = gen(S({ default_node = "a" }), "s", DNS)
+	if core == "sing-box" then eq("正常节点的远程 DNS 不变", (remote_dns(conf)), "tcp")
+	else eq("正常节点的 DNS 不变", (dns_out_last(conf)), "direct") end
+	if core == "xray" then
+		conf = gen(S({ default_node = "_blackhole" }), "s", DNS)
+		local action, dialer = dns_out_last(conf)
+		eq("用户主动阻断时 DNS 沿用官方行为", action .. "," .. dialer, "direct,direct")
+	end
+	-- 切换 Socks 节点时要能清理经转发口的子进程
+	H.load({ svc = { [".type"] = "socks" }, a = native("a"), h = hy2("h", front("a")) })
+	H.gen(core, "h", { flag = "svc" })
+	eq("Socks 服务的转发子进程带服务标记", H.calls[1]:match("config_file=(svc_nodesocks_)"), "svc_nodesocks_")
+	H.load({ svc = { [".type"] = "socks" }, h = hy2("h") })
+	H.gen(core, "h", { flag = "svc" })
+	eq("共用的子进程不带服务标记", H.calls[1]:match("config_file=(nodesocks_)"), "nodesocks_")
+	-- 经转发口连接时没有端口跳跃
+	core = c
+	H.load({ h = core == "xray" and { type = "Xray", protocol = "hysteria2", address = host("h"), port = "443", hysteria2_hop = "2000-3000", hysteria2_auth_password = "p", tls = "1", remarks = "h" }
+		or { type = "sing-box", protocol = "hysteria2", address = host("h"), port = "443", hysteria2_hop = "2000-3000", hysteria2_auth_password = "p", tls = "1", remarks = "h" } })
+	local _, direct_json = H.gen(core, "h", {})
+	local _, relay_json = H.gen(core, "h", { server_host = "127.0.0.1", server_port = "40001" })
+	eq("直连时保留端口跳跃", direct_json:find("2000", 1, true) ~= nil, true)
+	eq("经转发口时去掉端口跳跃", relay_json:find("2000", 1, true), nil)
+end
+
+-- Xray 后备节点恰好也是某个成员的前置时，不得选中经过它的出站
+core = "xray"
+do
+	local conf = gen({ g = { type = "Xray", protocol = "_balancing", remarks = "g", balancing_node = { "x" }, fallback_node = "a" }, x = native("x"),
+		a = native("a"), b = native("b", front("a")), s = shunt({ R1 = "b", R2 = "g" }), R1 = rule("one.test"), R2 = rule("two.test") }, "s")
+	eq("后备节点取它自己的出站", trace(conf, conf.routing.balancers[1].fallbackTag), "a")
+	-- XHTTP 单独的下行地址必须经过同一个前置
+	local parse, decode = package.loaded["luci.jsonc"].parse, require("luci.passwall.api").base64Decode
+	package.loaded["luci.jsonc"].parse = function() return { downloadSettings = { address = "192.0.2.9", port = 443, network = "xhttp" } } end
+	require("luci.passwall.api").base64Decode = function(v) return v end
+	conf = gen({ a = native("a"), x = native("x", with(front("a"), { transport = "xhttp", xhttp_path = "/", xhttp_mode = "auto", use_xhttp_extra = "1", xhttp_extra = "e" })) }, "x")
+	package.loaded["luci.jsonc"].parse, require("luci.passwall.api").base64Decode = parse, decode
+	local down, up
+	for _, o in ipairs(conf.outbounds) do
+		local x = (o.streamSettings or {}).xhttpSettings
+		if x and x.extra then down = x.extra.downloadSettings.sockopt.dialerProxy; up = o.streamSettings.sockopt.dialerProxy end
+	end
+	eq("XHTTP 下行经过前置", down ~= nil and down == up and trace(conf, down), "a")
+end
+
 print(("gen_test: %d 项，失败 %d"):format(total, failed))
 os.exit(failed == 0 and 0 or 1)
