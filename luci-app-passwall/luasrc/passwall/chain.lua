@@ -79,6 +79,47 @@ function path(node_id, get_node, front)
 	return ids
 end
 
+-- 流量经过节点、分组或 Socks 服务之后，可能去往的节点 id。
+-- alternatives(node)：返回分流、负载均衡类节点的成员，或 Socks 服务自动切换的后备节点
+function next_ids(node, alternatives)
+	if node[".type"] == "socks" then
+		local ids = { node.node }
+		for _, id in ipairs(alternatives(node)) do ids[#ids + 1] = id end
+		return ids
+	end
+	if node.protocol and node.protocol:find("^_") then return alternatives(node) end
+	return { front_id(node) }
+end
+
+-- 找出沿 get_next 能走回 owner 的节点，返回以 id 为键的集合。ids：owner 的候选成员；get_next(id)：id 接下来可能去往的 id。
+-- 先从候选成员出发记下每一步的来路，再从 owner 沿来路倒推，每个节点只处理一次
+function find_loops(owner, ids, get_next)
+	local from, queue = { [owner] = {} }, {}
+	local function add(prev_id, list)
+		for _, id in ipairs(list) do
+			if not from[id] then
+				from[id] = {}
+				queue[#queue + 1] = id
+			end
+			table.insert(from[id], prev_id)
+		end
+	end
+	add(owner, ids)
+	for _, id in ipairs(queue) do add(id, get_next(id)) end
+
+	local loops = {}
+	queue = { owner }
+	for _, id in ipairs(queue) do
+		for _, prev_id in ipairs(from[id]) do
+			if not loops[prev_id] then
+				loops[prev_id] = true
+				queue[#queue + 1] = prev_id
+			end
+		end
+	end
+	return loops
+end
+
 -- 校验节点的完整链路。
 -- opts.front：规则级前置，替换节点自己的前置
 -- opts.members(node)：返回分流、负载均衡类节点的成员，或 Socks 服务自动切换的后备节点
@@ -106,14 +147,7 @@ function check(node_id, get_node, opts)
 			local node = not seen[id] and get_node(id)
 			seen[id] = true
 			if node then
-				local found
-				if node[".type"] == "socks" then
-					found = find_back({ node.node }, seen) or find_back(alternatives(node), seen)
-				elseif node.protocol and node.protocol:find("^_") then
-					found = find_back(alternatives(node), seen)
-				else
-					found = find_back({ front_id(node) }, seen)
-				end
+				local found = find_back(next_ids(node, alternatives), seen)
 				if found then return found end
 			end
 		end

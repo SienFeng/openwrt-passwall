@@ -143,7 +143,8 @@ local api = self.map.api
 
 		const old = info.releases.filter((r) => r.version !== info.local_version && !(info.has_update && r === latest)).slice(0, 5);
 		if (!old.length) return;
-		$("list").replaceChildren(...old.map((release) => {
+		$("list").textContent = "";
+		$("list").append(...old.map((release) => {
 			const li = document.createElement("li"), text = document.createElement("span");
 			const date = document.createElement("small"), btn = document.createElement("button");
 			text.textContent = release.version;
@@ -207,6 +208,9 @@ local api = self.map.api
 		return json;
 	}
 
+	// 旧浏览器没有 AbortSignal.timeout，此时不设超时，照常查询
+	const timeout = () => AbortSignal.timeout?.(5000);
+
 	// 安装会重启服务，期间单次请求失败属正常，只看结果文件
 	async function waitResult(id) {
 		const end = Date.now() + 5 * 60 * 1000;
@@ -214,7 +218,7 @@ local api = self.map.api
 			await new Promise((resolve) => setTimeout(resolve, 1000));
 			let json = null;
 			try {
-				json = await (await fetch(statusUrl + id + ".json?_=" + Date.now(), { cache: "no-store", signal: AbortSignal.timeout(5000) })).json();
+				json = await (await fetch(statusUrl + id + ".json?_=" + Date.now(), { cache: "no-store", signal: timeout() })).json();
 			} catch (error) { continue; }
 			if (json.code === 0) return;
 			if (json.code === 3) throw Object.assign(new Error('<%:PassWall was updated, but the language package was not installed. Run a force update on the App Update page.%>'), { recheck: true });
@@ -240,7 +244,7 @@ local api = self.map.api
 			if (busy) return;
 			busy = true;
 			try {
-				const json = await call(query({ task: "progress", id: id, total_size: total }), { signal: AbortSignal.timeout(5000) });
+				const json = await call(query({ task: "progress", id: id, total_size: total }), { signal: timeout() });
 				if (downloading && json.percent != null) setState('<%:Downloading...%> ' + json.percent + "%");
 			} catch (error) { /* 进度只作显示，下载结果以下载请求为准 */ }
 			busy = false;

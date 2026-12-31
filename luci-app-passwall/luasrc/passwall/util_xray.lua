@@ -1204,9 +1204,9 @@ function gen_config(var)
 				end
 			end
 			-- new balancer
-			local blc_nodes
+			local blc_nodes, skipped
 			if _node.node_add_mode and _node.node_add_mode == "batch" then
-				blc_nodes = api.get_batch_nodes(_node)
+				blc_nodes, skipped = api.get_batch_nodes(_node)
 			else
 				blc_nodes = _node.balancing_node
 			end
@@ -1240,7 +1240,10 @@ function gen_config(var)
 					_node.fallback_node = nil
 				end
 			end
-			if #valid_nodes == 0 then return nil end
+			if #valid_nodes == 0 then
+				if (skipped or 0) > 0 then api.log(string.format("  - 分组【%s】匹配到的节点中有 %d 个因链式代理设置不能加入", _node.remarks or balancer_id, skipped)) end
+				return nil
+			end
 
 			-- fallback node
 			local fallback_node_id = _node.fallback_node

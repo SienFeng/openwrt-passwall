@@ -2115,6 +2115,43 @@ local function get_shunt_rules(node)
 	return names
 end
 
+-- 分流规则生效的前置；target_option 是规则名或 default_node。目标是直连、黑洞等，或前置就是目标节点时不生效，返回 nil
+function get_rule_front(node, target_option)
+	local target, front = node[target_option], node[(target_option == "default_node" and "default" or target_option) .. "_proxy_tag"]
+	if not target or target:find("^_") or front == "" or front == target then return nil end
+	return front
+end
+
+-- 前置节点、设了前置的目标节点被删除时，引用要保留：清掉会让流量直连或链路变短，保留则由生成配置时阻断。
+-- 订阅节点每次更新都会换编号，因此另外记下原节点，重新订阅后按记录找回
+local LOST_KEYS = { ".name", ".type", "add_mode", "type", "remarks", "address", "port", "group" }
+function save_lost_node(id, option, node)
+	local record = {}
+	for _, key in ipairs(LOST_KEYS) do record[key] = node[key] end
+	uci_set_c(id, option .. "_lost", jsonc.stringify(record))
+end
+
+-- 返回 option 引用的已删除节点的记录；引用后来改过时，旧记录不再适用
+function get_lost_node(section, option)
+	local record = section[option .. "_lost"] and jsonc.parse(section[option .. "_lost"])
+	return record and record[".name"] == section[option] and record or nil
+end
+
+-- 分流、负载均衡类节点的成员，或 Socks 服务启用自动切换时的后备节点。
+-- get_batch(node_group, match_rule)：返回按组批量添加的节点
+local function get_alternatives(section, get_batch)
+	if section[".type"] ~= "socks" then
+		return chain.members(section, function(node) return get_batch(node.node_group, node.node_match_rule) end, get_shunt_rules, get_chain_section)
+	end
+	if section.enable_autoswitch ~= "1" then return {} end
+	if section.backup_node_add_mode == "batch" then
+		return get_batch(section.backup_node_group, section.backup_node_match_rule)
+	end
+	local ids = {}
+	for id in get_socks_backup_nodes(section[".name"]):gmatch("%S+") do ids[#ids + 1] = id end
+	return ids
+end
+
 -- 校验节点的完整链路。node 可以是改写过的副本（例如带上尚未保存的前置）；front 为规则级前置。
 -- 返回 true, nil, 完整路径；或 false, "missing"|"loop", 出错路径（均为 id 列表，最前一跳在首位）
 function check_chain(node, front)
@@ -2124,14 +2161,8 @@ function check_chain(node, front)
 	local ok, err, ids = chain.check(node[".name"], get_node, {
 		front = front,
 		members = function(section)
-			if section[".type"] ~= "socks" then
-				return chain.members(section, get_batch_nodes, get_shunt_rules, get_chain_section)
-			end
-			local ids = {}
-			if section.enable_autoswitch == "1" then
-				for id in get_socks_backup_nodes(section[".name"]):gmatch("%S+") do ids[#ids + 1] = id end
-			end
-			return ids
+			-- 会绕回来的节点不会被批量添加（见 get_batch_nodes），因此批量成员不会造成循环，不必逐个查找
+			return get_alternatives(section, function() return {} end)
 		end
 	})
 	if ok then return true, nil, chain.path(node[".name"], get_node, front) end
@@ -2223,30 +2254,71 @@ function is_hop_blocked(node, relayed)
 end
 
 local normal_nodes = {}
+
+-- 按分组和备注规则匹配普通节点
+local function match_normal_nodes(node_group, match_rule)
+	local matched = {}
+	for g in (node_group or ""):gmatch("%S+") do
+		g = UrlDecode(g)
+		for _, v in ipairs(normal_nodes) do
+			local gn = (v.group and v.group ~= "") and v.group or "default"
+			if gn:lower() == g:lower() and match_node_rule(v.remarks, match_rule) then
+				matched[#matched + 1] = v
+			end
+		end
+	end
+	return matched
+end
+
+-- 返回分组或 Socks 服务按组批量添加的节点，以及匹配到但因链式设置不能加入的节点数量。
+-- 设为落地节点、出口网卡的节点不加入，前置不起作用的 Realms 也不加入；带前置的节点照常加入，
+-- 但前置会绕回 node 自身的除外，否则流量原地打转。途经的其他批量分组按全部候选计算，结果与查询顺序无关
 function get_batch_nodes(node)
 	if #normal_nodes == 0 then
 		for k, e in ipairs(get_valid_nodes()) do
-			if e.node_type == "normal" and (not e.chain_proxy or e.chain_proxy == "") then
-				normal_nodes[#normal_nodes + 1] = {
+			if e.node_type == "normal" then
+				local entry = {
 					id = e[".name"],
 					remarks = e["remarks"],
-					group = e["group"]
+					group = e["group"],
+					front = chain.front_id(e)
 				}
+				entry.excluded = not entry.front and (e.chain_proxy or "") ~= ""
+				normal_nodes[#normal_nodes + 1] = entry
+				normal_nodes[entry.id] = entry
 			end
 		end
 	end
-	if not node.node_group or node.node_group == "" then return {} end
-	local nodes = {}
-	for g in node.node_group:gmatch("%S+") do
-		g = UrlDecode(g)
-		for k, v in pairs(normal_nodes) do
-			local gn = (v.group and v.group ~= "") and v.group or "default"
-			if gn:lower() == g:lower() and match_node_rule(v.remarks, node.node_match_rule) then
-				nodes[#nodes + 1] = v.id
-			end
+
+	-- 没有前置的节点不会再去往别处，查找循环时只需列出带前置的
+	local function get_fronted(matched)
+		local ids = {}
+		for _, v in ipairs(matched) do
+			if v.front then ids[#ids + 1] = v.id end
+		end
+		return ids
+	end
+	local matched = match_normal_nodes(node.node_group, node.node_match_rule)
+	local fronted, loops = get_fronted(matched), {}
+	if #fronted > 0 then
+		loops = chain.find_loops(node[".name"], fronted, function(id)
+			if normal_nodes[id] then return { normal_nodes[id].front } end
+			local section = get_chain_section(id)
+			return section and chain.next_ids(section, function(s)
+				return get_alternatives(s, function(...) return get_fronted(match_normal_nodes(...)) end)
+			end) or {}
+		end)
+	end
+
+	local nodes, skipped = {}, 0
+	for _, v in ipairs(matched) do
+		if v.excluded or loops[v.id] then
+			skipped = skipped + 1
+		else
+			nodes[#nodes + 1] = v.id
 		end
 	end
-	return nodes
+	return nodes, skipped
 end
 
 function get_socks_backup_nodes(id)
@@ -2255,7 +2327,7 @@ function get_socks_backup_nodes(id)
 	local socks = uci_get_c(id)
 	local nodes
 	if socks.backup_node_add_mode and socks.backup_node_add_mode == "batch" then
-		local node = {}
+		local node = { [".name"] = id }
 		node.node_group = socks.backup_node_group
 		node.node_match_rule = socks.backup_node_match_rule
 		nodes = get_batch_nodes(node)

@@ -88,5 +88,67 @@ eq("关闭自动切换后残留的后备节点不影响保存", f.preproxy_node:
 ok, message = page("5_hysteria2", "Hysteria2", "r").preproxy_node:validate("y", "r")
 eq("改为使用前置时按保存后的样子校验", message, "Preproxy Node: Loop, blocked (R -> Y -> R)")
 
+-- 批量分组和前置：节点以自己匹配的批量分组为前置时允许保存，保存后它不再是分组的成员
+H.load({
+	n = node("Socks", { remarks = "N", group = "sub" }),
+	x = node("Xray", { protocol = "vmess", remarks = "X", group = "sub", uuid = "u" }),
+	b = node("Xray", { protocol = "vmess", remarks = "B", chain_proxy = "1", preproxy_node = "g" }),
+	g = { type = "Xray", protocol = "_balancing", remarks = "G", node_add_mode = "batch", node_group = "sub" },
+	S1 = socks("1081", { enable_autoswitch = "1", backup_node_add_mode = "batch", backup_node_group = "sub" }),
+})
+f = page("0_socks", "Socks", "n")
+for _, id in ipairs({ "g", "b", "S1" }) do eq("以匹配自己的批量分组为前置时允许保存：" .. id, f.preproxy_node:validate(id, "n"), id) end
+eq("保存前是分组的成员", table.concat(api.get_batch_nodes(api.uci_get_c("g")), ","), "n,x")
+api.uci_set_c("n", "chain_proxy", "1")
+api.uci_set_c("n", "preproxy_node", "b")
+H.load({ n = api.uci_get_c("n"), x = api.uci_get_c("x"), b = api.uci_get_c("b"), g = api.uci_get_c("g") })
+eq("保存后不再是分组的成员", table.concat(api.get_batch_nodes(api.uci_get_c("g")), ","), "x")
+eq("保存后没有循环提示", page("0_socks", "Socks", "n").preproxy_node.description:match("<b>(.*)</b>(.*)$"), "G -> B -> N")
+
+-- 分流页：设了前置的规则，目标或前置节点已删除时要如实显示，保存其他设置时不能清掉
+local function shunt_page(id)
+	local fields, template = {}, nil
+	local function section() return { section = id, option = function(_, _, name)
+		local o = { keys = {}, group = {}, deps = {}, count = 0 }
+		function o:value(k, v) self.count = self.count + 1; self.keys[k] = v or k end
+		function o:depends() end
+		function o.validate(self, v) return self.keys[v] and v or nil end
+		fields[name] = o
+		return o
+	end } end
+	local m = { api = api, get = function(_, sid, option) if option then return api.uci_get_c(sid, option) end return api.uci_get_c(sid) end, template_path = function(_, p) return p end,
+		foreach = function(_, t, fn) api.uci_foreach_c(t, fn) end, section = section, appendTemplate = function(_, _, data) template = data end }
+	local env = setmetatable({ translate = function(x) return x end, luci = { http = { formvalue = function() end } } }, { __index = _G })
+	setfenv(assert(real_loadfile(CLIENT .. "include/shunt_options.lua")), env)(m, section(), { node = api.uci_get_c(id) })
+	return fields._node, fields._proxy_tag, template.normal_list
+end
+package.loaded["luci.jsonc"].parse = function(text) return { [".name"] = text:match('"%.name":"([^"]*)"'), remarks = text:match('"remarks":"([^"]*)"') } end
+local rules = { a = node("Xray", { protocol = "vmess", remarks = "A" }), t = node("Xray", { protocol = "vmess", remarks = "T", add_mode = "2" }),
+	s = { type = "Xray", protocol = "_shunt", remarks = "S", default_node = "gone1", default_proxy_tag = "a", R1 = "t", R1_proxy_tag = "a", R2 = "a", R2_proxy_tag = "t", R3 = "gone3", R4 = "_direct", R4_proxy_tag = "gone4" } }
+for i = 1, 4 do rules["R" .. i] = { [".type"] = "shunt_rules", remarks = "r" .. i } end
+H.load(rules)
+api.save_lost_node("s", "R1", api.uci_get_c("t"))
+api.save_lost_node("s", "R2_proxy_tag", api.uci_get_c("t"))
+api.uci_del_c("t")
+local target, proxy_tag, normal_list = shunt_page("s")
+eq("显示已删除的目标节点名称", target.keys.t, "Deleted node: T")
+eq("没有记录时显示编号", target.keys.gone1, "Deleted node: gone1")
+eq("没设前置的规则保持原样", target.keys.gone3, nil)
+eq("目标节点的分组与选项一一对应", #target.group, target.count)
+eq("页面脚本认得已删除的目标，不清掉前置", normal_list:find('"t"', 1, true) ~= nil and normal_list:find('"gone1"', 1, true) ~= nil, true)
+eq("前置已删除时整页仍可保存", proxy_tag:validate("t"), "t")
+eq("显示已删除的前置节点名称", proxy_tag.keys.t, "Deleted node: T")
+eq("目标是直连时，残留的前置不算已删除的节点", proxy_tag.keys.gone4, nil)
+eq("前置节点的分组与选项一一对应", #proxy_tag.group, proxy_tag.count)
+eq("节点列表本身不受影响", #api.get_node_list().normal_list, 1)
+
+-- 更新面板和节点列表要兼容 Safari 15、Chrome 80：没有的接口只能可选调用，否则更新会一直停在“安装中”
+for _, name in ipairs({ "global/version", "app_update/app_version", "node_list/node_list" }) do
+	local file = assert(io.open("luci-app-passwall/luasrc/view/passwall/" .. name .. ".htm"))
+	local text = file:read("*a")
+	file:close()
+	eq(name .. " 不直接使用旧浏览器没有的接口", text:match("AbortSignal%.%a+%(") or text:match("replaceChildren"), nil)
+end
+
 print(("ui_test: %d 项，失败 %d"):format(total, failed))
 os.exit(failed == 0 and 0 or 1)

@@ -695,6 +695,13 @@ function delete_select_nodes()
 			return
 		end
 		clear_chain_proxy(t)
+		-- 设了前置的规则同样保留引用；另外记下被删的节点，重新订阅后可以找回
+		for option, value in pairs(t) do
+			if type(value) == "string" and selected[value]
+				and (option == "preproxy_node" or option:find("_proxy_tag$") or api.get_rule_front(t, option)) then
+				api.save_lost_node(id, option, uci_get(value) or {})
+			end
+		end
 		remove_selected_from_list(t, "urltest_node")
 		remove_selected_from_list(t, "balancing_node")
 		if selected[t.fallback_node] then

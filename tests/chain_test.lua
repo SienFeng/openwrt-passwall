@@ -112,5 +112,59 @@ eq("互相引用的组和 Socks 服务", via_shunt({ default_node = "h" }, {
 	h = N(nil, { protocol = "_balancing", balancing_node = { "x" }, fallback_node = "i" }), i = N(nil, { protocol = "_balancing", balancing_node = { "x" }, fallback_node = "h" }),
 	x = N("s2"), s2 = { [".type"] = "socks", node = "x", backup = { "h" } } }), "ok")
 
+-- 按组批量添加：前置会绕回分组自身的节点不能作为成员。edges 列出每个 id 的流量接下来可能去往哪里
+local function loops(owner, ids, edges)
+	local found, list = chain.find_loops(owner, ids, function(id) return edges[id] or {} end), {}
+	for _, id in ipairs(ids) do if found[id] then list[#list + 1] = id end end
+	return table.concat(list, ",")
+end
+eq("直接以分组为前置", loops("G", { "a", "c" }, { a = { "G" }, c = { "p" } }), "a")
+eq("经其他节点绕回", loops("G", { "a", "c" }, { a = { "b" }, b = { "G" }, c = { "p" } }), "a")
+eq("经另一个分组绕回", loops("G", { "a", "c" }, { a = { "H" }, H = { "x", "d" }, d = { "G" }, c = { "K" }, K = { "x" } }), "a")
+eq("两个分组互相以对方的成员为前置", loops("G", { "a", "b" }, { a = { "H" }, b = { "G" }, H = { "a", "b" } }), "a,b")
+eq("与分组无关的环", loops("G", { "a", "c" }, { a = { "b" }, b = { "a" }, c = { "p" } }), "")
+eq("前置缺失", loops("G", { "a" }, { a = { "gone" } }), "")
+eq("Socks 服务的去向", table.concat(chain.next_ids({ [".type"] = "socks", node = "x" }, function() return { "y" } end), ","), "x,y")
+eq("普通节点的去向", table.concat(chain.next_ids(N("x"), function() return { "y" } end), ","), "x")
+do
+	-- 穷举三个节点的全部前置组合：两个分组都匹配这三个节点，按 next_ids 的结果逐个核对
+	local ids, choices, bad = { "a", "b", "c" }, { false, "a", "b", "c", "G", "H" }, {}
+	local function reaches(from, goal, edges)
+		local seen, stack = {}, { from }
+		while #stack > 0 do
+			for _, id in ipairs(edges(table.remove(stack))) do
+				if id == goal then return true end
+				if not seen[id] then seen[id] = true; stack[#stack + 1] = id end
+			end
+		end
+		return false
+	end
+	for i = 0, 6 ^ 3 - 1 do
+		local t = { G = N(nil, { protocol = "_urltest", node_add_mode = "batch" }), H = N(nil, { protocol = "_balancing", node_add_mode = "batch" }) }
+		for k, id in ipairs(ids) do t[id] = N(choices[math.floor(i / 6 ^ (k - 1)) % 6 + 1] or nil) end
+		local get, kept = nodes(t), {}
+		local function edges(list)
+			return function(id) return chain.next_ids(t[id], function() return list and list[id] or ids end) end
+		end
+		for _, g in ipairs({ "G", "H" }) do
+			local found = chain.find_loops(g, ids, edges())
+			kept[g] = {}
+			for _, id in ipairs(ids) do
+				if found[id] ~= reaches(id, g, edges()) and (found[id] or reaches(id, g, edges())) then bad[#bad + 1] = i .. g .. id end
+				if not found[id] then table.insert(kept[g], id) end
+			end
+		end
+		for _, g in ipairs({ "G", "H" }) do
+			for _, id in ipairs(kept[g]) do if reaches(id, g, edges(kept)) then bad[#bad + 1] = i .. g .. id .. " 仍成环" end end
+		end
+		-- 校验链路时不必展开批量成员：展开与否结论相同
+		for _, id in ipairs(ids) do
+			local full = check(id, get, { members = function(n) return kept[n[".name"]] end })
+			if full ~= check(id, get, { members = function() return {} end }) then bad[#bad + 1] = i .. id .. " 校验结论不同" end
+		end
+	end
+	eq("三个节点、两个分组的全部组合", table.concat(bad, " "), "")
+end
+
 print(("chain_test: %d 项，失败 %d"):format(total, failed))
 os.exit(failed == 0 and 0 or 1)

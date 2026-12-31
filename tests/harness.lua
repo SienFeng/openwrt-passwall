@@ -45,6 +45,21 @@ function cursor:foreach(_, stype, fn)
 	table.sort(ids)
 	for _, id in ipairs(ids) do if fn(deep(db[id])) == false then return end end
 end
+function cursor:set(_, id, opt, v)
+	if v then
+		if db[id] then db[id][opt] = deep(v) end
+	else
+		db[id] = { [".name"] = id, [".type"] = opt }
+	end
+end
+cursor.set_list = cursor.set
+function cursor:delete(_, id, opt)
+	if not opt then db[id] = nil elseif db[id] then db[id][opt] = nil end
+end
+function cursor:section(_, stype, id, values)
+	db[id] = deep(values)
+	db[id][".name"], db[id][".type"] = id, stype
+end
 setmetatable(cursor, { __index = function() return function() end end })
 
 local function sys_call(cmd) H.calls[#H.calls + 1] = cmd; return 1 end
@@ -89,6 +104,11 @@ function H.load(sections)
 		s = deep(s)
 		s[".name"], s[".type"] = id, s[".type"] or "nodes"
 		db[id] = s
+	end
+	-- 按组批量添加会缓存全部节点，换配置后要清掉
+	for i = 1, 60 do
+		local name, value = debug.getupvalue(api.get_batch_nodes, i)
+		if name == "normal_nodes" then for k in pairs(value) do value[k] = nil end end
 	end
 end
 

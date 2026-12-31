@@ -307,6 +307,18 @@ do
 		end)
 	end
 
+	-- 已删除的订阅节点仍按原来的记录参与匹配；手动添加的节点删除后不自动换成别的
+	local function get_subscribed_lost_node(section, option)
+		local record = api.get_lost_node(section, option)
+		return record and record.add_mode == "2" and record or nil
+	end
+
+	-- keep：前置节点、设了前置的目标节点，找不到替代时保留引用，由生成配置时阻断，避免流量直连、链路悄悄变短或换成别的节点
+	local function save_lost_node(config, id, option)
+		api.save_lost_node(id, option, config.currentNode)
+		log('【' .. config.remarks .. '】' .. '原节点已不存在，已保留原设置，用到它的链路会被阻断。重新订阅到原节点后自动恢复，也可以重新选择。')
+	end
+
 	uci_foreach("nodes", function(node)
 		local node_id = node[".name"]
 		if node.protocol and node.protocol == '_shunt' then
@@ -332,16 +344,20 @@ do
 			for k, e in pairs(rules) do
 				local _node_id = node[e[".name"]] or nil
 				if _node_id then
-					local section = uci_get(_node_id) or {}
+					local section = uci_get(_node_id) or get_subscribed_lost_node(node, e[".name"]) or {}
 					if section[".type"] == "nodes" then
 						CONFIG[#CONFIG + 1] = {
 							log = false,
 							currentNode = section,
 							remarks = "分流" .. e.remarks .. "节点",
-							keep = e[".name"]:find("_proxy_tag$") ~= nil,
+							keep = e[".name"]:find("_proxy_tag$") ~= nil or api.get_rule_front(node, e[".name"]) ~= nil,
+							lost = function(o)
+								save_lost_node(o, node_id, e[".name"])
+							end,
 							set = function(o, server)
 								if not server then server = "" end
 								uci_set(node_id, e[".name"], server)
+								if node[e[".name"] .. "_lost"] then uci_del(node_id, e[".name"] .. "_lost") end
 								o.newNodeId = server
 							end
 						}
@@ -445,16 +461,20 @@ do
 			--前置代理节点
 			local currentNode = uci_get(node_id) or nil
 			if currentNode and currentNode.preproxy_node then
-				local section = uci_get(currentNode.preproxy_node) or {}
+				local section = uci_get(currentNode.preproxy_node) or get_subscribed_lost_node(node, "preproxy_node") or {}
 				if section[".type"] == "nodes" then
 					CONFIG[#CONFIG + 1] = {
 						log = true,
 						id = node_id,
 						remarks = "节点[" .. node_id .. "]前置代理节点",
 						keep = true,
-						currentNode = uci_get(currentNode.preproxy_node) or nil,
+						currentNode = section,
+						lost = function(o)
+							save_lost_node(o, node_id, "preproxy_node")
+						end,
 						set = function(o, server)
 							uci_set(node_id, "preproxy_node", server)
+							if node.preproxy_node_lost then uci_del(node_id, "preproxy_node_lost") end
 							o.newNodeId = server
 						end
 					}
@@ -1828,10 +1848,11 @@ local function truncate_nodes(group)
 				config.set(config, newNodes)
 			end
 		else
-			-- keep：前置节点的引用，找不到替代节点时保留，由生成配置时阻断，避免链路悄悄变短或换成别的节点
-			if config.currentNode and config.currentNode.add_mode == "2" and not config.keep then
+			if config.currentNode and config.currentNode.add_mode == "2" then
 				if (not group) or (group:lower() == (config.currentNode.group or ""):lower()) then
-					if config.delete then
+					if config.keep then
+						if config.lost then config.lost(config) end
+					elseif config.delete then
 						config.delete(config)
 					elseif config.set then
 						config.set(config, "")
@@ -1970,7 +1991,7 @@ local function select_node(nodes, config, parentConfig)
 		end
 		if not parentConfig and not usedNodes then
 			if not server and config.keep then
-				log('【' .. config.remarks .. '】' .. '无法找到最匹配的节点，已保留原设置，使用该前置的节点会被阻断，请重新选择。')
+				if config.lost then config.lost(config) end
 			-- 还不行 随便找一个
 			elseif not server then
 				if #nodes_table > 0 then

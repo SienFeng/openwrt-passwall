@@ -2151,6 +2151,9 @@ msgstr "缺少节点，已阻断"
 msgid "These nodes use it as a preproxy node and will be blocked after deletion:"
 msgstr "以下节点以它为前置，删除后会被阻断："
 
+msgid "Deleted node"
+msgstr "已删除的节点"
+
 msgid "Current version"
 msgstr "当前版本"
 

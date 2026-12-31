@@ -1480,9 +1480,9 @@ function gen_config(var)
 				end
 			end
 			-- new urltest
-			local ut_nodes
+			local ut_nodes, skipped
 			if _node.node_add_mode and _node.node_add_mode == "batch" then
-				ut_nodes = api.get_batch_nodes(_node)
+				ut_nodes, skipped = api.get_batch_nodes(_node)
 			else
 				ut_nodes = _node.urltest_node
 			end
@@ -1493,7 +1493,7 @@ function gen_config(var)
 
 			local valid_nodes = {}
 			local valid_node_tags = {}
-			local blocked
+			local blocked = (skipped or 0) > 0
 			for i = 1, #(ut_nodes or {}) do
 				local ut_node_id = ut_nodes[i]
 				local ut_node_tag = "ut-" .. ut_node_id
@@ -1514,7 +1514,10 @@ function gen_config(var)
 				end
 				blocked = blocked or outboundTag == "block"
 			end
-			if #valid_nodes == 0 then return nil, nil, blocked end
+			if #valid_nodes == 0 then
+				if (skipped or 0) > 0 then api.log(string.format("  - 分组【%s】匹配到的节点中有 %d 个因链式代理设置不能加入", _node.remarks or urltest_id, skipped)) end
+				return nil, nil, blocked
+			end
 			local outbound = {
 				type = "urltest",
 				tag = urltest_tag,
@@ -1717,7 +1720,7 @@ function gen_config(var)
 				if node.protocol == "_urltest" then
 					local blocked
 					outbound, exist, blocked = gen_urltest_outbound(node)
-					-- 只在成员因链路问题被剔除时阻断；其他空分组沿用官方行为
+					-- 只在成员因链式设置不能加入或被剔除时阻断；其他空分组沿用官方行为
 					if blocked then
 						api.log(string.format("  - URLTest 节点【%s】没有可用的子节点，已阻断", node.remarks or node_id))
 						return "block"

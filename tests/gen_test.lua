@@ -6,7 +6,7 @@ local UUID = "11111111-1111-4111-8111-111111111111"
 local failed, total, dumped = 0, 0, 0
 local core
 -- luci.util 在真实系统里给字符串加了 % 运算
-getmetatable("").__mod = function(a, b) return a:format(b) end
+getmetatable("").__mod = function(a, b) return a:format(unpack(type(b) == "table" and b or { b })) end
 -- 节点的自定义 JSON 字段直接携带 Lua 表：字段里存编号，解析时按编号取表
 local api, JSON = require "luci.passwall.api", {}
 api.base64Decode = function(text) return text end
@@ -126,8 +126,8 @@ local function main_tag(conf)
 		return rules[#rules] and rules[#rules].outboundTag
 	end
 	if conf.route.final then return conf.route.final end
-	local last = conf.route.rules[#conf.route.rules]
-	return last.action == "reject" and "blackhole" or nil
+	-- 末尾也可能是只拒绝 QUIC 的规则，没有附加条件的才算阻断
+	return H.encode(conf.route.rules[#conf.route.rules]) == '{"action":"reject"}' and "blackhole" or nil
 end
 local function rule_tag(conf, domain)
 	for _, r in ipairs((conf.routing or conf.route).rules) do
@@ -546,6 +546,79 @@ do
 	eq("Realms 单独使用不变", client({ r = r }, "r"), "direct_http_client")
 	eq("Realms 有规则级前置", client({ a = native("a"), r = r, R1 = rule("one.test"), s = shunt({ R1 = "r", R1_proxy_tag = "a" }) }, "s"), "a:a,a:a")
 	eq("Realms 作落地节点", client({ a = native("a", { chain_proxy = "2", to_node = "r" }), r = r }, "a"), "a:a,a:a")
+end
+
+-- 按组批量添加：带前置的节点与手动选入的成员一样接上前置；会绕回分组自身的节点不加入，其他成员照常
+for _, c in ipairs({ "xray", "sing-box" }) do
+	core = c
+	local gp, gl = "_balancing", "balancing_node"
+	if core == "sing-box" then gp, gl = "_urltest", "urltest_node" end
+	local function batch(match) return { type = TYPE[core], protocol = gp, remarks = "g", node_add_mode = "batch", node_group = "sub", node_match_rule = match } end
+	local function sub(n) n.group = "sub" return n end
+	local function members(conf, id)
+		local tags, list = {}, {}
+		for _, b in ipairs(conf.routing and conf.routing.balancers or {}) do if b.tag == "balancer-" .. id then tags = b.selector end end
+		for _, o in ipairs(conf.outbounds) do if o.tag == "urltest-" .. id then tags = o.outbounds end end
+		for _, t in ipairs(tags) do list[#list + 1] = trace(conf, t) end
+		return table.concat(list, " | ")
+	end
+	local x = function() return sub(native("x")) end
+	local S = function(extra) return with({ [".type"] = "socks", port = "1081", node = "x" }, extra) end
+
+	eq("批量成员接上前置", members(gen({ p = native("p"), q = native("q", front("p")), a = sub(native("a", front("p"))), b = sub(hy2("b", front("p"))), w = sub(socks("w", front("q"))), x = x(),
+		l = sub(native("l", { chain_proxy = "2", to_node = "p" })), n = sub(native("n", { chain_proxy = "3", outbound_iface = "eth1" })), other = native("other", front("p")), g = batch() }, "g"), "g"),
+		"p>a | p>b* | p>q>w | x")
+	eq("前置缺失的批量成员单独剔除", members(gen({ a = sub(native("a", front("gone"))), x = x(), g = batch() }, "g"), "g"), "x")
+	eq("前置是另一个批量分组", members(gen({ y = with(native("y"), { group = "relay" }), h = with(batch(), { node_group = "relay" }), a = sub(native("a", front("h"))), x = x(), g = batch() }, "g"), "g"), "组>a | x")
+
+	-- 节点以分组为前置，自己又匹配这个分组
+	for name, case in pairs({
+		["直接"] = { { a = sub(native("a", front("g"))) }, "组>a" },
+		["外部类型"] = { { a = sub(hy2("a", front("g"))) }, "组>a*" },
+		["经其他节点"] = { { a = sub(native("a", front("b"))), b = sub(native("b", front("g"))) }, "组>b>a" },
+		["经手动分组"] = { { a = sub(native("a", front("h"))), h = { type = TYPE[core], protocol = gp, remarks = "h", [gl] = { "d" } }, d = native("d", front("g")) }, "组>a" },
+		["经批量分组"] = { { a = sub(native("a", front("h"))), h = with(batch(), { node_group = "relay" }), d = with(native("d", front("g")), { group = "relay" }), y = with(native("y"), { group = "relay" }) }, "组>a" },
+		["经只有绕回成员的批量分组"] = { { a = sub(native("a", front("h"))), h = with(batch(), { node_group = "relay" }), d = with(native("d", front("g")), { group = "relay" }) }, "blackhole" },
+		["经 Socks 服务"] = { { a = sub(native("a", front("S"))), S = S({ node = "g" }) }, "?*>a" },
+		["经 Socks 服务的批量后备"] = { { a = sub(native("a", front("S"))), S = S({ enable_autoswitch = "1", backup_node_add_mode = "batch", backup_node_group = "relay" }), d = with(native("d", front("g")), { group = "relay" }) }, "?*>a" },
+		["两个分组互相引用"] = { { a = sub(native("a", front("h"))), b = sub(native("b", front("g"))), h = batch() }, "组>a" },
+	}) do
+		local t = with({ x = x(), g = batch() }, case[1])
+		local result, conf = main(t, "a")
+		eq("以分组为前置的节点：" .. name, result, case[2])
+		if case[2] ~= "?*>a" and not t.h then eq("  前置分组的成员", members(conf, "g"), "x") end
+		conf = gen(t, "g")
+		eq("  分组不含会绕回来的节点", members(conf, "g"), "x")
+	end
+
+	-- 匹配到节点，但因链式设置一个都用不了：流量和 DNS 都不能直连
+	for name, nodes in pairs({
+		["前置缺失"] = { a = sub(native("a", front("gone"))) },
+		["落地节点"] = { a = sub(native("a", { chain_proxy = "2", to_node = "y" })) },
+		["出口网卡"] = { a = sub(native("a", { chain_proxy = "3", outbound_iface = "eth1" })) },
+		["都以分组为前置"] = { a = sub(native("a", front("g"))), b = sub(hy2("b", front("a"))) },
+		["Realms 设了前置"] = { a = sub(hy2("a", { hysteria2_realms = "1", hysteria2_realm_url = "realm://t@192.0.2.5/abc", chain_proxy = "1" })) },
+	}) do
+		local function T(extra) return with({ g = batch(), y = native("y"), b1 = native("b1", front("g")), R1 = rule("one.test"), s = shunt(extra) }, nodes) end
+		for where, case in pairs({ ["主节点"] = { T(), "g" }, ["默认节点"] = { T({ default_node = "g", R1 = "y" }), "s" }, ["前置"] = { T(), "b1" } }) do
+			local conf = gen(case[1], case[2], DNS)
+			eq("批量分组作" .. where .. "时阻断：" .. name, trace(conf, main_tag(conf)), "blackhole")
+			eq("  DNS 不直连", dns_blocked(conf), true)
+			eq("  写日志", logged("已阻断"), true)
+			if case[2] == "s" then eq("  其他规则不受影响", trace(conf, rule_tag(conf, "one.test")), "y") end
+		end
+		local conf = gen(T({ default_node = "y", R1 = "g" }), "s", DNS)
+		eq("批量分组作规则目标时阻断：" .. name, trace(conf, rule_tag(conf, "one.test")), "blackhole")
+		eq("  写日志", logged("已阻断"), true)
+		eq("  默认 DNS 不受影响", dns_blocked(conf), false)
+	end
+	local conf = gen({ g = batch("没有这样的节点"), a = sub(native("a", front("gone"))), x = x() }, "g", DNS)
+	eq("没有匹配到节点时沿用原有约定", main_tag(conf), core == "xray" and "blackhole" or nil)
+
+	-- 自动切换的后备节点取法相同
+	local function backup(t) H.load(with({ S = S({ enable_autoswitch = "1", backup_node_add_mode = "batch", backup_node_group = "sub" }), x = x(), p = native("p") }, t)); return api.get_socks_backup_nodes("S") end
+	eq("批量后备含带前置的节点", backup({ a = sub(native("a", front("p"))), b = sub(hy2("b", front("p"))), l = sub(native("l", { chain_proxy = "2", to_node = "p" })) }), "a b")
+	eq("以本服务为前置的节点不作后备", backup({ a = sub(native("a", front("S"))), b = sub(native("b", front("a"))), d = sub(native("d", front("p"))) }), "d")
 end
 
 print(("gen_test: %d 项，失败 %d"):format(total, failed))
