@@ -273,8 +273,20 @@ local com = self.com
 			finished = true;
 			clearInterval(timer);
 			removePageNotice(appname);
-			if (code) onRequestError(btn, updateFailedText);
-			else {
+			if (code) {
+				// 重试前须重新检查：安装过程可能已更换版本并清除校验值
+				appInfoList[appname] = undefined;
+				var checkBtn = document.getElementById(appname + '-check_btn');
+				if (btn !== checkBtn) {
+					// “强制更新”没有检查步骤，收起后由重新检查的结果决定是否再显示
+					setButtonDisabled(btn, false);
+					btn.value = forceUpdateText;
+					btn.style.display = 'none';
+				}
+				onRequestError(checkBtn, code === 2 ? '<%:Backup failed, nothing was installed.%>' :
+					code === 3 ? '<%:PassWall was updated, but the language package was not installed. Run a force update on the App Update page.%>' :
+					updateFailedText, true);
+			} else {
 				window.onbeforeunload = undefined;
 				window.location.reload();
 			}

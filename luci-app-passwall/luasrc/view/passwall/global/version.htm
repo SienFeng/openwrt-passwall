@@ -214,10 +214,10 @@ local api = self.map.api
 			await new Promise((resolve) => setTimeout(resolve, 1000));
 			let json = null;
 			try {
-				json = await (await fetch(statusUrl + id + ".json?_=" + Date.now(), { cache: "no-store" })).json();
+				json = await (await fetch(statusUrl + id + ".json?_=" + Date.now(), { cache: "no-store", signal: AbortSignal.timeout(5000) })).json();
 			} catch (error) { continue; }
 			if (json.code === 0) return;
-			if (json.code === 3) throw new Error('<%:PassWall was updated, but the language package was not installed. Run a force update on the App Update page.%>');
+			if (json.code === 3) throw Object.assign(new Error('<%:PassWall was updated, but the language package was not installed. Run a force update on the App Update page.%>'), { recheck: true });
 			if (json.code === 2) throw new Error('<%:Backup failed, nothing was installed.%>');
 			if (typeof json.code === "number") throw new Error('<%:Update failed%>');
 		}
@@ -240,7 +240,7 @@ local api = self.map.api
 			if (busy) return;
 			busy = true;
 			try {
-				const json = await call(query({ task: "progress", id: id, total_size: total }));
+				const json = await call(query({ task: "progress", id: id, total_size: total }), { signal: AbortSignal.timeout(5000) });
 				if (downloading && json.percent != null) setState('<%:Downloading...%> ' + json.percent + "%");
 			} catch (error) { /* 进度只作显示，下载结果以下载请求为准 */ }
 			busy = false;
@@ -263,12 +263,15 @@ local api = self.map.api
 			installing = false;
 			$("actions").hidden = false;
 			setBusy(false);
+			// 主程序已换成新版本，重新读取版本列表
+			if (error.recheck) await check();
 			setState(error.message || '<%:Update failed%>', "bad");
 		}
 	}
 
 	function toggle(open) {
 		if (open) applyColors();
+		else if (target) closeConfirm();
 		$("panel").hidden = !open;
 		$("toggle").setAttribute("aria-expanded", String(open));
 	}
@@ -280,11 +283,10 @@ local api = self.map.api
 	$("yes").onclick = install;
 	document.addEventListener("click", (e) => {
 		if (installing || root.contains(e.target) || !e.target.isConnected || $("panel").hidden) return;
-		closeConfirm();
 		toggle(false);
 	});
 	root.addEventListener("keydown", (e) => {
-		if (e.key === "Escape" && !installing && !$("panel").hidden) { closeConfirm(); toggle(false); $("toggle").focus(); }
+		if (e.key === "Escape" && !installing && !$("panel").hidden) { toggle(false); $("toggle").focus(); }
 	});
 	document.addEventListener("visibilitychange", () => {
 		if (!document.hidden && Date.now() - lastCheck >= INTERVAL) check();
