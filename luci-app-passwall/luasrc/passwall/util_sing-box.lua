@@ -1360,6 +1360,12 @@ function gen_config(var)
 					if not node.tls_serverName and not api.is_ip(node.address) then
 						node.tls_serverName = node.address
 					end
+					-- 未加密时核心默认用服务器地址作 Host，这里要换回原地址；加密时用的是上面的域名
+					if node.tls ~= "1" then
+						local host = api.is_ipv6(node.address) and api.get_ipv6_full(node.address) or node.address
+						for _, key in ipairs({"ws_host", "httpupgrade_host"}) do node[key] = node[key] or host end
+						for _, key in ipairs({"http_host", "tcp_guise_http_host"}) do node[key] = node[key] or {host} end
+					end
 				end
 				node.address = server_host
 				node.port = server_port
@@ -1487,6 +1493,7 @@ function gen_config(var)
 
 			local valid_nodes = {}
 			local valid_node_tags = {}
+			local blocked
 			for i = 1, #(ut_nodes or {}) do
 				local ut_node_id = ut_nodes[i]
 				local ut_node_tag = "ut-" .. ut_node_id
@@ -1505,8 +1512,9 @@ function gen_config(var)
 					valid_node_tags[outboundTag] = true
 					valid_nodes[#valid_nodes + 1] = outboundTag
 				end
+				blocked = blocked or outboundTag == "block"
 			end
-			if #valid_nodes == 0 then return nil end
+			if #valid_nodes == 0 then return nil, nil, blocked end
 			local outbound = {
 				type = "urltest",
 				tag = urltest_tag,
@@ -1518,6 +1526,12 @@ function gen_config(var)
 				interrupt_exist_connections = (_node.urltest_interrupt_exist_connections == "true" or _node.urltest_interrupt_exist_connections == "1") and true or false
 			}
 			return outbound
+		end
+
+		-- 让出站经上一跳 tag 连接服务器；Realms 向 Realm 服务器的请求由单独的 HTTP 客户端发出，也要经过上一跳
+		local function set_detour(outbound, tag)
+			outbound.detour = tag
+			if outbound.realm then outbound.realm.http_client = { detour = tag } end
 		end
 
 		function set_outbound_detour(node, outbound, outbounds_table)
@@ -1551,7 +1565,7 @@ function gen_config(var)
 				local to_node = get_node_by_id(node.to_node)
 				if to_node then
 					-- Landing Node not support use special node.
-					if to_node.protocol:find("^_") then
+					if to_node.protocol and to_node.protocol:find("^_") then
 						to_node = nil
 					end
 				end
@@ -1560,6 +1574,7 @@ function gen_config(var)
 					for _, o in ipairs(outbounds_table) do
 						if o.tag == chained_tag then return chained_tag, last_insert_outbound end
 					end
+					if api.is_hop_blocked(to_node, to_node.type ~= "sing-box") then return "block" end
 					local to_outbound
 					if to_node.type ~= "sing-box" then
 						local tag = to_node[".name"]
@@ -1570,7 +1585,7 @@ function gen_config(var)
 							listen = "127.0.0.1",
 							listen_port = new_port,
 							override_address = to_node.address,
-							override_port = tonumber(to_node.port),
+							override_port = chain.relay_port(to_node),
 						})
 						table.insert(rules, 1, {
 							action = "route",
@@ -1582,16 +1597,17 @@ function gen_config(var)
 						end
 						to_node.address = "127.0.0.1"
 						to_node.port = new_port
-						to_outbound = gen_outbound(node[".name"], to_node, tag, {
+						to_outbound = gen_outbound(flag, to_node, tag, {
 							tag = tag,
 						})
 					else
-						to_outbound = gen_outbound(node[".name"], to_node)
+						to_outbound = gen_outbound(flag, to_node)
 					end
 					if to_outbound then
 						to_outbound.tag = outbound.tag .. " -> " .. to_outbound.tag
+						to_outbound["_landing"] = true
 						if to_node.type == "sing-box" then
-							to_outbound.detour = outbound.tag
+							set_detour(to_outbound, outbound.tag)
 						end
 						table.insert(outbounds_table, to_outbound)
 						default_outTag = to_outbound.tag
@@ -1607,8 +1623,6 @@ function gen_config(var)
 
 		-- 让外部进程连接本地转发口，再由转发口经 front_tag 到达节点服务器；返回改写后的节点副本
 		function gen_relay(node, front_tag)
-			local server_port = chain.relay_port(node)
-			if not node.address or not server_port then return nil end
 			local new_port = api.get_new_port()
 			local in_tag = "relay_" .. node[".name"] .. "_" .. new_port
 			table.insert(inbounds, {
@@ -1617,7 +1631,7 @@ function gen_config(var)
 				listen = "127.0.0.1",
 				listen_port = new_port,
 				override_address = node.address,
-				override_port = server_port,
+				override_port = chain.relay_port(node),
 			})
 			table.insert(rules, 1, {
 				action = "route",
@@ -1649,6 +1663,9 @@ function gen_config(var)
 					as_front = true
 				})
 			end
+			if not front_tag then
+				api.log(string.format("  - 前置节点【%s】没有可用的出口，已阻断", front_node and front_node.remarks or front_id))
+			end
 			front_tags[front_id] = front_tag or "block"
 			return front_tags[front_id]
 		end
@@ -1675,11 +1692,11 @@ function gen_config(var)
 					local is_native = node.type == "sing-box" or node.type == "Socks"
 					-- 另一核心的节点由自己的进程处理自身的前置；规则级前置只有这里知道，须经转发口接入
 					if is_native or chain.is_external(node) or proxy_table.front_id then
+						if api.is_hop_blocked(node, not is_native) then return "block" end
 						front_tag = gen_front(front_id, proxy_table)
 						if front_tag == "block" then return "block" end
 						if not is_native then
 							node = gen_relay(node, front_tag)
-							if not node then return "block" end
 							relayed = true
 						end
 						node.chain_proxy = nil
@@ -1698,8 +1715,10 @@ function gen_config(var)
 				end
 				local outbound, exist
 				if node.protocol == "_urltest" then
-					outbound, exist = gen_urltest_outbound(node)
-					if not outbound then
+					local blocked
+					outbound, exist, blocked = gen_urltest_outbound(node)
+					-- 只在成员因链路问题被剔除时阻断；其他空分组沿用官方行为
+					if blocked then
 						api.log(string.format("  - URLTest 节点【%s】没有可用的子节点，已阻断", node.remarks or node_id))
 						return "block"
 					end
@@ -1719,7 +1738,8 @@ function gen_config(var)
 				else
 					for _, _outbound in ipairs(outbounds) do
 						-- Avoid generating duplicate nested processes
-						if _outbound["_chain_front"] == front_tag and _outbound["_flag_proxy_tag"] and _outbound["_flag_proxy_tag"]:find("socks <- " .. node[".name"], 1, true) then
+						-- 作为别人的落地节点生成的出站要经过那个节点，不能拿来作前置
+						if _outbound["_chain_front"] == front_tag and not (proxy_table.as_front and _outbound["_landing"]) and _outbound["_flag_proxy_tag"] and _outbound["_flag_proxy_tag"]:find("socks <- " .. node[".name"], 1, true) then
 							outbound = api.clone(_outbound)
 							outbound.tag = tag
 							break
@@ -1741,9 +1761,11 @@ function gen_config(var)
 						if not exist and _outbound.tag == outbound.tag then return outbound.tag end
 					end
 					local default_outbound_tag, last_insert_outbound = set_outbound_detour(node, outbound, outbounds)
+					-- 落地节点被阻断时不留下上一跳的出站，否则会被当成完整的节点复用
+					if default_outbound_tag == "block" then return "block" end
 					if front_tag and not relayed then
 						-- ShadowTLS 节点真正对外连接的是 shadowtls 出站
-						(last_insert_outbound or outbound).detour = front_tag
+						set_detour(last_insert_outbound or outbound, front_tag)
 					end
 					if not exist then table.insert(outbounds, front_tag and insert_index or #outbounds + 1, outbound) end
 					if last_insert_outbound then
@@ -1777,13 +1799,14 @@ function gen_config(var)
 					local preproxy_node_id = node[rule_name .. "_proxy_tag"]
 					if preproxy_node_id == _node_id then preproxy_node_id = nil end
 					local is_special = target_node and target_node.protocol and target_node.protocol:find("^_")
+					local outbound_tag
 					if preproxy_node_id and is_special then
 						proxy_table.chain_proxy = "2"
 						proxy_table.to_node = _node_id
-						return gen_outbound_get_tag(flag, preproxy_node_id, rule_name, proxy_table)
+						outbound_tag = gen_outbound_get_tag(flag, preproxy_node_id, rule_name, proxy_table)
 					else
 						proxy_table.front_id = preproxy_node_id
-						local outbound_tag = gen_outbound_get_tag(flag, _node_id, rule_name, proxy_table)
+						outbound_tag = gen_outbound_get_tag(flag, _node_id, rule_name, proxy_table)
 						if target_node and target_node.protocol == "wireguard" then
 							local addresses = target_node.wireguard_local_address
 							local has_address = false
@@ -1796,12 +1819,18 @@ function gen_config(var)
 									if not api.is_ipv6(ip) then ipv6_only = false end
 								end
 							end
-							if outbound_tag and has_address and ipv6_only then
+							if outbound_tag and outbound_tag ~= "block" and has_address and ipv6_only then
 								ipv6_wireguard_tags[outbound_tag] = true
 							end
 						end
-						return outbound_tag
 					end
+					-- 链路缺了一头时返回空值，流量会改走默认出口甚至直连
+					if preproxy_node_id and not outbound_tag then
+						api.log(string.format("  - 分流规则【%s】设置了前置，但目标节点或前置节点不可用，已阻断",
+							rule_name == "default" and "默认" or api.uci_get_c(rule_name, "remarks") or rule_name))
+						return "block"
+					end
+					return outbound_tag
 				end
 				return nil
 			end

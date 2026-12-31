@@ -64,5 +64,29 @@ eq("提示循环路径", message, "Preproxy Node: Loop, blocked (W -> Z -> W)")
 eq("无前置时不显示路径", page("0_socks", "Socks", "n").preproxy_node.description:find("Saved path", 1, true), nil)
 eq("前置缺失时提示", page("0_socks", "Socks", "bad").preproxy_node.description:find("Missing node, blocked", 1, true) ~= nil, true)
 
+-- 还没保存的前置也要查出经 Socks 服务绕回本节点的循环
+local function socks(port, extra) local s = { [".type"] = "socks", port = port, enabled = "1", node = "x" }; for k, v in pairs(extra or {}) do s[k] = v end return s end
+H.load({
+	n = node("Socks", { remarks = "N" }),
+	x = node("Xray", { protocol = "vmess", remarks = "X" }),
+	r = node("Hysteria2", { remarks = "R", hysteria2_realms = "1", chain_proxy = "1", preproxy_node = "x" }),
+	y = node("Socks", { remarks = "Y", chain_proxy = "1", preproxy_node = "r" }),
+	g = { type = "Xray", protocol = "_shunt", remarks = "G", default_node = "n" },
+	S1 = socks("1081", { node = "g" }),
+	S2 = socks("1082", { enable_autoswitch = "1", autoswitch_backup_node = { "n" } }),
+	S3 = socks("1083", { enable_autoswitch = "0", autoswitch_backup_node = { "n" } }),
+})
+f = page("0_socks", "Socks", "n")
+ok, message = f.preproxy_node:validate("S1", "n")
+eq("服务的分流用到本节点时禁止保存", ok, nil)
+eq("  提示路径", message, "Preproxy Node: Loop, blocked (N -> G -> Socks:1081 -> N)")
+ok, message = f.preproxy_node:validate("S2", "n")
+eq("服务的后备节点是本节点时禁止保存", ok, nil)
+eq("  提示路径", message, "Preproxy Node: Loop, blocked (N -> Socks:1082 -> N)")
+eq("关闭自动切换后残留的后备节点不影响保存", f.preproxy_node:validate("S3", "n"), "S3")
+-- 从 Realms 改为普通节点并选择前置：已保存的 Realms 标记不能让校验失效
+ok, message = page("5_hysteria2", "Hysteria2", "r").preproxy_node:validate("y", "r")
+eq("改为使用前置时按保存后的样子校验", message, "Preproxy Node: Loop, blocked (R -> Y -> R)")
+
 print(("ui_test: %d 项，失败 %d"):format(total, failed))
 os.exit(failed == 0 and 0 or 1)

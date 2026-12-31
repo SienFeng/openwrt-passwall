@@ -50,5 +50,39 @@ local b = H.gen("sing-box", "b", relay)
 eq("sing-box 转发忽略自身前置", #b.outbounds, 2)
 eq("sing-box 转发保留域名", b.outbounds[1].tls.server_name, "b.example.com")
 
+-- 没有加密也没填 Host 时，核心默认用所连接的地址作 Host；经转发口时要换回原服务器地址
+local function host_of(core, node, extra)
+	H.load({ p = node })
+	local o = H.gen(core, "p", extra).outbounds[1]
+	local s = o.streamSettings or {}
+	local t = s.wsSettings or s.httpupgradeSettings or s.xhttpSettings or o.transport
+	local host = t.host or (t.headers or {}).Host
+	if type(host) == "table" then host = host[1] end
+	return host
+end
+local function plain(core, extra)
+	local n = { type = core == "xray" and "Xray" or "sing-box", protocol = "vless", address = "p.example.com", port = "80", uuid = UUID }
+	for k, v in pairs(extra) do n[k] = v end
+	return n
+end
+for core, list in pairs({
+	xray = { ws = "ws_host", httpupgrade = "httpupgrade_host", xhttp = "xhttp_host" },
+	["sing-box"] = { ws = "ws_host", httpupgrade = "httpupgrade_host", http = "http_host", tcp = "tcp_guise_http_host" },
+}) do
+	for transport, key in pairs(list) do
+		local name = core .. " " .. transport .. "："
+		local extra = { transport = transport, tcp_guise = transport == "tcp" and "http" or nil }
+		eq(name .. "直连时不改 Host", host_of(core, plain(core, extra)), nil)
+		eq(name .. "转发时用原地址作 Host", host_of(core, plain(core, extra), relay), "p.example.com")
+		extra[key] = (transport == "http" or transport == "tcp") and { "cdn.example.com" } or "cdn.example.com"
+		eq(name .. "转发时保留已填的 Host", host_of(core, plain(core, extra), relay), "cdn.example.com")
+		-- 加密时 Host 由核心按 TLS 域名生成，不能用服务器地址代替
+		extra[key], extra.tls, extra.tls_serverName = nil, "1", "sni.example.com"
+		if transport ~= "tcp" then eq(name .. "加密时不设 Host", host_of(core, plain(core, extra), relay), nil) end
+	end
+	local n = plain(core, { transport = "ws", address = "2001:db8::1" })
+	eq(core .. " IPv6 地址作 Host 时带方括号", host_of(core, n, relay), "[2001:db8::1]")
+end
+
 print(("relay_test: %d 项，失败 %d"):format(total, failed))
 os.exit(failed == 0 and 0 or 1)

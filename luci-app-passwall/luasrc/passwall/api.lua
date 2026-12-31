@@ -2106,7 +2106,16 @@ local function get_chain_section(id)
 	return (section[".type"] == "nodes" or section[".type"] == "socks") and section or nil
 end
 
--- 校验节点的完整链路。node 可以是改写过的副本；front 为规则级前置或尚未保存的前置。
+-- 分流节点生效的规则名：换过规则组后，原来那组规则的设置仍会留在节点里
+local function get_shunt_rules(node)
+	local names = {}
+	uci_foreach_c("shunt_rules", function(e)
+		if e.group == node.shunt_group then names[#names + 1] = e[".name"] end
+	end)
+	return names
+end
+
+-- 校验节点的完整链路。node 可以是改写过的副本（例如带上尚未保存的前置）；front 为规则级前置。
 -- 返回 true, nil, 完整路径；或 false, "missing"|"loop", 出错路径（均为 id 列表，最前一跳在首位）
 function check_chain(node, front)
 	local function get_node(id)
@@ -2114,7 +2123,16 @@ function check_chain(node, front)
 	end
 	local ok, err, ids = chain.check(node[".name"], get_node, {
 		front = front,
-		members = function(group) return chain.members(group, get_batch_nodes) end
+		members = function(section)
+			if section[".type"] ~= "socks" then
+				return chain.members(section, get_batch_nodes, get_shunt_rules, get_chain_section)
+			end
+			local ids = {}
+			if section.enable_autoswitch == "1" then
+				for id in get_socks_backup_nodes(section[".name"]):gmatch("%S+") do ids[#ids + 1] = id end
+			end
+			return ids
+		end
 	})
 	if ok then return true, nil, chain.path(node[".name"], get_node, front) end
 	return false, err, ids
@@ -2134,6 +2152,74 @@ function get_chain_text(ids)
 		end
 	end
 	return table.concat(names, " -> ")
+end
+
+-- Xray 识别名称时不区分大小写，还会把 ſ、K（开尔文符号）、İ 当作 s、k、i
+local function fold_name(name)
+	return (name:gsub("\197\191", "s"):gsub("\226\132\170", "k"):gsub("\196\176", "i"):lower())
+end
+
+-- 把表中指定键的其他写法改为标准写法；两种写法都有时以标准写法为准
+local function normalize_keys(t, ...)
+	local variants = {}
+	for key in pairs(t) do
+		for _, name in ipairs({...}) do
+			if type(key) == "string" and key ~= name and fold_name(key) == name:lower() then variants[key] = name end
+		end
+	end
+	for key, name in pairs(variants) do
+		if t[name] == nil then t[name] = t[key] end
+		t[key] = nil
+	end
+	return t
+end
+
+local function parse_base64_json(text)
+	if not text or text == "" then return nil end
+	local ok, result = pcall(jsonc.parse, base64Decode(text))
+	return ok and type(result) == "table" and result or nil
+end
+
+-- 解析 Xray 节点的 XHTTP Extra，没有或无效时返回空表。
+-- 下行可以单独连接另一个地址，决定它如何连接的键统一为标准写法，后续处理才不会漏掉
+function parse_xhttp_extra(node)
+	local extra = parse_base64_json(node.xhttp_extra) or {}
+	extra = extra.extra or extra.Extra or extra
+	if type(extra) ~= "table" then return {} end
+	local download = normalize_keys(extra, "downloadSettings").downloadSettings
+	if type(download) == "table" then
+		normalize_keys(download, "address", "sockopt")
+		if type(download.sockopt) ~= "table" then download.sockopt = {} end
+		normalize_keys(download.sockopt, "mark", "domainStrategy", "dialerProxy", "happyEyeballs")
+	end
+	return extra
+end
+
+local function has_string(t, text)
+	for _, v in pairs(type(t) == "table" and t or {}) do
+		if type(v) == "string" and fold_name(v) == text or has_string(v, text) then return true end
+	end
+	return false
+end
+
+-- 节点要接在上一跳之后，但它自带的设置会绕开上一跳，或缺少连接所需的信息时，写日志并返回 true。
+-- relayed：经本地转发口连接，转发口只能承接节点的一个地址
+function is_hop_blocked(node, relayed)
+	local is_xray = node.type == "Xray"
+	local extra = is_xray and node.transport == "xhttp" and parse_xhttp_extra(node) or {}
+	local reason
+	if is_xray and (has_string(parse_base64_json(node.finalmask), "xicmp") or has_string(extra, "xicmp")) then
+		reason = "FinalMask 的 xicmp 由核心直接收发 ICMP"
+	elseif relayed and node.hysteria2_realms then
+		reason = "Hysteria2 Realms 要自行连接 Realm 服务器"
+	elseif relayed and type(extra.downloadSettings) == "table" then
+		reason = "XHTTP 的下行使用独立的地址"
+	elseif relayed and not (node.address and chain.relay_port(node)) then
+		reason = "缺少服务器地址或端口"
+	end
+	if not reason then return false end
+	log(string.format("  - 节点【%s】不能接在其他节点之后，已阻断：%s", node.remarks or node[".name"], reason))
+	return true
 end
 
 local normal_nodes = {}

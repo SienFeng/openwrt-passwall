@@ -51,7 +51,10 @@ local validate = o1.validate
 o1.validate = function(self, value, section)
 	local checked, message = validate(self, value, section)
 	if not checked then return checked, message end
-	local ok, err, ids = api.check_chain(m:get(node_id) or { [".name"] = node_id }, value)
+	-- 按保存后的样子校验：这是节点自己的前置，不能当作只对一条规则生效的规则级前置
+	local edited = m:get(node_id) or { [".name"] = node_id }
+	edited.chain_proxy, edited.preproxy_node, edited.hysteria2_realms = "1", value, nil
+	local ok, err, ids = api.check_chain(edited)
 	if not ok then
 		return nil, translate("Preproxy Node") .. ": " .. translate(err == "loop" and "Loop, blocked" or "Missing node, blocked") .. " (" .. api.get_chain_text(ids) .. ")"
 	end
