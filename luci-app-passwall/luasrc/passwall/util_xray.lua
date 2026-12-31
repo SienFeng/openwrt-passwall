@@ -1792,6 +1792,9 @@ function gen_config(var)
 							table.insert(source, w)
 						end)
 					end
+					-- 空的入口列表会匹配所有入口。规则限定的入口在本实例中不存在时不输出，
+					-- 否则会截走其他入口的连接，包括分组后面连接下一跳的连接
+					if inbound_tag and #inbound_tag == 0 then return end
 					local network = api.trim(e.network or "")
 					local port = api.trim(e.port or "")
 					local rule = {

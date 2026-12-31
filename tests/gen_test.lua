@@ -75,6 +75,16 @@ local function gen(sections, node, extra)
 	end
 	eq("标签不重复 " .. node, dup, nil)
 	eq("引用不悬空 " .. node, dangling, nil)
+	-- 空的入口列表会匹配所有入口；分组的入口规则前面不能有会匹配到它的规则
+	local empty, open, late
+	for _, r in ipairs((conf.routing or conf.route or {}).rules or {}) do
+		local tags = r.inboundTag or r.inbound
+		if type(tags) == "table" and #tags == 0 and not r.invert then empty = r.ruleTag or r.action end
+		if r.balancerTag and open then late = r.balancerTag end
+		if not tags or #tags == 0 then open = true end
+	end
+	eq("没有空的入口列表 " .. node, empty, nil)
+	eq("分组的路由不会被截走 " .. node, late, nil)
 	return conf
 end
 
@@ -958,6 +968,39 @@ do
 		if r.balancerTag then eq("分组的路由排在分流规则之前：" .. r.balancerTag, seen, nil) end
 		if not r.inboundTag then seen = true end
 	end
+end
+
+-- 分流规则可以限定入口。本实例没有这个入口时不能输出：空的入口列表会匹配所有入口，
+-- 其他入口的连接、分组后面连接下一跳的连接都会被它截走
+for _, c in ipairs({ "xray", "sing-box" }) do
+	core = c
+	local SOCKS, REDIRECT, TPROXY = {}, { local_socks_port = false, redir_port = "1041", tcp_proxy_way = "redirect" }, { local_socks_port = false, redir_port = "1041", tcp_proxy_way = "tproxy" }
+	local BOTH = { redir_port = "1041", tcp_proxy_way = "tproxy" }
+	local redirect = core == "xray" and "tcp_redir udp_redir" or "redirect_tcp tproxy_udp"
+	local tproxy = core == "xray" and "tcp_redir udp_redir" or "tproxy"
+	for _, case in ipairs({
+		{ "只有 Socks 入口", SOCKS, "tproxy", nil }, { "只有 Socks 入口", SOCKS, "socks", "socks-in" }, { "只有 Socks 入口", SOCKS, "tproxy socks", "socks-in" },
+		{ "只有重定向入口", REDIRECT, "socks", nil }, { "只有重定向入口", REDIRECT, "tproxy", redirect }, { "只有透明代理入口", TPROXY, "socks", nil }, { "只有透明代理入口", TPROXY, "tproxy", tproxy },
+		{ "两种入口都有", BOTH, "tproxy", tproxy }, { "两种入口都有", BOTH, "socks", "socks-in" }, { "两种入口都有", BOTH, "tproxy socks", tproxy .. " socks-in" },
+	}) do
+		for kind, extra in pairs({ ["网络"] = {}, ["端口"] = { port = "443" }, ["地址"] = { ip_list = "192.0.2.0/24" }, ["域名"] = { domain_list = "domain:one.test" } }) do
+			local conf = gen({ a = native("a"), g = group_of({ "a" }), m = native("m", front("g")), R2 = rule("two.test"),
+				R1 = with({ [".type"] = "shunt_rules", remarks = "one.test", network = "tcp,udp", inbound = case[3] }, extra), s = shunt({ default_node = "_blackhole", R1 = "_direct", R2 = "m" }) }, "s", case[2])
+			local found
+			for _, r in ipairs((conf.routing or conf.route).rules) do
+				if r.outboundTag == "direct" or r.action == "route" and r.outbound == "direct" then found = table.concat(r.inboundTag or r.inbound or { "不限入口" }, " ") end
+			end
+			eq(("限定入口 %s 的规则（%s），%s"):format(case[3], kind, case[1]), found, case[4])
+			eq("  另一条规则仍经过链路", full(conf, rule_tag(conf, "two.test")), core == "xray" and "(a~blackhole)>m" or "(a)>m")
+		end
+	end
+end
+-- 反选的规则在没有这个入口时仍然成立
+do
+	local conf = gen({ a = native("a"), R1 = { [".type"] = "shunt_rules", remarks = "one.test", inbound = "tproxy", network = "tcp,udp", domain_list = "domain:one.test", invert = "1" }, s = shunt({ default_node = "_blackhole", R1 = "a" }) }, "s")
+	local found
+	for _, r in ipairs(conf.route.rules) do if r.invert then found = r.outbound end end
+	eq("限定入口的反选规则", found, "R1:a")
 end
 
 api.get_app_path = function(name) return "/usr/bin/" .. name end

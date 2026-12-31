@@ -2166,6 +2166,8 @@ function gen_config(var)
 					end
 
 					rule.rule_set = #rule_set > 0 and rule_set or nil --适配srs
+					-- 空的入口列表会匹配所有入口。规则限定的入口在本实例中不存在时不输出；反选的规则除外，它本来就匹配其他入口
+					if inboundTag and #inboundTag == 0 and e.invert ~= "1" then return end
 					if not (has_domain_match or rule.ip_cidr or rule.ip_is_private or rule.rule_set or
 						rule.network or rule.port or rule.port_range) then
 						return
