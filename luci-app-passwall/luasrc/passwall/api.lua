@@ -2260,12 +2260,43 @@ function get_rule_front(node, target_option)
 	return front
 end
 
+-- 节点匹配字段及权重：同级候选仅比较身份、分流和协议特征。
+-- 匹配字段的权重累加，关键字段权重应大于所有辅助字段权重之和。
+MATCH_FIELDS = {
+	-- 用户及认证信息
+	uuid = 3, username = 3, password = 3, hysteria_auth_password = 3, hysteria2_auth_password = 3,
+	snell_psk = 3, wireguard_public_key = 3, reality_publicKey = 3, masque_warp_public_key = 3,
+	-- 路径及服务名称
+	ws_path = 3, http_path = 3, xhttp_path = 3, httpupgrade_path = 3,
+	tcp_guise_http_path = 3, grpc_serviceName = 3, masque_path = 3,
+	-- 请求域名及 SNI
+	ws_host = 3, http_host = 3, xhttp_host = 3, httpupgrade_host = 3,
+	tcp_guise_http_host = 3, tls_serverName = 3,
+	-- 协议及传输方式，仅作辅助
+	protocol = 1, transport = 1
+}
+
+-- 返回这些字段的校验值。已删除节点的记录里只留校验值，不留下账户信息
+function get_match_digests(node)
+	local digests = {}
+	for key in pairs(MATCH_FIELDS) do
+		local value = node[key] or ""
+		if type(value) == "table" then value = table.concat(value, "\0") end
+		if value ~= "" then
+			local digest = 0
+			for i = 1, #value do digest = (digest * 131 + value:byte(i)) % 2147483647 end
+			digests[key] = tostring(digest)
+		end
+	end
+	return digests
+end
+
 -- 前置节点、落地节点，以及链路上的目标节点（设了规则级前置，或自己带有前置、落地）被删除时，引用要保留：
 -- 清掉会让流量直连或链路变短，保留则由生成配置时阻断。
 -- 订阅节点每次更新都会换编号，因此另外记下原节点，重新订阅后按记录找回
 local LOST_KEYS = { ".name", ".type", "add_mode", "type", "remarks", "address", "port", "group", "chain_proxy", "preproxy_node", "to_node", "chain_proxy_sub" }
 function save_lost_node(id, option, node, set)
-	local record = {}
+	local record = { digests = node.digests or get_match_digests(node) }
 	for _, key in ipairs(LOST_KEYS) do record[key] = node[key] end
 	(set or uci_set_c)(id, option .. "_lost", jsonc.stringify(record))
 end

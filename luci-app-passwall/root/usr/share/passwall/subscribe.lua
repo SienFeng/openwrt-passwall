@@ -2023,25 +2023,11 @@ local function match_priority(old, node)
 	if same_remarks then return 5 end
 end
 
--- 节点匹配字段及权重：同级候选仅比较身份、分流和协议特征。
--- 匹配字段的权重累加，关键字段权重应大于所有辅助字段权重之和。
-local match_fields = {
-	-- 用户及认证信息
-	uuid = 3, username = 3, password = 3, hysteria_auth_password = 3, hysteria2_auth_password = 3,
-	snell_psk = 3, wireguard_public_key = 3, reality_publicKey = 3, masque_warp_public_key = 3,
-	-- 路径及服务名称
-	ws_path = 3, http_path = 3, xhttp_path = 3, httpupgrade_path = 3,
-	tcp_guise_http_path = 3, grpc_serviceName = 3, masque_path = 3,
-	-- 请求域名及 SNI
-	ws_host = 3, http_host = 3, xhttp_host = 3, httpupgrade_host = 3,
-	tcp_guise_http_host = 3, tls_serverName = 3,
-	-- 协议及传输方式，仅作辅助
-	protocol = 1, transport = 1
-}
-
 local function match_score(old, node)
+	-- 已删除节点的记录里只有校验值
+	if old.digests then old, node = old.digests, api.get_match_digests(node) end
 	local score = 0
-	for key, weight in pairs(match_fields) do
+	for key, weight in pairs(api.MATCH_FIELDS) do
 		local a, b = old[key], node[key]
 		-- UCI 列表按内容比较。
 		if type(a) == "table" and type(b) == "table" then

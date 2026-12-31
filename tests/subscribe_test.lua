@@ -88,7 +88,7 @@ end
 getmetatable("").__mod = function(a, b) return a:format(unpack(type(b) == "table" and b or { b })) end
 require("luci.jsonc").parse = function(text)
 	local t = {}
-	for k, v in text:gmatch('"([^"]+)":"([^"]*)"') do t[k] = v end
+	for k, v in text:gsub('"([^"]+)":(%b{})', function(k, v) t[k] = require("luci.jsonc").parse(v); return "" end):gmatch('"([^"]+)":"([^"]*)"') do t[k] = v end
 	return t
 end
 local serial = 0
@@ -300,6 +300,36 @@ world(nil, { n = manual("n", { chain_proxy = "2", to_node = "a" }) }); delete("a
 eq("手动添加的落地节点删除后不换成订阅节点", label("n"), "n>(a)")
 world(nil, { n = manual("n", { chain_proxy = "2" }) }); update("g", sub("t"))
 eq("没有选择落地节点时照旧", label("n") .. api.uci_get_c("n", "chain_proxy"), "n2")
+
+-- 几个节点的地址、端口相同时，丢失的节点改了备注也按账户信息等找回，不换成旁边的节点；记录里不留下账户信息
+do
+	local function near(name, key, extra)
+		local n = manual(name, { group = "g", add_mode = "2", address = "same.example.com", uuid = "uuid-of-" .. key, ws_host = { key .. ".test", "h.test" } })
+		for k, v in pairs(extra or {}) do n[k] = v end
+		return n
+	end
+	local function lost_text()
+		local list = {}
+		for _, id in ipairs({ "@global[0]", "K", "C", "s", "m", "n" }) do for k, v in pairs(api.uci_get_c(id)) do if k:find("_lost$") then list[#list + 1] = v end end end
+		return table.concat(list, "\n")
+	end
+	local function heads() return label(api.uci_get_c("m", "preproxy_node")) .. " " .. label(api.uci_get_c("n", "to_node")) end
+	for name, lose in pairs({ ["清空订阅"] = function() clear("g") end, ["界面删除"] = function() delete("t") end, ["更新"] = function() update("g", sub("u")) end }) do
+		world(nil, { t = near("t", "t"), v = near("v", "v") }); lose()
+		eq("地址相同的节点：" .. name, heads(), "(t) (t)")
+		eq("  记录里没有账户信息", lost_text() ~= "" and lost_text():find("uuid-of-", 1, true) or nil, nil)
+		update("g", sub("u")); eq("  再更新一次仍然没有", heads(), "(t) (t)")
+		update("g", near("v2", "v"), near("t2", "t"), near("w2", "w")); eq("  改了备注后找回", heads(), "t2 t2")
+	end
+	-- 订阅组设了前置，几个节点都带有同样的设置
+	world(nil, { t = near("t", "t"), v = near("v", "v"), g = { [".type"] = "subscribe_list", remark = "g", chain_proxy = "1", preproxy_node = "p" } })
+	update("g", near("v", "v"), near("t", "t")); clear("g"); update("g", near("v2", "v"), near("t2", "t"))
+	eq("  带有前置的节点", state():match("^(.-) 前置="), all("t2<p"):match("^(.-) 前置="))
+	-- 自己的前置没有带过去时，账户信息相同也不能顶替
+	world({ chain_proxy = "1", preproxy_node = "p" }, { t = near("t", "t", { chain_proxy = "1", preproxy_node = "p" }), v = near("v", "v"), m = false, n = false })
+	clear("g"); update("g", near("v2", "v"), near("t2", "t"))
+	eq("  缺少原来的前置", label(api.uci_get_c("@global[0]", "node")) .. " " .. label(api.uci_get_c("s", "R1")), "(t) (t)")
+end
 
 -- 服务端的出口节点记在另一个配置文件里，同样跟随更新；找不到时保留引用，由生成配置时阻断
 do
