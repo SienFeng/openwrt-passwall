@@ -17,6 +17,8 @@ local function encode(v)
 	elseif t ~= "table" then
 		return tostring(v)
 	end
+	-- 空表写成数组，与 luci.jsonc 一致
+	if next(v) == nil then return "[]" end
 	local out = {}
 	if #v > 0 then
 		for i, x in ipairs(v) do out[i] = encode(x) end
@@ -88,8 +90,8 @@ api.log = function(...) H.logs[#H.logs + 1] = table.concat({ ... }, " ") end
 api.get_new_port = function() port = port + 1; return 40000 + port end
 api.get_socks_port_by_cache = function() end
 api.set_socks_port_to_cache = function() end
-api.is_ip = function(s) return s ~= nil and s:match("^%d+%.%d+%.%d+%.%d+$") ~= nil end
 api.is_ipv6 = function(s) return s ~= nil and s:find(":", 1, true) ~= nil end
+api.is_ip = function(s) return s ~= nil and (s:match("^%d+%.%d+%.%d+%.%d+$") ~= nil or api.is_ipv6(s)) end
 api.is_local_ip = function() return false end
 api.get_app_version = function(n) return n == "xray" and "26.12.31" or "1.14.13" end
 api.compare_versions = function(a, op, b)

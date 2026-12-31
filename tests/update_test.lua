@@ -78,5 +78,22 @@ eq("取不到清单时报错", api.to_check_self().code, 1)
 list = { { tag_name = "26.12.26-109", assets = {} } }
 eq("缺安装包的版本不显示", api.to_check_self().code, 1)
 
+-- 安装时把所选版本交给安装脚本，供安装后核对
+do
+	local cmd
+	local nixio, fd = require "nixio", { close = function() end }
+	fs.mkdir, nixio.pipe, nixio.fork = function() end, function() return fd, fd end, function() return 1 end
+	nixio.waitpid, fs.chmod = function() return 1, "exited", 0 end, function() end
+	sys.call = function(c) if c:find("^nohup ") then cmd = c end return c:find("command -v apk", 1, true) and 1 or 0 end
+	eq("开始安装", api.to_install_self("t1", "1", "26.12.26-102").code, 0)
+	eq("安装脚本的参数", cmd:match("luci_update%.sh (.-) >"), "/tmp/passwall_luci_update.t1 /www/luci-static/resources/passwall-update/t1.json opkg 1 26.12.26-102")
+	cmd = nil
+	for _, version in ipairs({ "", "26.12.26-102;reboot", "$(reboot)", "a b" }) do
+		eq("版本格式不对时不安装：" .. version, api.to_install_self("t1", "0", version).code, 1)
+	end
+	eq("没有版本时不安装", api.to_install_self("t1", "0").code, 1)
+	eq("没有执行安装脚本", cmd, nil)
+end
+
 print(("update_test: %d 项，失败 %d"):format(total, failed))
 os.exit(failed == 0 and 0 or 1)

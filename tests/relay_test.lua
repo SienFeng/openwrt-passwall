@@ -84,5 +84,20 @@ for core, list in pairs({
 	eq(core .. " IPv6 地址作 Host 时带方括号", host_of(core, n, relay), "[2001:db8::1]")
 end
 
+-- Xray 的 gRPC 也按所连接的地址生成 :authority，经转发口时换成直接连接时的值；sing-box 没有对应选项
+local function authority(extra, relayed)
+	extra.transport = "grpc"
+	H.load({ p = plain("xray", extra) })
+	return H.gen("xray", "p", relayed and relay or nil).outbounds[1].streamSettings.grpcSettings.authority
+end
+eq("gRPC 直连时不改 authority", authority({}), nil)
+eq("gRPC 明文域名", authority({}, true), "p.example.com")
+eq("gRPC 明文 IP 带端口", authority({ address = "192.0.2.9" }, true), "192.0.2.9:80")
+eq("gRPC 明文 IPv6 带方括号和端口", authority({ address = "2001:db8::1" }, true), "[2001:db8::1]:80")
+eq("gRPC 加密时由核心取 TLS 域名", authority({ tls = "1", port = "443" }, true), nil)
+eq("gRPC 加密且填了域名", authority({ tls = "1", port = "443", address = "192.0.2.9", tls_serverName = "sni.example.com" }, true), nil)
+eq("gRPC 加密但没有域名可用", authority({ tls = "1", port = "443", address = "192.0.2.9" }, true), "192.0.2.9:443")
+eq("gRPC REALITY 不取 TLS 域名", authority({ tls = "1", reality = "1", port = "443", tls_serverName = "sni.example.com", reality_publicKey = "k" }, true), "p.example.com:443")
+
 print(("relay_test: %d 项，失败 %d"):format(total, failed))
 os.exit(failed == 0 and 0 or 1)

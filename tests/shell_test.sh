@@ -5,12 +5,12 @@ APP=luci-app-passwall/root/usr/share/passwall
 T=$(mktemp -d) || exit 1
 trap 'rm -rf "$T"' EXIT
 fn() { sed -n "/^$2() [({]/,/^[)}]/p" "$APP/$1"; }
-{ fn utils.sh node_has_front; fn utils.sh get_chain_core; fn app.sh run_socks; fn test.sh url_test_node; } > "$T/fn.sh"
-[ "$(grep -c '^[a-z_]*() [({]' "$T/fn.sh")" = 4 ] || { echo "FAIL 缺少函数"; exit 1; }
+{ fn utils.sh node_has_front; fn utils.sh is_lost_node; fn utils.sh is_node_enabled; fn utils.sh get_chain_core; fn app.sh run_socks; fn app.sh start_global; fn app.sh start_socks; fn app.sh acl_app; fn nftables.sh dns_nftsets_need_interval; fn test.sh url_test_node; } > "$T/fn.sh"
+[ "$(grep -c '^[a-z_]*() [({]' "$T/fn.sh")" = 10 ] || { echo "FAIL 缺少函数"; exit 1; }
 
 UTIL_SINGBOX=u UTIL_XRAY=u
-config_n_get() { case "$1" in @*) printf '%s' "$3"; return ;; esac; eval "printf '%s' \"\${${1}_${2}:-$3}\""; }
-config_get_type() { [ "$1" = svc ] && echo socks || echo nodes; }
+config_n_get() { eval "printf '%s' \"\${$(echo "$1" | sed 's/^@\(.*\)\[0\]$/\1/')_${2}:-$3}\""; }
+config_get_type() { case "$1" in svc) echo socks ;; lost|gone|"") ;; *) echo nodes ;; esac; }
 echolog() { echo "LOG $*" >> "$T/out"; }
 check_host() { return 0; }
 run_singbox() { echo "sing-box $*" >> "$T/out"; }
@@ -28,6 +28,7 @@ c_type=Socks c_address=192.0.2.1 c_port=1080 c_chain_proxy=1 c_preproxy_node=a
 h_type=Hysteria2 h_address=192.0.2.2 h_port=443 h_chain_proxy=1 h_preproxy_node=a
 r_type=Hysteria2 r_address=192.0.2.2 r_port=443 r_chain_proxy=1 r_preproxy_node=a r_hysteria2_realms=1
 x_type=Xray x_protocol=vmess x_address=192.0.2.3 x_port=443 x_chain_proxy=1 x_preproxy_node=a
+b_type=sing-box b_protocol=vmess b_address=192.0.2.4 b_port=443
 svc_port=1081
 
 total=0 failed=0
@@ -43,8 +44,15 @@ check "Socks 服务照旧" "plain sing-box" "$(run svc)"
 check "Socks 带前置走核心" "sing-box flag=f node=c" "$(run c)"
 check "Hy2 带前置走核心" "sing-box flag=f node=h" "$(run h)"
 check "Hy2 作为转发对象时直接运行" "plain hysteria" "$(run h relay_port=40001)"
-check "Hy2 Realms 忽略前置" "plain hysteria" "$(run r)"
+check "Hy2 Realms 带前置也走核心，由核心阻断" "sing-box flag=f node=r" "$(run r)"
 check "Xray 节点仍用自己的核心" "xray flag=f node=x" "$(run x)"
+{ fn app.sh run_singbox; fn app.sh run_xray; } > "$T/core.sh"
+for n in x:xray b:singbox; do
+	run ${n%:*} as_hop=1 >/dev/null; check "作前置的进程带上标记 ${n#*:}" "yes" "$(grep -q ' as_hop=1' "$T/out" && echo yes)"
+	run ${n%:*} >/dev/null; check "单独使用的进程没有标记 ${n#*:}" "no" "$(grep -q as_hop "$T/out" || echo no)"
+	hop() { (. "$T/core.sh"; json_add_string() { echo "$1=$2"; }; run_${n#*:} flag=f node=${n%:*} config_file=$T/c.json no_run=1 $1 | grep -c '^as_hop='); }
+	check "标记写进生成配置的参数 ${n#*:}" "1 0" "$(hop as_hop=1) $(hop)"
+done
 check "偏好核心" "xray" "$(get_chain_core xray)"
 SINGBOX_BIN=
 check "只有 Xray" "xray flag=f node=h" "$(run h)"
@@ -52,6 +60,57 @@ check "偏好的核心不存在" "xray" "$(get_chain_core sing-box)"
 XRAY_BIN=
 check "没有核心时报错" "LOG" "$(run h)"
 check "没有核心时返回失败" "1" "$(cat "$T/rc")"
+
+# 主节点已不存在：原来带有前置或落地的留有记录，仍要启用并由核心阻断；没有记录的照官方行为不启用
+SINGBOX_BIN=/bin/sb XRAY_BIN=/bin/xr
+global_node=lost global_enabled=1 global_node_lost='{".name":"lost","remarks":"t"}'
+check "有记录的节点" "yes" "$(is_lost_node @global[0] lost && echo yes)"
+check "没有记录的节点" "no" "$(is_lost_node @global[0] gone || echo no)"
+check "记录属于别的配置" "no" "$(is_lost_node acl1 lost || echo no)"
+check "没有选择节点" "no" "$(is_lost_node @global[0] "" || echo no)"
+global_node_lost='{".name":"old","remarks":"a"}'; check "记录已过时" "no" "$(is_lost_node @global[0] a || echo no)"
+global_node_lost='{".name":"lost","remarks":"t"}'
+for n in a:yes svc:yes lost:yes gone:no :no; do check "是否启用 ${n%:*}" "${n#*:}" "$(is_node_enabled @global[0] "${n%:*}" && echo yes || echo no)"; done
+{ sed -n '/^get_config()/,/ENABLED_ACLS=/p' "$APP/app.sh"; echo '}'; } > "$T/cfg.sh"
+get_new_port() { echo 1041; }; set_cache_var() { :; }
+. "$T/cfg.sh"
+for n in a:1 svc:1 lost:1 gone:0; do global_node=${n%:*}; get_config; check "主节点 $global_node 是否启用代理" "${n#*:}" "$ENABLED_DEFAULT_ACL"; done
+start() { : > "$T/out"; NODE=$1; start_global > /dev/null; echo "$?" > "$T/rc"; grep -v LOG "$T/out" | head -1; }
+GLOBAL_ACL_PATH=$T TCP_PROXY_WAY=redirect REDIR_PORT=1041 PROXY_IPV6=0 REDIRECT_LIST="socks ss-rust ssr sing-box xray naiveproxy hysteria2"
+DNS_MODE=tcp; check "已丢失的主节点由核心阻断" "sing-box flag=global node=lost" "$(start lost)"
+check "  写日志" "yes" "$(grep -q 'LOG.*已不存在' "$T/out" && echo yes)"
+get_direct_dns_mode() { echo auto; }; normalize_dns() { echo "$1"; }
+DNS_MODE=xray; check "  按 DNS 方式选择核心" "xray flag=global node=lost" "$(start lost)"
+check "  Xray 节点照旧" "xray flag=global node=x" "$(start x)"
+SINGBOX_BIN= XRAY_BIN=; start lost > /dev/null; check "  没有核心时不启动" "1" "$(cat "$T/rc")"
+SINGBOX_BIN=/bin/sb XRAY_BIN=/bin/xr
+# Socks 服务的节点丢失：不启动，日志说明原因
+CONFIG=passwall SOCKS_ENABLED=1 APP_PATH=$T svc_enabled=1 svc_node=lost svc_node_lost=$global_node_lost
+uci() {
+	case "$*" in
+	*"show passwall") echo "passwall.svc=socks"; echo "passwall.acl1=acl_rule"; echo "passwall.acl2=acl_rule" ;;
+	*"show passwall.acl1") printf "passwall.acl1.%s\n" "enabled='1'" "node='$acl1_node'" "node_lost='$acl1_node_lost'" "dns_mode='$acl1_dns_mode'" "sources='192.0.2.10'" ;;
+	*"show passwall.acl2") printf "passwall.acl2.%s\n" "enabled='1'" "node='svc'" "dns_mode='dns2socks'" "sources='192.0.2.11'" ;;
+	esac
+}
+printf '#!/bin/sh\n' > "$T/app.sh"; chmod +x "$T/app.sh"
+: > "$T/out"; start_socks; check "Socks 服务的节点已丢失时写日志" "yes" "$(grep -q '1081.*已不存在' "$T/out" && echo yes)"
+svc_node=a; : > "$T/out"; start_socks; check "  节点存在时不提示" "no" "$(grep -q '已不存在' "$T/out" || echo no)"
+# 访问控制的节点丢失时同样由核心阻断
+lua_api() { echo ip; }; get_cache_var() { :; }; has_1_65535() { return 1; }; need_shunt_rules() { return 1; }; md5sum() { cat > /dev/null; echo "k -"; }
+run_dns2socks() { echo "dns2socks $*" >> "$T/out"; }; run_ipt2socks() { echo "ipt2socks $*" >> "$T/out"; }
+TMP_ACL_PATH=$T/acl acl1_enabled=1 acl1_node_lost=$global_node_lost acl1_dns_mode=dns2socks acl1_dns_shunt=chinadns-ng ENABLED_ACLS=1 ENABLED_DEFAULT_ACL=0 DNS_SHUNT=dnsmasq
+acl() { acl1_node=$1 acl1_dns_mode=${2:-dns2socks}; : > "$T/out"; acl_app; grep -v LOG "$T/out" | head -1; }
+check "访问控制：节点丢失时由核心阻断" "sing-box flag=lost node=lost" "$(acl lost)"
+check "  DNS 经过它的 Socks 端口" "yes" "$(grep -q 'dns2socks .*socks_address=127.0.0.1' "$T/out" && echo yes)"
+check "  按 DNS 方式选择核心" "xray flag=lost node=lost" "$(acl lost xray)"
+check "  Xray 节点照旧" "xray flag=x node=x" "$(acl x)"
+check "  没有记录的不启用" "end" "$(acl gone)end"
+s_type=Xray s_protocol=_shunt acl2_enabled=1
+for m in dns2socks xray; do acl s $m > /dev/null; check "  前一项用分流节点、DNS 方式为 $m 时，后一项仍用自己的 DNS" "yes" "$(grep -q 'dns2socks flag=acl_acl2' "$T/out" && echo yes)"; done
+acl2_enabled=0
+need() { acl1_node=$1; dns_nftsets_need_interval && echo yes || echo no; }
+check "  防火墙集合按已启用处理" "yes no" "$(need lost) $(need gone)"
 
 # 测速：带前置的 Socks 不得直连自己的服务器
 flock() { :; }; mkdir() { :; }; sleep() { :; }; busybox() { :; }; get_new_port() { echo 48900; }; check_port_exists() { echo 1; }

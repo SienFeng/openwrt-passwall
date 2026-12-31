@@ -220,10 +220,7 @@ dns_nftsets_need_interval() {
 		[ "$(config_n_get "$section" use_global_config 0)" != "1" ] || continue
 		node=$(config_n_get "$section" node)
 		[ -n "$node" ] && [ "$node" != "default" ] && [ "$node" != "$global_node" ] || continue
-		case "$(config_get_type "$node")" in
-			nodes|socks) ;;
-			*) continue ;;
-		esac
+		is_node_enabled "$section" "$node" || continue
 		tcp_ports=$(config_n_get "$section" tcp_no_redir_ports "$TCP_NO_REDIR_PORTS")
 		udp_ports=$(config_n_get "$section" udp_no_redir_ports "$UDP_NO_REDIR_PORTS")
 		has_1_65535 "$tcp_ports" && has_1_65535 "$udp_ports" && continue

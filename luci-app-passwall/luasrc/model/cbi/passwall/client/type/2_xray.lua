@@ -897,7 +897,7 @@ if not load_shunt_options then
 	o:value("2", translate("Landing Node"))
 
 	o1 = s:option(ListValue, "preproxy_node", translate("Preproxy Node"))
-	o1:depends({ chain_proxy = "1", hysteria2_realms = false })
+	o1:depends({ chain_proxy = "1" })
 	o1.template = m:template_path("/cbi/nodes_listvalue")
 	o1.group = {}
 
@@ -909,7 +909,7 @@ if not load_shunt_options then
 	end
 
 	o2 = s:option(ListValue, "to_node", translate("Landing Node"), translate("Only support a layer of proxy."))
-	o2:depends({ chain_proxy = "2", hysteria2_realms = false })
+	o2:depends({ chain_proxy = "2" })
 	o2.template = m:template_path("/cbi/nodes_listvalue")
 	o2.group = {}
 
@@ -928,6 +928,7 @@ if not load_shunt_options then
 			end
 		end
 	end
+	api.add_deleted_node(o2, m:get(s.section), "to_node")
 	setfenv(loadfile("/usr/lib/lua/luci/model/cbi/passwall/client/include/chain_options.lua"), getfenv(1))(m, s, { option = o1 })
 end
 

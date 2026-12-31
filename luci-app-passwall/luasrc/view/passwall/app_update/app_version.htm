@@ -285,7 +285,10 @@ local com = self.com
 				}
 				onRequestError(checkBtn, code === 2 ? '<%:Backup failed, nothing was installed.%>' :
 					code === 3 ? '<%:NetPilot was updated, but the language package was not installed. Run a force update on the App Update page.%>' :
+					code === 4 ? '<%:The version has not changed. The package manager did not confirm a reinstallation.%>' :
 					updateFailedText, true);
+				// 不是失败，不提示重试
+				if (code === 4) checkBtn.value = checkUpdateText;
 			} else {
 				window.onbeforeunload = undefined;
 				window.location.reload();
@@ -324,7 +327,7 @@ local com = self.com
 			}
 		};
 		request.send('token=' + encodeURIComponent(tokenStr) + '&task=install&id=' + encodeURIComponent(id) +
-			'&force=' + (appInfoList[appname].has_update ? '0' : '1'));
+			'&force=' + (appInfoList[appname].has_update ? '0' : '1') + '&version=' + encodeURIComponent(appInfoList[appname].remote_version));
 	}
 
 //]]>

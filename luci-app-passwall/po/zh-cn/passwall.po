@@ -2148,8 +2148,11 @@ msgstr "形成循环，已阻断"
 msgid "Missing node, blocked"
 msgstr "缺少节点，已阻断"
 
-msgid "These nodes use it as a preproxy node and will be blocked after deletion:"
-msgstr "以下节点以它为前置，删除后会被阻断："
+msgid "These settings use the nodes to be deleted, directly or indirectly, and will be blocked after deletion:"
+msgstr "以下设置直接或间接用到待删除的节点，删除后会被阻断："
+
+msgid "Total: %d items"
+msgstr "共 %d 项"
 
 msgid "Deleted node"
 msgstr "已删除的节点"
@@ -2196,6 +2199,9 @@ msgstr "回退会保留当前配置，但旧版本可能不支持较新的设置
 msgid "Confirm install"
 msgstr "确认安装"
 
+msgid "The version has not changed. The package manager did not confirm a reinstallation."
+msgstr "版本没有变化，无法确认是否已重新安装。"
+
 msgid "Backup failed, nothing was installed."
 msgstr "备份失败，未安装任何内容。"
 
@@ -2220,5 +2226,11 @@ msgstr "本页未保存的修改会丢失。"
 msgid "NetPilot was updated, but the language package was not installed. Run a force update on the App Update page."
 msgstr "NetPilot 已更新，但语言包没有装上，请到“组件更新”页强制更新。"
 
-msgid "Applies to all node types except Hysteria2 Realms.<br>You can only use manual or imported nodes as chained nodes."
-msgstr "适用于除 Hysteria2 Realms 以外的所有节点类型。<br>仅支持手动添加或导入的节点用作链式节点。"
+msgid "Applies to all node types. Hysteria2 Realms nodes can only be used after other nodes with the Sing-box core, otherwise they are blocked.<br>You can only use manual or imported nodes as chained nodes."
+msgstr "适用于所有节点类型。Hysteria2 Realms 节点只有使用 Sing-box 核心时才能接在其他节点之后，否则会被阻断。<br>仅支持手动添加或导入的节点用作链式节点。"
+
+msgid "Hysteria2 Realms nodes connect to the realm server on their own and cannot be used after other nodes, except with the Sing-box core."
+msgstr "Hysteria2 Realms 节点要自行连接 Realm 服务器，不能接在其他节点之后；使用 Sing-box 核心时除外。"
+
+msgid "Nodes with a preproxy or landing node cannot be used as the outbound node of the server."
+msgstr "服务端的出站节点不能选用设有前置节点或落地节点的节点。"

@@ -222,6 +222,7 @@ local api = self.map.api
 			} catch (error) { continue; }
 			if (json.code === 0) return;
 			if (json.code === 3) throw Object.assign(new Error('<%:NetPilot was updated, but the language package was not installed. Run a force update on the App Update page.%>'), { recheck: true });
+			if (json.code === 4) throw Object.assign(new Error('<%:The version has not changed. The package manager did not confirm a reinstallation.%>'), { neutral: true });
 			if (json.code === 2) throw new Error('<%:Backup failed, nothing was installed.%>');
 			if (typeof json.code === "number") throw new Error('<%:Update failed%>');
 		}
@@ -255,7 +256,7 @@ local api = self.map.api
 			clearInterval(timer);
 			downloading = false;
 			setState('<%:Installing...%> <%:Do not refresh or switch pages during installation.%>');
-			await call(updateUrl, { method: "POST", body: new URLSearchParams({ token: token, task: "install", id: id, force: "0" }) });
+			await call(updateUrl, { method: "POST", body: new URLSearchParams({ token: token, task: "install", id: id, force: "0", version: release.version }) });
 			await waitResult(id);
 			window.removeEventListener("beforeunload", leaving);
 			setState('<%:Update successful%>', "ok");
@@ -269,7 +270,7 @@ local api = self.map.api
 			setBusy(false);
 			// 主程序已换成新版本，重新读取版本列表
 			if (error.recheck) await check();
-			setState(error.message || '<%:Update failed%>', "bad");
+			setState(error.message || '<%:Update failed%>', error.neutral ? "" : "bad");
 		}
 	}
 

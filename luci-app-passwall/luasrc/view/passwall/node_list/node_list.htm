@@ -748,7 +748,7 @@ table td, .table .td {
 		updateElement(selectAllBtn);
 	}
 
-	// 被删节点若是其他节点的前置，先列出会被阻断的节点；查询失败时不删除
+	// 先列出删除后会被阻断的设置，包括间接用到这些节点的；查询失败时不删除
 	async function confirm_chain_dependents(ids) {
 		try {
 			const response = await fetch('<%=api.url("chain_dependents")%>', {
@@ -758,7 +758,9 @@ table td, .table .td {
 			if (!response.ok) throw new Error(response.status);
 			const names = Array.from(await response.json());
 			if (!names.length) return true;
-			return confirm("<%:These nodes use it as a preproxy node and will be blocked after deletion:%>\n\n" + names.join("\n"));
+			const shown = names.slice(0, 10);
+			if (names.length > shown.length) shown.push("… " + "<%:Total: %d items%>".replace("%d", names.length));
+			return confirm("<%:These settings use the nodes to be deleted, directly or indirectly, and will be blocked after deletion:%>\n\n" + shown.join("\n"));
 		} catch (error) {
 			alert("<%:Error%>");
 			return false;

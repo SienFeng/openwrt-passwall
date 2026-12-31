@@ -165,6 +165,8 @@ local function start()
 					f:close()
 				end
 				log(string.format("%s 生成配置文件并运行 - %s", remarks, config_file))
+				local blocked = (type == "Xray" or type == "sing-box") and server.custom ~= "1" and api.get_server_blocked(server)
+				if blocked then log(string.format("%s %s，已阻断", remarks, blocked)) end
 			end
 
 			if bin then

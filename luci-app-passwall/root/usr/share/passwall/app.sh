@@ -103,7 +103,7 @@ run_ipt2socks() {
 run_singbox() {
 	local flag type node redir_port tcp_proxy_way socks_address socks_port socks_username socks_password http_address http_port http_username http_password
 	local dns_listen_port direct_dns_query_strategy direct_dns_port direct_dns_udp_server direct_dns_tcp_server remote_dns_protocol remote_dns_udp_server remote_dns_tcp_server remote_dns_doh remote_dns_client_ip remote_fakedns remote_dns_query_strategy remote_rewrite_ttl dns_cache dns_socks_address dns_socks_port
-	local loglevel log_file config_file server_host server_port no_run use_proxy_list use_gfw_list chn_list run_in_global
+	local loglevel log_file config_file server_host server_port as_hop no_run use_proxy_list use_gfw_list chn_list run_in_global
 	eval_set_val "$@"
 	[ -z "$type" ] && {
 		type=$(echo $(config_n_get $node type) | tr 'A-Z' 'a-z')
@@ -128,6 +128,7 @@ run_singbox() {
 	[ -n "$chn_list" ] && json_add_string "chn_list" "$chn_list"
 	[ -n "$server_host" ] && json_add_string "server_host" "$server_host"
 	[ -n "$server_port" ] && json_add_string "server_port" "$server_port"
+	[ -n "$as_hop" ] && json_add_string "as_hop" "1"
 	[ -n "$redir_port" ] && json_add_string "redir_port" "$redir_port"
 	[ -n "$tcp_proxy_way" ] && json_add_string "tcp_proxy_way" "$tcp_proxy_way"
 	[ -n "$socks_address" ] && json_add_string "local_socks_address" "$socks_address"
@@ -220,7 +221,7 @@ run_singbox() {
 run_xray() {
 	local flag type node redir_port tcp_proxy_way socks_address socks_port socks_username socks_password http_address http_port http_username http_password
 	local dns_listen_port direct_dns_query_strategy direct_dns_port direct_dns_udp_server direct_dns_tcp_server remote_dns_protocol remote_dns_udp_server remote_dns_tcp_server remote_dns_doh remote_dns_client_ip remote_fakedns remote_dns_query_strategy dns_cache dns_socks_address dns_socks_port
-	local loglevel log_file config_file server_host server_port no_run use_proxy_list use_gfw_list chn_list run_in_global
+	local loglevel log_file config_file server_host server_port as_hop no_run use_proxy_list use_gfw_list chn_list run_in_global
 	eval_set_val "$@"
 	[ -z "$type" ] && {
 		type=$(echo $(config_n_get $node type) | tr 'A-Z' 'a-z')
@@ -237,6 +238,7 @@ run_xray() {
 	[ -n "$chn_list" ] && json_add_string "chn_list" "$chn_list"
 	[ -n "$server_host" ] && json_add_string "server_host" "$server_host"
 	[ -n "$server_port" ] && json_add_string "server_port" "$server_port"
+	[ -n "$as_hop" ] && json_add_string "as_hop" "1"
 	[ -n "$redir_port" ] && json_add_string "redir_port" "$redir_port"
 	[ -n "$tcp_proxy_way" ] && json_add_string "tcp_proxy_way" "$tcp_proxy_way"
 	[ -n "$socks_address" ] && json_add_string "local_socks_address" "$socks_address"
@@ -354,7 +356,7 @@ run_chinadns_ng() {
 }
 
 run_socks() {
-	local flag node bind socks_port config_file http_port http_config_file relay_port log_file no_run loglevel
+	local flag node bind socks_port config_file http_port http_config_file relay_port as_hop log_file no_run loglevel _args
 	eval_set_val "$@"
 	[ -n "$config_file" ] && [ -z "$(echo ${config_file} | grep $TMP_PATH)" ] && config_file=$TMP_PATH/$config_file
 	[ -n "$http_port" ] || http_port=0
@@ -464,6 +466,7 @@ run_socks() {
 			local _args="http_address=$bind http_port=$http_port"
 		}
 		[ -n "$relay_port" ] && _args="${_args} server_host=$server_host server_port=$server_port"
+		[ -n "$as_hop" ] && _args="${_args} as_hop=1"
 		[ -n "$no_run" ] && _args="${_args} no_run=1"
 		run_singbox flag=$flag node=$node socks_address=$bind socks_port=$socks_port config_file=$config_file log_file=$log_file loglevel=$loglevel ${_args}
 	;;
@@ -474,6 +477,7 @@ run_socks() {
 			local _args="http_address=$bind http_port=$http_port"
 		}
 		[ -n "$relay_port" ] && _args="${_args} server_host=$server_host server_port=$server_port"
+		[ -n "$as_hop" ] && _args="${_args} as_hop=1"
 		[ -n "$no_run" ] && _args="${_args} no_run=1"
 		run_xray flag=$flag node=$node socks_address=$bind socks_port=$socks_port config_file=$config_file log_file=$log_file loglevel=$loglevel ${_args}
 	;;
@@ -585,6 +589,14 @@ start_global() {
 			remarks="Socks 配置($port 端口)"
 		fi
 	fi
+	is_lost_node @global[0] "$NODE" && {
+		remarks="已删除的节点"
+		echolog "全局节点已不存在，它原来设有链式代理，已阻断。请重新订阅到原节点，或选择其他节点。"
+		type=$(get_chain_core "$DNS_MODE") || {
+			echolog "没有可用的 Sing-Box 或 Xray，无法启动！"
+			return 1
+		}
+	}
 	case "$(config_n_get $NODE type)" in sing-box|Xray) ;; *)
 		node_has_front "$NODE" && {
 			type=$(get_chain_core "$DNS_MODE") || {
@@ -897,6 +909,7 @@ start_socks() {
 				local bind="0.0.0.0"
 				[ "$bind_local" = "1" ] && bind="127.0.0.1"
 				local port=$(config_n_get $id port)
+				is_lost_node "$id" "$node" && echolog "  - Socks 服务[$port]的节点已不存在，它原来设有链式代理，没有启动。请重新订阅到原节点，或选择其他节点。"
 				local config_file="${id}.json"
 				local log_file="${id}.log"
 				local log=$(config_n_get $id log 1)
@@ -1547,8 +1560,9 @@ acl_app() {
 						echolog "  - 全局节点未启用，跳过【${remarks}】"
 					fi
 				else
-					([ "$(config_get_type $node)" = "nodes" ] || [ "$(config_get_type $node)" = "socks" ]) && {
-						local type protocol
+					is_node_enabled "$sid" "$node" && {
+						# 循环中再次声明不会清空，须赋空值，否则沿用上一项的
+						local type="" protocol="" _dns_port=""
 						if [ "$(config_get_type $node)" = "socks" ]; then
 							if [ "${dns_mode}" = "xray" ]; then
 								type="xray"
@@ -1563,7 +1577,8 @@ acl_app() {
 							type=$(echo $(config_n_get $node type) | tr 'A-Z' 'a-z')
 							protocol=$(config_n_get $node protocol)
 							# 没有可用核心时保持原类型，由 run_socks 报错并中止
-							[ "$type" != "sing-box" ] && [ "$type" != "xray" ] && node_has_front "$node" && type=$(get_chain_core "$dns_mode" || echo "$type")
+							[ "$type" != "sing-box" ] && [ "$type" != "xray" ] && { node_has_front "$node" || is_lost_node "$sid" "$node"; } && type=$(get_chain_core "$dns_mode" || echo "$type")
+							is_lost_node "$sid" "$node" && echolog "  - 【${remarks}】的节点已不存在，它原来设有链式代理，已阻断。请重新订阅到原节点，或选择其他节点。"
 						fi
 						([ "$type" = "sing-box" ] || [ "$type" = "xray" ]) && [ "$protocol" = "_shunt" ] && [ "$type" != "$dns_mode" ] && {
 							dns_mode=$type
@@ -1675,7 +1690,6 @@ acl_app() {
 						local _redir_port=$(get_cache_var "acl_node_${node}_redir_port")
 						local _socks_port=$(get_cache_var "acl_node_${node}_socks_port")
 						local _enable_log=$(get_cache_var "acl_node_${node}_enable_log")
-						local _dns_port
 						if [ -n "${_socks_port}" ] && [ -n "${_redir_port}" ] && [ "${_enable_log}" != "1" ] && [ "${log}" != "1" ]; then
 							socks_port=${_socks_port}
 							node_port=${_redir_port}
@@ -1862,12 +1876,7 @@ stop() {
 			local restart_dnsmasq=1
 			if [ "${PASSWALL_RESTART:-0}" = "1" ] && [ "$ENABLED_DEFAULT_ACL" = "1" ] && [ -z "$ACL_default_dns_port" ] &&
 			   [ "$(config_n_get @global[0] enabled 0)" = "1" ] && [ "$(config_n_get @global[0] dns_redirect 1)" = "0" ]; then
-				local next_node=$(config_n_get @global[0] node)
-				if [ -n "$next_node" ]; then
-					case "$(config_get_type "$next_node")" in
-						nodes|socks) restart_dnsmasq=0 ;;
-					esac
-				fi
+				is_node_enabled @global[0] "$(config_n_get @global[0] node)" && restart_dnsmasq=0
 			fi
 			[ "$restart_dnsmasq" = "1" ] && lua $APP_PATH/helper_dnsmasq.lua restart -LOG 0
 		fi
@@ -1887,9 +1896,7 @@ get_config() {
 	NODE=$(config_n_get @global[0] node)
 
 	[ "$ENABLED" = 1 ] && {
-		if [ -n "$NODE" ] && ([ "$(config_get_type $NODE)" = "nodes" ] || [ "$(config_get_type $NODE)" = "socks" ]); then
-			ENABLED_DEFAULT_ACL=1
-		fi
+		is_node_enabled @global[0] "$NODE" && ENABLED_DEFAULT_ACL=1
 	}
 	ENABLED_ACLS=$(config_n_get @global[0] acl_enable 0)
 	set_cache_var ENABLED_DEFAULT_ACL $ENABLED_DEFAULT_ACL

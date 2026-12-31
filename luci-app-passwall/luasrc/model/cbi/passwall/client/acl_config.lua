@@ -691,6 +691,7 @@ for k, v in pairs(nodes_table) do
 		o_node.group[#o_node.group+1] = (v.group and v.group ~= "") and v.group or translate("default")
 	end
 end
+api.add_deleted_node(o_node, m:get(arg[1]), "node")
 
 -- Shunt
 if current_node.protocol == "_shunt" and current_node[".name"] ~= NODE then

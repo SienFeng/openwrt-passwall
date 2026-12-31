@@ -154,32 +154,63 @@ local function flush_log_buffer()
 end
 
 local nodes_table = {}
-for k, e in ipairs(api.get_valid_nodes()) do
-	if e.node_type == "normal" then
-		nodes_table[#nodes_table + 1] = e
+local function load_nodes_table()
+	for i = #nodes_table, 1, -1 do nodes_table[i] = nil end
+	for k, e in ipairs(api.get_valid_nodes()) do
+		if e.node_type == "normal" then
+			nodes_table[#nodes_table + 1] = e
+		end
 	end
 end
+load_nodes_table()
+
+-- 更新订阅会重新创建节点，能确定是同一节点时记下 原节点 id → 新节点 id；holders 只含链式设置也带过去的
+local renamed, holders = {}, {}
+local server_changed = false
 
 -- 获取各项动态配置的当前服务器，可以用 get 和 set， get必须要获取到节点表
 local CONFIG = {}
 do
+	-- 已删除的订阅节点仍按原来的记录参与匹配；手动添加的节点删除后不自动换成别的
+	local function get_subscribed_lost_node(section, option)
+		local record = api.get_lost_node(section, option)
+		return record and record.add_mode == "2" and record or nil
+	end
+
+	-- keep：前置节点、落地节点、设了前置的目标节点，以及原来带有链式设置、已经丢失的节点。
+	-- 找不到替代时保留引用，由生成配置时阻断，避免流量直连、链路悄悄变短或换成别的节点
+	local function save_lost_node(config, id, option, set)
+		api.save_lost_node(id, option, config.currentNode, set)
+		log('【' .. config.remarks .. '】' .. '原节点已不存在，已保留原设置，用到它的链路会被阻断。重新订阅到原节点后自动恢复，也可以重新选择。')
+	end
+
+	local function set_node(id, option, server)
+		uci_set(id, option, server)
+		if uci_get(id, option .. "_lost") then uci_del(id, option .. "_lost") end
+	end
+
 	if true then
 		local szType = "@global[0]"
 		local option = "node"
 		local node_id = uci_get(szType, option)
+		local lost_node = get_subscribed_lost_node(uci_get(szType) or {}, option)
 		CONFIG[#CONFIG + 1] = {
 			log = true,
 			remarks = "全局节点",
 			currentNode = (function(id)
-				local section = id and uci_get(id) or nil
+				local section = id and uci_get(id) or lost_node
 				if not section then return nil end
 				if section[".type"] == "socks" then
 					return { Socks = id }
 				end
 				return section
 			end)(node_id),
+			keep = lost_node ~= nil,
+			lost = function(o)
+				save_lost_node(o, szType, option)
+			end,
 			set = function(o, server)
-				uci_set(szType, option, server)
+				set_node(szType, option, server)
 				o.newNodeId = server
 			end
 		}
@@ -192,18 +223,23 @@ do
 			i = i + 1
 			local id = t[".name"]
 			local node_id = t[option]
+			local lost_node = get_subscribed_lost_node(t, option)
 			CONFIG[#CONFIG + 1] = {
 				log = true,
 				id = id,
 				remarks = "Socks节点列表[" .. i .. "]",
-				currentNode = node_id and uci_get(node_id) or nil,
+				currentNode = node_id and uci_get(node_id) or lost_node,
+				keep = lost_node ~= nil,
+				lost = function(o)
+					save_lost_node(o, id, option)
+				end,
 				set = function(o, server)
 					if not server or server == "" then
 						if #nodes_table > 0 then
 							server = nodes_table[1][".name"]
 						end
 					end
-					uci_set(t[".name"], option, server)
+					set_node(id, option, server)
 					o.newNodeId = server
 				end
 			}
@@ -287,37 +323,56 @@ do
 			i = i + 1
 			local option = "node"
 			local node_id = t[option]
+			local lost_node = get_subscribed_lost_node(t, option)
 			CONFIG[#CONFIG + 1] = {
 				log = true,
 				id = t[".name"],
 				remarks = "访问控制列表[" .. i .. "]",
 				currentNode = (function(id)
-					local section = id and uci_get(id) or nil
+					local section = id and uci_get(id) or lost_node
 					if not section then return nil end
 					if section[".type"] == "socks" then
 						return { Socks = id }
 					end
 					return section
 				end)(node_id),
+				keep = lost_node ~= nil,
+				lost = function(o)
+					save_lost_node(o, t[".name"], option)
+				end,
 				set = function(o, server)
-					uci_set(t[".name"], option, server)
+					set_node(t[".name"], option, server)
 					o.newNodeId = server
 				end
 			}
 		end)
 	end
 
-	-- 已删除的订阅节点仍按原来的记录参与匹配；手动添加的节点删除后不自动换成别的
-	local function get_subscribed_lost_node(section, option)
-		local record = api.get_lost_node(section, option)
-		return record and record.add_mode == "2" and record or nil
-	end
-
-	-- keep：前置节点、设了前置的目标节点，找不到替代时保留引用，由生成配置时阻断，避免流量直连、链路悄悄变短或换成别的节点
-	local function save_lost_node(config, id, option)
-		api.save_lost_node(id, option, config.currentNode)
-		log('【' .. config.remarks .. '】' .. '原节点已不存在，已保留原设置，用到它的链路会被阻断。重新订阅到原节点后自动恢复，也可以重新选择。')
-	end
+	-- 服务端选用的出口节点记在另一个配置文件里，编号变了要跟着改
+	api.uci_foreach_s("server", function(t)
+		local id, option = t[".name"], "outbound_node"
+		local section = t[option] and (uci_get(t[option]) or get_subscribed_lost_node(t, option)) or {}
+		if section[".type"] == "nodes" then
+			CONFIG[#CONFIG + 1] = {
+				log = true,
+				remarks = "服务端【" .. (t.remarks or id) .. "】的出口节点",
+				keep = true,
+				currentNode = section,
+				lost = function(o)
+					save_lost_node(o, id, option, api.uci_set_s)
+					server_changed = true
+				end,
+				set = function(o, server)
+					-- 只能使用同一核心的节点
+					if uci_get(server, "type") ~= section.type then return o.lost(o) end
+					if server == t[option] and not t[option .. "_lost"] then return end
+					api.uci_set_s(id, option, server)
+					if t[option .. "_lost"] then api.uci_del_s(id, option .. "_lost") end
+					server_changed = true
+				end
+			}
+		end
+	end)
 
 	uci_foreach("nodes", function(node)
 		local node_id = node[".name"]
@@ -344,20 +399,23 @@ do
 			for k, e in pairs(rules) do
 				local _node_id = node[e[".name"]] or nil
 				if _node_id then
-					local section = uci_get(_node_id) or get_subscribed_lost_node(node, e[".name"]) or {}
+					local lost_node = get_subscribed_lost_node(node, e[".name"])
+					local section = uci_get(_node_id) or lost_node or {}
 					if section[".type"] == "nodes" then
+						local is_front, has_front = e[".name"]:find("_proxy_tag$"), api.get_rule_front(node, e[".name"])
 						CONFIG[#CONFIG + 1] = {
 							log = false,
 							currentNode = section,
 							remarks = "分流" .. e.remarks .. "节点",
-							keep = e[".name"]:find("_proxy_tag$") ~= nil or api.get_rule_front(node, e[".name"]) ~= nil,
+							keep = e[".name"]:find("_proxy_tag$") ~= nil or has_front ~= nil or lost_node ~= nil,
+							-- 作前置时只用到它自己的前置；目标设了规则级前置时只用到它自己的落地
+							chain_check = is_front and api.chain.front_id or has_front and api.has_landing or api.is_chained,
 							lost = function(o)
 								save_lost_node(o, node_id, e[".name"])
 							end,
 							set = function(o, server)
 								if not server then server = "" end
-								uci_set(node_id, e[".name"], server)
-								if node[e[".name"] .. "_lost"] then uci_del(node_id, e[".name"] .. "_lost") end
+								set_node(node_id, e[".name"], server)
 								o.newNodeId = server
 							end
 						}
@@ -468,13 +526,13 @@ do
 						id = node_id,
 						remarks = "节点[" .. node_id .. "]前置代理节点",
 						keep = true,
+						chain_check = api.chain.front_id,
 						currentNode = section,
 						lost = function(o)
-							save_lost_node(o, node_id, "preproxy_node")
+							save_lost_node(o, holders[node_id] or node_id, "preproxy_node")
 						end,
 						set = function(o, server)
-							uci_set(node_id, "preproxy_node", server)
-							if node.preproxy_node_lost then uci_del(node_id, "preproxy_node_lost") end
+							set_node(holders[node_id] or node_id, "preproxy_node", server)
 							o.newNodeId = server
 						end
 					}
@@ -483,19 +541,22 @@ do
 			--落地节点
 			local currentNode = uci_get(node_id) or nil
 			if currentNode and currentNode.to_node then
-				local section = uci_get(currentNode.to_node) or {}
+				local section = uci_get(currentNode.to_node) or get_subscribed_lost_node(node, "to_node") or {}
 				if section[".type"] == "nodes" then
 					CONFIG[#CONFIG + 1] = {
 						log = true,
 						id = node_id,
 						remarks = "节点[" .. node_id .. "]落地节点",
-						currentNode = uci_get(currentNode.to_node) or nil,
-						set = function(o, server)
-							uci_set(node_id, "to_node", server)
-							o.newNodeId = server
+						keep = true,
+						-- 作落地节点时用不到它自己的链式设置
+						chain_check = function() return nil end,
+						currentNode = section,
+						lost = function(o)
+							save_lost_node(o, holders[node_id] or node_id, "to_node")
 						end,
-						delete = function(o)
-							uci_del(node_id, "to_node")
+						set = function(o, server)
+							set_node(holders[node_id] or node_id, "to_node", server)
+							o.newNodeId = server
 						end
 					}
 				end
@@ -1827,9 +1888,26 @@ local function curl(url, file, ua, mode)
 	return return_code, http_code, header_str
 end
 
+local function save_server()
+	if server_changed then
+		api.uci_save_s(true)
+		log('服务端的出口节点有变化，重启服务端后生效。')
+	end
+end
+
 local function truncate_nodes(group)
+	uci_foreach("nodes", function(node)
+		if node.add_mode == "2" then
+			if (not group) or (group:lower() == (node.group or ""):lower()) then
+				uci_del(node['.name'])
+			end
+		end
+	end)
+	load_nodes_table()
 	for _, config in pairs(CONFIG) do
-		if config.currentNodes and #config.currentNodes > 0 then
+		if config.id and not uci_get(config.id) then
+			-- 引用所在的节点也已删除
+		elseif config.currentNodes and #config.currentNodes > 0 then
 			local newNodes = {}
 			local removeNodesSet = {}
 			for k, v in pairs(config.currentNodes) do
@@ -1841,7 +1919,7 @@ local function truncate_nodes(group)
 			end
 			for _, value in ipairs(config.currentNodes) do
 				if not removeNodesSet[value.currentNode[".name"]] then
-					newNodes[#newNodes + 1] = value.currentNode[".name"]
+					newNodes[#newNodes + 1] = value.currentNode[".name"] or value.currentNode.Socks
 				end
 			end
 			if config.set then
@@ -1850,7 +1928,7 @@ local function truncate_nodes(group)
 		else
 			if config.currentNode and config.currentNode.add_mode == "2" then
 				if (not group) or (group:lower() == (config.currentNode.group or ""):lower()) then
-					if config.keep then
+					if config.keep or (config.lost and (config.chain_check or api.is_chained)(config.currentNode)) then
 						if config.lost then config.lost(config) end
 					elseif config.delete then
 						config.delete(config)
@@ -1861,19 +1939,57 @@ local function truncate_nodes(group)
 			end
 		end
 	end
-	uci_foreach("nodes", function(node)
-		if node.add_mode == "2" then
-			if (not group) or (group:lower() == (node.group or ""):lower()) then
-				uci_del(node['.name'])
-			end
-		end
-	end)
 	uci_foreach("subscribe_list", function(o)
 		if (not group) or (group:lower() == (o.remark or ""):lower()) then
 			uci_del(o['.name'], "md5")
 		end
 	end)
 	uci_save(true)
+	save_server()
+end
+
+local CHAIN_TARGET = { ["1"] = "preproxy_node", ["2"] = "to_node", ["3"] = "outbound_iface" }
+
+-- 节点生效的链式设置；启用了前置但没有选择时会阻断，也算设置
+local function get_chain_sign(node)
+	local option = CHAIN_TARGET[node.chain_proxy]
+	local value = option and node[option] or ""
+	return (value ~= "" or node.chain_proxy == "1") and node.chain_proxy .. " " .. value or ""
+end
+
+-- 手工设置的链式设置。订阅组写入时另外记在 chain_proxy_sub 里，与它不同就是手工改过的；
+-- 旧版本写入的没有记录，无法区分，按手工设置处理：宁可多经过一跳，也不悄悄少一跳
+local function get_manual_sign(node)
+	local sign = get_chain_sign(node)
+	return sign ~= node.chain_proxy_sub and sign or ""
+end
+
+-- 订阅组的链式设置中写给这种类型节点的部分；没有设置、没有选择节点或类型不支持时返回 nil。
+-- 节点失效时照样写入，由生成配置时阻断
+local function get_group_chain(sub_cfg, node_type)
+	local option = sub_cfg and CHAIN_TARGET[sub_cfg.chain_proxy]
+	local value = option and sub_cfg[option] or ""
+	-- 前置适用于所有类型，落地节点和出口网卡只有这两种类型支持
+	if value == "" or (option ~= "preproxy_node" and node_type ~= "Xray" and node_type ~= "sing-box") then return nil end
+	local chain = { chain_proxy = sub_cfg.chain_proxy, [option] = value, [option .. "_lost"] = sub_cfg[option .. "_lost"] }
+	chain.chain_proxy_sub = get_chain_sign(chain)
+	return chain
+end
+
+-- 原节点带有的前置或落地在换节点时不能悄悄丢掉：返回检查函数，替代的节点也要有同样的设置。
+-- 由订阅组写入、订阅组里已经取消的不再要求
+local function need_chain(config)
+	local current = config.currentNode
+	local check = config.chain_check or api.is_chained
+	if not check(current) then return nil end
+	if get_manual_sign(current) == "" then
+		local sub_cfg
+		uci_foreach("subscribe_list", function(o)
+			if (o.remark or ""):lower() == (current.group or ""):lower() then sub_cfg = o end
+		end)
+		if not get_group_chain(sub_cfg, current.type) then return nil end
+	end
+	return function(node) return node.chain_proxy == current.chain_proxy and check(node) end
 end
 
 local function select_node(nodes, config, parentConfig)
@@ -1881,7 +1997,7 @@ local function select_node(nodes, config, parentConfig)
 		local server
 		if parentConfig and not parentConfig.usedNodes then parentConfig.usedNodes = {} end
 		local usedNodes = parentConfig and parentConfig.usedNodes or config.usedNodes
-		local current_id = config.currentNode[".name"] or config.currentNode.Socks
+		local current_id = renamed[config.currentNode[".name"]] or config.currentNode[".name"] or config.currentNode.Socks
 		-- 已用于替换其他旧节点的候选节点，不再参与本列表的匹配。
 		if usedNodes then
 			local available_nodes = {}
@@ -1900,7 +2016,7 @@ local function select_node(nodes, config, parentConfig)
 		-- 特别优先级 cfgid
 		if config.currentNode[".name"] then
 			for index, node in pairs(nodes) do
-				if node[".name"] == config.currentNode[".name"] then
+				if node[".name"] == current_id then
 					if config.log == nil or config.log == true then
 						log('更新【' .. config.remarks .. '】匹配节点：' .. node.remarks)
 					end
@@ -1908,6 +2024,16 @@ local function select_node(nodes, config, parentConfig)
 					break
 				end
 			end
+		end
+		local check = not server and need_chain(config)
+		if check then
+			local chained_nodes = {}
+			for _, node in pairs(nodes) do
+				if check(node) then
+					chained_nodes[#chained_nodes + 1] = node
+				end
+			end
+			nodes = chained_nodes
 		end
 		-- 第一优先级 类型 + 备注 + IP + 端口 + 分组
 		if not server then
@@ -1989,8 +2115,11 @@ local function select_node(nodes, config, parentConfig)
 				end
 			end
 		end
-		if not parentConfig and not usedNodes then
-			if not server and config.keep then
+		if check and not server and not config.lost then
+			log('【' .. config.remarks .. '】' .. '原节点设有链式代理，没有找到同样设置的节点，已移除。')
+			if config.delete and not usedNodes then config.delete(config) end
+		elseif not parentConfig and not usedNodes then
+			if not server and (config.keep or check) then
 				if config.lost then config.lost(config) end
 			-- 还不行 随便找一个
 			elseif not server then
@@ -2039,6 +2168,89 @@ local function update_subscribe_info()
 	return changed
 end
 
+-- 更新订阅会重新创建节点。手工设置过链式选项的原节点，能确定是同一节点时才把设置带过去；返回 新节点 → 原节点。
+-- 先看类型、备注、地址、端口都相同的，再看除备注外各字段都不冲突的；几个节点都符合又分不清时不带过去，避免张冠李戴
+local function match_nodes(old_nodes, new_nodes)
+	local matched, done = {}, {}
+	local function text(value)
+		return type(value) == "table" and table.concat(value, "\n") or tostring(value or "")
+	end
+	local function same_chain(olds)
+		for i = 2, #olds do
+			if get_manual_sign(olds[i]) ~= get_manual_sign(olds[1]) then return false end
+		end
+		return true
+	end
+	local function pair(olds, news)
+		for i = 1, math.min(#olds, #news) do
+			matched[news[i]], done[olds[i]] = olds[i], true
+		end
+	end
+	for _, by_remarks in ipairs({ true, false }) do
+		-- 域名解析可能由订阅组改写，不参与比较
+		local function is_compared(key)
+			return key ~= "group" and not key:find("^domain_") and (by_remarks or key ~= "remarks")
+		end
+		-- 在界面保存节点会增减选项，因此只比较双方都有的字段
+		local function is_same(old, new)
+			for key, value in pairs(new) do
+				local a, b = text(old[key]), text(value)
+				if is_compared(key) and a ~= "" and b ~= "" and a ~= b then return false end
+			end
+			return true
+		end
+		local buckets = {}
+		local function get_bucket(node)
+			local key = table.concat({ text(node.type), text(node.address):lower(), text(node.port), by_remarks and text(node.remarks) or "" }, "\n")
+			buckets[key] = buckets[key] or { olds = {}, kinds = {} }
+			return buckets[key]
+		end
+		for _, old in ipairs(old_nodes) do
+			if not done[old] then tinsert(get_bucket(old).olds, old) end
+		end
+		-- 比较的字段完全相同的新节点归为一种
+		for _, new in ipairs(new_nodes) do
+			if not matched[new] then
+				local fields = {}
+				for key, value in pairs(new) do
+					if is_compared(key) then fields[#fields + 1] = key .. "=" .. text(value) end
+				end
+				table.sort(fields)
+				local id, kinds = table.concat(fields, "\n"), get_bucket(new).kinds
+				if not kinds[id] then
+					kinds[id] = { olds = {}, news = {} }
+					tinsert(kinds, kinds[id])
+				end
+				tinsert(kinds[id].news, new)
+			end
+		end
+		for _, bucket in pairs(buckets) do
+			local rest_olds, rest_news = {}, {}
+			for _, old in ipairs(bucket.olds) do
+				local found = {}
+				for _, kind in ipairs(bucket.kinds) do
+					if is_same(old, kind.news[1]) then found[#found + 1] = kind end
+				end
+				if #found == 1 then
+					tinsert(found[1].olds, old)
+				elseif #found == 0 then
+					tinsert(rest_olds, old)
+				end
+			end
+			for _, kind in ipairs(bucket.kinds) do
+				if #kind.olds == 0 then
+					for _, new in ipairs(kind.news) do tinsert(rest_news, new) end
+				elseif same_chain(kind.olds) and #kind.news <= #kind.olds or by_remarks and #kind.news >= #kind.olds then
+					pair(kind.olds, kind.news)
+				end
+			end
+			-- 类型、备注、地址、端口都相同，只是密码等换过
+			if by_remarks and #rest_news <= #rest_olds and same_chain(rest_olds) then pair(rest_olds, rest_news) end
+		end
+	end
+	return matched
+end
+
 local function update_node(manual)
 	if next(nodeResult) == nil then
 		log("没有可用的节点信息更新。")
@@ -2050,45 +2262,42 @@ local function update_node(manual)
 		group[v["remark"]:lower()] = true
 	end
 
+	local old_nodes, matched = {}, {}
 	if manual == 0 and next(group) then
 		uci_foreach("nodes", function(node)
 			-- 如果未发现新节点或手动导入的节点就不要删除了...
 			if node.add_mode == "2" and (node.group and group[node.group:lower()] == true) then
+				local key = node.group:lower()
+				old_nodes[key] = old_nodes[key] or {}
+				tinsert(old_nodes[key], node)
+				if get_manual_sign(node) ~= "" then old_nodes[key].chained = true end
 				uci_del(node['.name'])
 			end
 		end)
+		for key, olds in pairs(old_nodes) do
+			if olds.chained then
+				local news = {}
+				for _, v in ipairs(nodeResult) do
+					if v["remark"]:lower() == key then
+						for _, vv in ipairs(v["list"]) do tinsert(news, vv) end
+					end
+				end
+				matched[key] = match_nodes(olds, news)
+			end
+		end
 	end
 	for _, v in ipairs(nodeResult) do
 		local remark = v["remark"]
 		local list = v["list"]
 		local sub_cfg = v["sub_cfg"]
 		local domain_resolver, domain_resolver_dns, domain_resolver_dns_https, domain_strategy
-		local preproxy_node_group, to_node_group, outbound_iface_group, chain_node_type = "", "", "", ""
-		-- Subscription Group Chain Agent
-		local function valid_chain_node(node)
-			if not node then return "" end
-			local cp = uci_get(node, "chain_proxy") or ""
-			local am = uci_get(node, "add_mode") or "0"
-			chain_node_type = (cp == "" and am ~= "2") and (uci_get(node, "type") or "") or ""
-			if chain_node_type ~= "Xray" and chain_node_type ~= "sing-box" then
-				chain_node_type = ""
-				return ""
-			end
-			return node
-		end
+		local olds, kept = matched[remark:lower()] or {}, 0
 		if sub_cfg then
 			domain_resolver = sub_cfg.domain_resolver
 			domain_resolver_dns = sub_cfg.domain_resolver_dns
 			domain_resolver_dns_https = sub_cfg.domain_resolver_dns_https
 			local map = { UseIPv4v6 = 1, UseIPv6v4 = 1, UseIPv4 = 1, UseIPv6 = 1 }
 			domain_strategy = (sub_cfg.domain_strategy and map[sub_cfg.domain_strategy]) and sub_cfg.domain_strategy or nil
-			if sub_cfg.chain_proxy == "1" and sub_cfg.preproxy_node and sub_cfg.preproxy_node ~= "" then
-				-- 前置节点可以是任意类型，也可以有自己的前置；失效时由生成配置时阻断
-				preproxy_node_group = sub_cfg.preproxy_node
-			end
-			to_node_group = (sub_cfg.chain_proxy == "2") and valid_chain_node(sub_cfg.to_node) or ""
-			outbound_iface_group = (sub_cfg.chain_proxy == "3") and sub_cfg.outbound_iface or ""
-			chain_node_type = (outbound_iface_group ~= "") and "iface" or chain_node_type
 		end
 		for _, vv in ipairs(list) do
 			-- 先复制节点字段，再叠加订阅组的 DNS、域名策略和链式代理设置，避免修改解析结果。
@@ -2118,22 +2327,18 @@ local function update_node(manual)
 					end
 					values.domain_strategy = ds
 				end
-				-- 订阅组链式代理：落地节点和出口网卡只有这两种类型支持
-				if chain_node_type ~= "" then
-					if to_node_group ~= "" then
-						values.chain_proxy = "2"
-						values.to_node = to_node_group
-					elseif outbound_iface_group ~= "" then
-						values.chain_proxy = "3"
-						values.outbound_iface = outbound_iface_group
-					end
+			end
+			-- 链式代理以订阅组为准；订阅组没有设置时，保留原节点上手工设置的
+			local id, old = api.gen_random_char(), olds[vv]
+			local chain = get_group_chain(sub_cfg, node_type)
+			if old then renamed[old[".name"]] = id end
+			if not chain and old and get_manual_sign(old) ~= "" then
+				chain, kept, holders[old[".name"]] = {}, kept + 1, id
+				for _, option in ipairs({ "chain_proxy", "preproxy_node", "preproxy_node_lost", "to_node", "to_node_lost", "outbound_iface" }) do
+					chain[option] = old[option]
 				end
 			end
-			-- 前置适用于所有类型，Realms 除外
-			if preproxy_node_group ~= "" and not values.hysteria2_realms then
-				values.chain_proxy = "1"
-				values.preproxy_node = preproxy_node_group
-			end
+			for key, value in pairs(chain or {}) do values[key] = value end
 			-- 按 uci_set 的规则把数字转为字符串，省略空字符串和空列表，非空列表保留为 table。
 			-- 在覆盖完成后过滤空值，使订阅组的空设置也能清除同名节点字段。
 			for key, value in pairs(values) do
@@ -2141,9 +2346,22 @@ local function update_node(manual)
 				values[key] = #value > 0 and value or nil
 			end
 			-- 整个节点创建时只传一次字段表；ubus UCI 合并为一次请求，原生 UCI 也支持此接口。
-			uci:section(c_config, "nodes", api.gen_random_char(), values)
+			uci:section(c_config, "nodes", id, values)
+		end
+		if kept > 0 then
+			log('订阅【' .. remark .. '】：已保留 ' .. kept .. ' 个节点上手工设置的链式代理。')
+		end
+		local dropped = {}
+		for _, old in ipairs(old_nodes[remark:lower()] or {}) do
+			if get_manual_sign(old) ~= "" and not renamed[old[".name"]] and not get_group_chain(sub_cfg, old.type) then
+				dropped[#dropped + 1] = old.remarks or old[".name"]
+			end
+		end
+		if #dropped > 0 then
+			log('订阅【' .. remark .. '】：以下节点手工设置过链式代理，更新后无法确定对应的节点，设置没有保留：' .. table.concat(dropped, '、', 1, math.min(#dropped, 10)) .. (#dropped > 10 and ' 等 ' .. #dropped .. ' 个' or ''))
 		end
 	end
+	load_nodes_table()
 	if next(CONFIG) then
 		local nodes = {}
 		uci_foreach("nodes", function(node)
@@ -2151,7 +2369,9 @@ local function update_node(manual)
 		end)
 
 		for _, config in pairs(CONFIG) do
-			if config.currentNodes and #config.currentNodes > 0 then
+			if config.id and not holders[config.id] and not uci_get(config.id) then
+				-- 引用所在的节点已随更新删除，链式设置没有带过去
+			elseif config.currentNodes and #config.currentNodes > 0 then
 				if config.remarks and config.currentNodes[1].log ~= false then
 					log('----【' .. config.remarks .. '】----')
 				end
@@ -2164,6 +2384,7 @@ local function update_node(manual)
 			end
 		end
 	end
+	save_server()
 
 	return true
 end

@@ -169,25 +169,7 @@ o.validate = function(self, value, section)
 end
 o.write = function(self, section, value)
 	local old = m:get(section, self.option) or ""
-	if old ~= value then
-		m:foreach("nodes", function(e)
-			if e["group"] and e["group"]:lower() == old:lower() then
-				m:set(e[".name"], "group", value)
-			end
-			if e["protocol"] and (e["protocol"] == "_balancing" or e["protocol"] == "_urltest") and e["node_group"] then
-				local gs = ""
-				for g in e["node_group"]:gmatch("%S+") do
-					if api.UrlEncode(old) == g then
-						gs = gs .. " " .. api.UrlEncode(value)
-					else
-						gs = gs .. " " .. g
-					end
-				end
-				gs = api.trim(gs)
-				m:set(e[".name"], "node_group", gs)
-			end
-		end)
-	end
+	if old ~= "" and old ~= value then api.rename_group(m, old, value) end
 	return Value.write(self, section, value)
 end
 

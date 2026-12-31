@@ -5,6 +5,7 @@ dir="$1"
 status="$2"
 manager="$3"
 force="$4"
+target="$5"
 
 acl_file="/usr/share/rpcd/acl.d/luci-app-${CONFIG}.json"
 acl_md5_before=$(md5sum "$acl_file" 2>/dev/null | awk '{print $1}')
@@ -25,6 +26,19 @@ backup_config() {
 	ls "$backup_dir"/*.tar.gz | sort -r | sed '1,3d' | while read -r f; do rm -f "$f"; done
 }
 
+# 已安装的版本，写法与发布版本一致（26.12.26-r101 → 26.12.26-101）
+installed_version() {
+	if [ "$manager" = apk ]; then
+		apk --no-network list --installed "luci-app-${CONFIG}" 2>/dev/null | awk '{print $1}' | cut -d- -f4-
+	else
+		opkg list-installed "luci-app-${CONFIG}" 2>/dev/null | awk '{print $3}'
+	fi | sed 's/-r\([0-9]*\)$/-\1/'
+}
+
+is_running() {
+	busybox pgrep -f "/tmp/etc/$1/bin" >/dev/null 2>&1
+}
+
 version=$(cat "$ROOT/tmp/etc/${CONFIG}_tmp/${CONFIG}_version" 2>/dev/null)
 if ! backup_config; then
 	rm -rf "$dir"
@@ -33,28 +47,46 @@ if ! backup_config; then
 	exit 1
 fi
 
+# opkg 替换旧版前会停掉服务，此后安装失败时不会恢复；记下启用且正在运行的服务
+running=""
+for name in "$CONFIG" "${CONFIG}_server"; do
+	"$ROOT/etc/init.d/$name" enabled 2>/dev/null && is_running "$name" && running="$running $name"
+done
+
 # 语言包在同一上游版本内版本号不变，须强制重装才能更新；回退需要允许降级
 app="$dir/luci-app-${CONFIG}" i18n="$dir/luci-i18n-${CONFIG}-zh-cn"
+before=$(installed_version)
 if [ "$manager" = apk ]; then
 	extra=""
-	# 25.12.0 自带的 apk 还没有这个参数
-	apk add --help 2>&1 | grep -q -- "--force-reinstall" && extra="--force-reinstall"
+	# 25.12.0 自带的 apk 还没有这个参数；25.12.1、25.12.2 支持，但没有写进帮助
+	apk add --force-reinstall --help 2>&1 | grep -q "unrecognized option" || extra="--force-reinstall"
 	[ "$force" = 1 ] && extra="$extra --force-overwrite"
-	apk add --allow-untrusted $extra "$app.apk" "$i18n.apk"
+	output=$(apk add --allow-untrusted $extra "$app.apk" "$i18n.apk" 2>&1)
 	result=$?
-	app_result=$result
 else
 	# opkg 的 --force-reinstall 会先卸载再检查能否安装，主程序只做原地替换，失败时旧版本仍在
 	extra="--force-downgrade"
 	[ "$force" = 1 ] && extra="$extra --force-reinstall"
-	opkg install $extra "$app.ipk"
-	app_result=$?
-	result=$app_result
-	[ "$app_result" = 0 ] && { opkg install --force-downgrade --force-reinstall "$i18n.ipk" || result=3; }
+	output=$(opkg install $extra "$app.ipk" 2>&1)
+	result=$?
+fi
+
+# 包管理器可能什么也没装却返回成功，以实际装上的版本为准；重装同一版本时看输出里有没有安装动作
+changed=1
+[ "$before" != "$target" ] || printf '%s\n' "$output" | grep -Eq "^(\([ 0-9]*/[0-9]*\) Reinstalling|Installing) luci-app-${CONFIG} " || changed=0
+if [ "$(installed_version)" != "$target" ]; then
+	result=1
+elif [ "$changed" = 0 ]; then
+	[ "$result" != 0 ] || result=4
+elif [ "$manager" = apk ]; then
+	# 两个包一起安装，主程序已装好时出错的是语言包
+	[ "$result" = 0 ] || result=3
+elif [ "$result" = 0 ]; then
+	opkg install --force-downgrade --force-reinstall "$i18n.ipk" || result=3
 fi
 
 rm -rf "$dir"
-if [ "$app_result" = 0 ]; then
+if [ "$result" = 0 ] || [ "$result" = 3 ]; then
 	rm -f "/tmp/etc/${CONFIG}_tmp/${CONFIG}_version" /tmp/luci-indexcache /tmp/luci-indexcache.*
 	acl_md5_after=$(md5sum "$acl_file" 2>/dev/null | awk '{print $1}')
 	# rpcd only reads ACL definitions at startup. Restart it only when the ACL
@@ -65,9 +97,13 @@ if [ "$app_result" = 0 ]; then
 	if [ -x /etc/init.d/uhttpd ]; then
 		/etc/init.d/uhttpd reload >/dev/null 2>&1
 	fi
+else
+	for name in $running; do
+		is_running "$name" || "$ROOT/etc/init.d/$name" start
+	done
 fi
 case "$result" in
-	0|3) echo "{\"code\":$result}" ;;
+	0|3|4) echo "{\"code\":$result}" ;;
 	*) echo '{"code":1}' ;;
 esac > "$status"
 (sleep 60; rm -f "$status") >/dev/null 2>&1 &

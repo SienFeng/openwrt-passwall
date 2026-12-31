@@ -10,6 +10,7 @@ api.type_cbi_section = function() end
 api.util.pcdata = function(s) return (s:gsub("&", "&amp;"):gsub("<", "&lt;")) end
 api.util.trim = function(s) return (s:gsub("^%s*(.-)%s*$", "%1")) end
 getmetatable("").__mod = function(a, b) return a:format(unpack(type(b) == "table" and b or { b })) end
+package.loaded["luci.jsonc"].parse = function(text) local t = {}; for k, v in text:gmatch('"([^"]+)":"([^"]*)"') do t[k] = v end return t end
 local CLIENT = "luci-app-passwall/luasrc/model/cbi/passwall/client/"
 local real_loadfile = loadfile
 local failed, total = 0, 0
@@ -18,19 +19,22 @@ local function eq(name, got, want)
 	if got ~= want then failed = failed + 1; print(("FAIL %s\n  got:  %s\n  want: %s"):format(name, tostring(got), tostring(want))) end
 end
 
-local function page(file, type_name, id)
+api.get_network_devices, api.get_singbox_tags, api.get_app_version = function() return {} end, function() return "with_quic" end, function() return "1.13.0" end
+-- form：页面上正在提交的值
+local function page(file, type_name, id, form)
 	local fields = {}
-	local s = { option = function(_, _, name, title, desc)
-		local o = { title = title, description = desc, keys = {}, deps = {} }
-		function o:value(k) self.keys[k] = true end
+	local s = { section = id, type_name = type_name, fields = fields, option = function(_, _, name, title, desc)
+		local o = { title = title, description = desc, keys = {}, labels = {}, keylist = {}, deps = {} }
+		function o:value(k, v) self.keylist[#self.keylist + 1] = k; self.keys[k], self.labels[k] = true, v end
 		function o:depends(d) self.deps[#self.deps + 1] = d end
 		function o.validate(self, v) return self.keys[v] and v or nil end
+		function o.formvalue() return form and form[name] end
 		fields[name] = o
 		return o
 	end }
-	local m = { api = api, get = function(_, sid) return api.uci_get_c(sid) end, template_path = function(_, p) return p end }
+	local m = { api = api, get = function(_, sid, option) return api.uci_get_c(sid, option) end, template_path = function(_, p) return p end }
 	local type_field = { value = function() end }
-	local env = setmetatable({ arg = { id }, api = api, translate = function(x) return x end, NamedSection = function() return s end,
+	local env = setmetatable({ arg = { id }, api = api, user_list = {}, translate = function(x) return x end, NamedSection = function() return s end,
 		loadfile = function(p) return assert(real_loadfile((p:gsub("^/usr/lib/lua/luci/model/cbi/passwall/client/", CLIENT)))) end }, { __index = _G })
 	setfenv(assert(real_loadfile(CLIENT .. "type/" .. file .. ".lua")), env)(m, { fields = { type = type_field }, val = { type = type_name }, sectiontype = "nodes" })
 	return fields
@@ -52,7 +56,7 @@ for file, t in pairs({ ["0_socks"] = "Socks", ["3_ss-rust"] = "SS-Rust", ["4_ssr
 	eq(t .. " 可选已有前置的节点", f.preproxy_node.keys.b, true)
 	eq(t .. " 不含自己", f.preproxy_node.keys.n, nil)
 	eq(t .. " 不含分流节点", f.preproxy_node.keys.s, nil)
-	eq(t .. " Realms 条件", tostring(f.preproxy_node.deps[1].realms), t == "Hysteria2" and "false" or "nil")
+	eq(t .. " 选择前置节点后显示选项", H.encode(f.preproxy_node.deps), '[{"chain_proxy":"1"}]')
 end
 
 local f = page("0_socks", "Socks", "w")
@@ -88,6 +92,43 @@ eq("关闭自动切换后残留的后备节点不影响保存", f.preproxy_node:
 ok, message = page("5_hysteria2", "Hysteria2", "r").preproxy_node:validate("y", "r")
 eq("改为使用前置时按保存后的样子校验", message, "Preproxy Node: Loop, blocked (R -> Y -> R)")
 
+-- Realms 节点：只有 sing-box 核心内的能经前置连接。选项照常显示，不能用时在保存时说明原因；藏起来会让已保存的设置悄悄丢失
+for file, t in pairs({ ["1_sing-box"] = "sing-box", ["2_xray"] = "Xray", ["5_hysteria2"] = "Hysteria2" }) do
+	local option = t == "Hysteria2" and "realms" or "hysteria2_realms"
+	H.load({ n = node(t, { protocol = "hysteria2", remarks = "N", hysteria2_realms = "1" }), a = node("Xray", { protocol = "vmess", remarks = "A" }) })
+	f = page(file, t, "n", { protocol = "hysteria2", [option] = "1" })
+	eq(t .. " Realms 节点显示前置选项", H.encode(f.preproxy_node.deps), '[{"chain_proxy":"1"}]')
+	eq(t .. " Realms 节点显示落地选项", f.to_node and H.encode(f.to_node.deps), t ~= "Hysteria2" and '[{"chain_proxy":"2"}]' or nil)
+	ok, message = f.preproxy_node:validate("a", "n")
+	eq(t .. " Realms 节点设前置", tostring(ok or message):match("^%S+ ?%S*"), t == "sing-box" and "a" or "Hysteria2 Realms")
+	eq(t .. " 没有启用 Realms 时照常", page(file, t, "n", { protocol = "hysteria2" }).preproxy_node:validate("a", "n"), "a")
+end
+
+-- 前置或落地节点已删除：如实显示名称，保存其他设置时不能清掉
+for file, t in pairs({ ["1_sing-box"] = "sing-box", ["2_xray"] = "Xray" }) do
+	H.load({ n = node(t, { protocol = "vmess", remarks = "N", chain_proxy = "2", to_node = "x", preproxy_node = "y" }), x = node(t, { protocol = "vmess", remarks = "X" }), y = node(t, { protocol = "vmess", remarks = "Y" }) })
+	f = page(file, t, "n")
+	eq(t .. " 节点存在时没有多余选项", #f.to_node.keylist .. " " .. #f.to_node.group .. " " .. #f.preproxy_node.keylist .. " " .. #f.preproxy_node.group, "2 2 2 2")
+	api.save_lost_node("n", "to_node", api.uci_get_c("x")); api.uci_del_c("x"); api.uci_del_c("y")
+	f = page(file, t, "n")
+	eq(t .. " 显示已删除的落地节点", tostring(f.to_node.labels.x) .. " " .. tostring(f.to_node:validate("x")), "Deleted node: X x")
+	eq(t .. " 没有记录时显示编号", f.preproxy_node.labels.y, "Deleted node: y")
+	eq(t .. " 分组与选项一一对应", #f.to_node.keylist .. " " .. #f.preproxy_node.keylist, #f.to_node.group .. " " .. #f.preproxy_node.group)
+end
+-- 服务端的出口节点：不支持再经过其他节点，保存时说明；已删除的如实显示
+for file, t in pairs({ ["1_sing-box"] = "sing-box", ["2_xray"] = "Xray" }) do
+	H.load({ srv = { [".type"] = "server", type = t, outbound_node = "gone" }, a = node(t, { protocol = "vmess", remarks = "A" }), b = node(t, { protocol = "vmess", remarks = "B", chain_proxy = "1", preproxy_node = "a" }) })
+	local o = page("../../server/type/" .. file, t, "srv").outbound_node
+	eq(t .. " 服务端可选普通节点", o:validate("a", "srv"), "a")
+	ok, message = o:validate("b", "srv")
+	eq(t .. " 服务端不能选带前置的节点", tostring(ok) .. " " .. tostring(message), "nil Nodes with a preproxy or landing node cannot be used as the outbound node of the server.")
+	eq(t .. " 服务端照常可选自定义出口", o:validate("_socks", "srv"), "_socks")
+	eq(t .. " 服务端显示已删除的出口节点", tostring(o.labels.gone) .. " " .. (#o.group == #o.keylist and "" or "分组数量不符"), "Deleted node: gone ")
+end
+H.load({ n = node("Socks", { remarks = "N", chain_proxy = "1", preproxy_node = "x" }), x = node("Socks", { remarks = "X" }) })
+api.save_lost_node("n", "preproxy_node", api.uci_get_c("x")); api.uci_del_c("x")
+eq("其他类型显示已删除的前置节点", page("0_socks", "Socks", "n").preproxy_node.labels.x, "Deleted node: X")
+
 -- 批量分组和前置：节点以自己匹配的批量分组为前置时允许保存，保存后它不再是分组的成员
 H.load({
 	n = node("Socks", { remarks = "N", group = "sub" }),
@@ -109,8 +150,8 @@ eq("保存后没有循环提示", page("0_socks", "Socks", "n").preproxy_node.de
 local function shunt_page(id)
 	local fields, template = {}, nil
 	local function section() return { section = id, option = function(_, _, name)
-		local o = { keys = {}, group = {}, deps = {}, count = 0 }
-		function o:value(k, v) self.count = self.count + 1; self.keys[k] = v or k end
+		local o = { keys = {}, keylist = {}, group = {}, deps = {}, count = 0 }
+		function o:value(k, v) self.count = self.count + 1; self.keylist[self.count] = k; self.keys[k] = v or k end
 		function o:depends() end
 		function o.validate(self, v) return self.keys[v] and v or nil end
 		fields[name] = o
@@ -122,18 +163,20 @@ local function shunt_page(id)
 	setfenv(assert(real_loadfile(CLIENT .. "include/shunt_options.lua")), env)(m, section(), { node = api.uci_get_c(id) })
 	return fields._node, fields._proxy_tag, template.normal_list
 end
-package.loaded["luci.jsonc"].parse = function(text) return { [".name"] = text:match('"%.name":"([^"]*)"'), remarks = text:match('"remarks":"([^"]*)"') } end
 local rules = { a = node("Xray", { protocol = "vmess", remarks = "A" }), t = node("Xray", { protocol = "vmess", remarks = "T", add_mode = "2" }),
 	s = { type = "Xray", protocol = "_shunt", remarks = "S", default_node = "gone1", default_proxy_tag = "a", R1 = "t", R1_proxy_tag = "a", R2 = "a", R2_proxy_tag = "t", R3 = "gone3", R4 = "_direct", R4_proxy_tag = "gone4" } }
-for i = 1, 4 do rules["R" .. i] = { [".type"] = "shunt_rules", remarks = "r" .. i } end
+rules.v, rules.s.R5 = node("Xray", { protocol = "vmess", remarks = "V", add_mode = "2", chain_proxy = "1", preproxy_node = "a" }), "v"
+for i = 1, 5 do rules["R" .. i] = { [".type"] = "shunt_rules", remarks = "r" .. i } end
 H.load(rules)
 api.save_lost_node("s", "R1", api.uci_get_c("t"))
 api.save_lost_node("s", "R2_proxy_tag", api.uci_get_c("t"))
-api.uci_del_c("t")
+api.save_lost_node("s", "R5", api.uci_get_c("v"))
+api.uci_del_c("t"); api.uci_del_c("v")
 local target, proxy_tag, normal_list = shunt_page("s")
 eq("显示已删除的目标节点名称", target.keys.t, "Deleted node: T")
 eq("没有记录时显示编号", target.keys.gone1, "Deleted node: gone1")
 eq("没设前置的规则保持原样", target.keys.gone3, nil)
+eq("目标自己带有前置时同样显示", tostring(target.keys.v) .. " " .. tostring(normal_list:find('"v"', 1, true) ~= nil), "Deleted node: V true")
 eq("目标节点的分组与选项一一对应", #target.group, target.count)
 eq("页面脚本认得已删除的目标，不清掉前置", normal_list:find('"t"', 1, true) ~= nil and normal_list:find('"gone1"', 1, true) ~= nil, true)
 eq("前置已删除时整页仍可保存", proxy_tag:validate("t"), "t")
@@ -141,6 +184,145 @@ eq("显示已删除的前置节点名称", proxy_tag.keys.t, "Deleted node: T")
 eq("目标是直连时，残留的前置不算已删除的节点", proxy_tag.keys.gone4, nil)
 eq("前置节点的分组与选项一一对应", #proxy_tag.group, proxy_tag.count)
 eq("节点列表本身不受影响", #api.get_node_list().normal_list, 1)
+
+-- 主页、访问控制、Socks 服务和订阅组设置：保留引用的节点已删除时同样如实显示，保存其他设置时不能清掉
+local function whole_page(file, id)
+	local sections = {}
+	local function section(_, _, name)
+		local fields = {}
+		local s = { section = name, fields = fields, tab = function() end }
+		function s.option(_, _, option)
+			local o = { keylist = {}, labels = {}, deps = {}, option = option }
+			function o:value(k, v) self.keylist[#self.keylist + 1] = k; self.labels[k] = v or k end
+			function o:depends(d) self.deps[#self.deps + 1] = d end
+			function o:formvalue() end
+			fields[option] = o
+			return o
+		end
+		function s:taboption(_, ...) return self:option(...) end
+		sections[name] = fields
+		return s
+	end
+	local env = { arg = { id }, translate = function(x) return x end, translatef = function(x) return x end, luci = { http = { redirect = function() end } } }
+	for _, name in ipairs({ "NamedSection", "TypedSection", "Flag", "Value", "ListValue", "DynamicList", "MultiValue", "DummyValue", "HideValue", "TextValue" }) do env[name] = { write = function() end } end
+	env.Map = function() return { api = api, get = function(_, sid, option) return api.uci_get_c(sid, option) end, foreach = function(_, t, fn) api.uci_foreach_c(t, fn) end,
+		set = function(_, ...) api.uci_set_c(...) end, template_path = function(_, p) return p end, appendTemplate = function() end, section = section } end
+	setfenv(assert(real_loadfile(CLIENT .. file .. ".lua")), setmetatable(env, { __index = _G }))()
+	return sections
+end
+api.set_default_cbi, api.return_map, api.url = function() end, function() end, function() return "" end
+api.sys.net = { mac_hints = function() end }
+local function labels(o) local list = {}; for _, k in ipairs(o.keylist) do if tostring(o.labels[k]):find("Deleted", 1, true) then list[#list + 1] = k .. "=" .. o.labels[k] end end return table.concat(list, ",") .. (#o.group == #o.keylist and "" or " 分组数量不符") end
+local conf = {
+	g = { [".type"] = "global", [".anonymous"] = true, node = "x" }, fw = { [".type"] = "global_forwarding" }, acl1 = { [".type"] = "acl_rule", node = "x" },
+	socks_1 = socks("1081", { node = "x" }), socks_2 = socks("1082", { node = "y" }), socks_3 = socks("1083", { node = "a" }),
+	sub1 = { [".type"] = "subscribe_list", remark = "sub", chain_proxy = "1", preproxy_node = "x", to_node = "y" },
+	x = node("Xray", { protocol = "vmess", remarks = "X", chain_proxy = "1", preproxy_node = "a" }), y = node("Xray", { protocol = "vmess", remarks = "Y" }), a = node("Xray", { protocol = "vmess", remarks = "A" }),
+}
+for _, name in ipairs({ "no_redir", "proxy_drop", "redir" }) do conf.fw["tcp_" .. name .. "_ports"], conf.fw["udp_" .. name .. "_ports"] = "", "" end
+conf["@global[0]"], conf["@global_forwarding[0]"] = conf.g, conf.fw
+H.load(conf)
+local function all_pages()
+	local main, sub = whole_page("global"), whole_page("node_subscribe_config", "sub1").sub1
+	return { labels(main["@global[0]"].node), labels(main.socks.node), labels(whole_page("acl_config", "acl1").acl1.node), labels(whole_page("socks_config", "socks_2").socks_2.node), labels(sub.preproxy_node), labels(sub.to_node) }
+end
+eq("节点存在时各页都没有多余选项", table.concat(all_pages(), "|"), "|||||")
+for id, option in pairs({ ["@global[0]"] = "node", acl1 = "node", socks_1 = "node", sub1 = "preproxy_node" }) do api.save_lost_node(id, option, api.uci_get_c("x")) end
+api.uci_del_c("x"); api.uci_del_c("y")
+eq("各页显示已删除的节点", table.concat(all_pages(), "|"), "x=Deleted node: X|x=Deleted node: X,y=Deleted node: y|x=Deleted node: X|y=Deleted node: y|x=Deleted node: X|y=Deleted node: y")
+-- 没有“关闭”这类选项的列表默认选第一项，不能让已删除的节点成为默认值
+local field = whole_page("global").socks.node
+eq("已删除的节点不会成为默认值", field.keylist[1] .. " " .. tostring((table.concat(field.group, ",") .. ","):find("^,") or table.concat(field.group, ","):find(",,", 1, true)), "a nil")
+
+for _, name in ipairs({ "acl_config", "socks_config", "node_subscribe_config" }) do eq(name .. " 要编辑的部分已不存在时不报错", pcall(whole_page, name, "gone"), true) end
+
+-- 订阅组改名：节点的分组、按组批量添加的设置、已删除节点的记录都要跟着改，否则分组变空、重新订阅后找不回原节点
+for file, name in pairs({ node_subscribe_config = "sub1", node_subscribe = "subscribe_list" }) do
+	H.load({ sub1 = { [".type"] = "subscribe_list", remark = "Old 组" }, n1 = node("Xray", { protocol = "vmess", remarks = "N", group = "old 组" }), n2 = node("Xray", { protocol = "vmess", remarks = "M", group = "other" }),
+		b = { type = "Xray", protocol = "_balancing", node_add_mode = "batch", node_group = "other Old%20%E7%BB%84" }, socks_1 = socks("1081", { backup_node_group = "Old%20%E7%BB%84 other" }), acl1 = { [".type"] = "acl_rule", node = "x" } })
+	api.save_lost_node("acl1", "node", { [".name"] = "x", remarks = "X", group = "old 组" })
+	whole_page(file, "sub1")[name].remark:write("sub1", "New")
+	eq(file .. " 改名", table.concat({ api.uci_get_c("n1", "group"), api.uci_get_c("n2", "group"), api.uci_get_c("b", "node_group"), api.uci_get_c("socks_1", "backup_node_group"), api.uci_get_c("acl1", "node_lost"):match('"group":"([^"]*)"') }, "|"), "New|other|other New|New other|New")
+end
+
+-- 删除节点前的提示：执行控制器里真实的函数，列出会被阻断的设置，包括间接用到的
+do
+	local file = assert(io.open("luci-app-passwall/luasrc/controller/passwall.lua"))
+	local code = file:read("*a"); file:close()
+	local from = assert(code:find("function chain_dependents()", 1, true))
+	code = code:sub(from, assert(code:find("\nfunction delete_select_nodes()", from, true)))
+	local function V(name, extra) return node("Xray", (function() local t = { protocol = "vmess", remarks = name }; for k, v in pairs(extra or {}) do t[k] = v end return t end)()) end
+	local function F(name, id) return V(name, { chain_proxy = "1", preproxy_node = id }) end
+	local function L(name, id) return V(name, { chain_proxy = "2", to_node = id }) end
+	local function G(members, fallback, extra) local t = { type = "Xray", protocol = "_balancing", remarks = "组", balancing_node = members, fallback_node = fallback }; for k, v in pairs(extra or {}) do t[k] = v end return t end
+	local function list(sections, ids, want, name)
+		sections.a, sections.p = sections.a or V("a"), sections.p or V("p")
+		H.load(sections)
+		local got
+		local env = setmetatable({ api = api, uci_foreach = api.uci_foreach_c, http = { formvalue = function() return ids end }, http_write_json = function(t) got = t end }, { __index = _G })
+		setfenv(assert(loadstring(code)), env)(); env.chain_dependents()
+		eq("删除提示：" .. name, table.concat(got, ","), want)
+	end
+	list({ b = F("b", "a"), c = F("c", "b"), d = F("d", "p") }, "a", "b,c", "间接以它为前置")
+	list({ b = F("b", "a"), c = F("c", "b") }, "a,b", "c", "不列出一并删除的节点")
+	list({ b = L("b", "a"), c = L("c", "b"), d = F("d", "b") }, "a", "b", "落地节点只影响直接选用它的节点")
+	list({ b = F("b", "a"), c = L("c", "b") }, "a", "b", "作落地节点时用不到它自己的前置")
+	list({ x = F("x", "y"), y = F("y", "x"), b = F("b", "a") }, "a", "b", "其他节点成环也能结束")
+	list({ b = V("b") }, "a", "", "没有受影响的设置")
+	-- 分流规则
+	local function rules(s, extra)
+		local t = { s = { type = "Xray", protocol = "_shunt", remarks = "S" }, b = F("b", "a"), l = L("l", "a"), c = F("c", "p") }
+		for i = 1, 6 do t["R" .. i] = { [".type"] = "shunt_rules", remarks = "r" .. i } end
+		for k, v in pairs(s) do t.s[k] = v end
+		for k, v in pairs(extra or {}) do t[k] = v end
+		return t
+	end
+	list(rules({ R1 = "b", R2 = "a", R3 = "c", R4 = "_direct", R4_proxy_tag = "a", R5 = "l", R6 = "p", default_node = "b" }), "a", "Shunt Rule [S]: r1,Shunt Rule [S]: r5,Shunt Rule [S]: Default,b,l", "规则的目标")
+	list(rules({ R1 = "p", R1_proxy_tag = "a", R2 = "a", R2_proxy_tag = "p", R3 = "p", R3_proxy_tag = "b", R4 = "b", R4_proxy_tag = "p", R5 = "l", R5_proxy_tag = "p", R6 = "a", R6_proxy_tag = "a" }), "a",
+		"Shunt Rule [S]: r1,Shunt Rule [S]: r2,Shunt Rule [S]: r3,Shunt Rule [S]: r5,b,l", "规则级前置")
+	list(rules({ R1 = "c" }), "c", "Shunt Rule [S]: r1", "目标自己带前置，删除后保留引用并阻断")
+	list(rules({ R1 = "g", R1_proxy_tag = "a", R2 = "gone", R2_proxy_tag = "p" }, { g = G({ "p" }) }), "a", "b,l", "原来就被阻断的规则不算")
+	-- 分组和 Socks 服务
+	list({ b = F("b", "a"), g = G({ "a", "b" }), h = G({ "b", "p" }), c = F("c", "g"), d = F("d", "h") }, "a", "b,c,组", "分组的成员全部不可用")
+	list({ b = F("b", "a"), g = G({ "b" }, "_direct"), c = F("c", "g") }, "a", "b,c", "分组的直连后备只在单独使用时有效")
+	list({ b = F("b", "a"), g = G({ "b" }, "p"), c = F("c", "g") }, "a", "b", "分组还有后备节点")
+	list({ g = G({ "p" }, nil, { chain_proxy = "2", to_node = "a" }), c = F("c", "g") }, "a", "组", "分组自己的落地节点")
+	list({ g = G(nil), c = F("c", "g") }, "a", "", "原来就没有成员的分组不算")
+	list({ b = F("b", "a"), K1 = socks("1081", { node = "b" }), K2 = socks("1082", { node = "a" }), K3 = socks("1083", { node = "b", enable_autoswitch = "1", autoswitch_backup_node = { "p" } }), K4 = socks("1084", { node = "b", enable_autoswitch = "1", autoswitch_backup_node = { "a" } }),
+		c = F("c", "K1"), d = F("d", "K2"), e = F("e", "K3"), f = F("f", "K4") }, "a", "Socks Config [1081],Socks Config [1084],b,c,f", "Socks 服务")
+	-- 其他用到节点的地方
+	list({ ["@global[0]"] = { [".type"] = "global", node = "b" }, b = F("b", "a"), A1 = { [".type"] = "acl_rule", enabled = "1", remarks = "电视", node = "b" }, A2 = { [".type"] = "acl_rule", enabled = "1", remarks = "手机", node = "b", use_global_config = "1" },
+		g1 = { [".type"] = "subscribe_list", remark = "机场1", chain_proxy = "1", preproxy_node = "b" }, g2 = { [".type"] = "subscribe_list", remark = "机场2", chain_proxy = "2", to_node = "a" }, g3 = { [".type"] = "subscribe_list", remark = "机场3", preproxy_node = "a" },
+		V1 = { [".type"] = "server", enable = "1", remarks = "V", outbound_node = "a" } }, "a", "Proxy Node,ACLs: 电视,Node Subscribe: 机场1,Node Subscribe: 机场2,Server: V,b", "主节点、访问控制、订阅组和服务端")
+end
+
+-- 在主页面删除 Socks 服务：它的节点设有链式代理时，用到它的设置保留并阻断，否则照官方行为换成别的节点
+do
+	local file = assert(io.open("luci-app-passwall/luasrc/model/cbi/passwall/client/global.lua"))
+	local code = file:read("*a"); file:close()
+	code = "local s2 = {}\n" .. assert(code:match("\n(function s2%.remove.-\nend)\n")) .. "\nreturn s2.remove"
+	local function remove(sections)
+		H.load(sections)
+		local map = { foreach = function(_, t, f) api.uci_foreach_c(t, f) end, set = function(_, ...) return api.uci_set_c(...) end, del = function(_, ...) return api.uci_del_c(...) end }
+		function map:get(id, option) return option and api.uci_get_c(id, option) or not option and api.uci_get_c(id) or nil end
+		setfenv(assert(loadstring(code)), setmetatable({ api = api, translate = api.i18n.translate, TypedSection = { remove = function(_, id) api.uci_del_c(id) end } }, { __index = _G }))()({ map = map }, "K1")
+	end
+	local function config(n)
+		return { ["@global[0]"] = { [".type"] = "global", node = "K1" }, a = node("Xray", { protocol = "vmess" }), p = node("Xray", { protocol = "vmess" }), n = node("Xray", n),
+			K1 = socks("1081", { node = "n" }), A1 = { [".type"] = "acl_rule", node = "K1" }, R1 = { [".type"] = "shunt_rules", remarks = "r1" }, R2 = { [".type"] = "shunt_rules", remarks = "r2" },
+			s = node("Xray", { protocol = "_shunt", R1 = "K1", R2 = "a", default_node = "K1" }) }
+	end
+	local function blocked(id, option) return tostring(api.get_lost_node(api.uci_get_c(id), option) ~= nil) end
+	remove(config({ protocol = "vmess", chain_proxy = "1", preproxy_node = "p" }))
+	eq("删除带链式节点的 Socks 服务：主节点、访问控制、规则和默认", blocked("@global[0]", "node") .. "," .. blocked("A1", "node") .. "," .. tostring(api.get_rule_blocked(api.uci_get_c("s"), "R1") ~= nil) .. "," .. tostring(api.get_rule_blocked(api.uci_get_c("s"), "default_node") ~= nil), "true,true,true,true")
+	eq("删除带链式节点的 Socks 服务：其他规则", api.get_rule_blocked(api.uci_get_c("s"), "R2"), nil)
+	remove(config({ protocol = "vmess" }))
+	eq("删除普通 Socks 服务", tostring(api.uci_get_c("@global[0]", "node") ~= "K1") .. "," .. api.uci_get_c("A1", "node") .. "," .. blocked("s", "R1"), "true,default,false")
+	local lost = config({ protocol = "vmess" })
+	lost.n, lost.K1.node_lost = nil, api.jsonc.stringify({ [".name"] = "n", remarks = "旧节点" })
+	remove(lost)
+	eq("Socks 服务的节点原来就已丢失", blocked("@global[0]", "node") .. "," .. blocked("A1", "node") .. "," .. blocked("s", "R1"), "true,true,true")
+end
 
 -- 更新面板和节点列表要兼容 Safari 15、Chrome 80：没有的接口只能可选调用，否则更新会一直停在“安装中”
 for _, name in ipairs({ "global/version", "app_update/app_version", "node_list/node_list" }) do

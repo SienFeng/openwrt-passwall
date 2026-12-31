@@ -16,7 +16,7 @@ end
 
 -- 返回节点设置的前置节点 id。启用了前置但未选择时返回空字符串，由 check 按缺失处理。
 function front_id(node)
-	if node.chain_proxy ~= "1" or node.hysteria2_realms == "1" then return nil end
+	if node.chain_proxy ~= "1" then return nil end
 	return node.preproxy_node or ""
 end
 
@@ -36,9 +36,13 @@ function members(node, get_batch, get_rules, get_node)
 	if node.protocol == "_shunt" then
 		local function add_rule(target, front)
 			-- _direct 等不是节点；目标已删除的规则没有流量，设了前置也会被阻断
-			if not target or not get_node(target) then return end
+			local section = target and get_node(target)
+			if not section then return end
+			if front == "" or front == target then front = nil end
+			-- 目标是分组或网卡节点时不能再接前置，会被阻断
+			if front and section.protocol and section.protocol:find("^_") then return end
 			-- 规则级前置替换目标节点自己的前置，因此只沿它继续查找
-			add(front ~= target and front or target)
+			add(front or target)
 		end
 		for _, name in ipairs(get_rules(node)) do add_rule(node[name], node[name .. "_proxy_tag"]) end
 		add_rule(node.default_node, node.default_proxy_tag)
@@ -139,15 +143,17 @@ function check(node_id, get_node, opts)
 		return opts.members and opts.members(node) or {}
 	end
 
-	-- 沿可能选中的节点继续查找，返回第一个回到链路上的节点 id；这些节点自身缺失不算本链路的错误
-	local function find_back(ids, seen)
+	-- 沿可能选中的节点继续查找，返回第一个回到链路上的节点 id；这些节点自身缺失不算本链路的错误。
+	-- group：从这个分组出发，至今只经过各个分组的后备 fallback_id；这样指回它时由生成器断开，不算循环
+	local function find_back(ids, seen, group, fallback_id)
 		for _, id in ipairs(ids) do
+			local origin = id == fallback_id and group or nil
 			-- 规则级前置只对这一条规则生效：从别处再用到起点时走它自己的前置，不一定成环
-			if on_chain[id] and not (id == node_id and opts.front) then return id end
+			if on_chain[id] and id ~= origin and not (id == node_id and opts.front) then return id end
 			local node = not seen[id] and get_node(id)
 			seen[id] = true
 			if node then
-				local found = find_back(next_ids(node, alternatives), seen)
+				local found = find_back(next_ids(node, alternatives), seen, origin, node.fallback_node)
 				if found then return found end
 			end
 		end
@@ -175,7 +181,7 @@ function check(node_id, get_node, opts)
 		if node.protocol and node.protocol:find("^_") then
 			-- 组本身作为起点时，成员在生成时逐个校验并剔除
 			if id == node_id then return true end
-			local found = find_back(alternatives(node), {})
+			local found = find_back(alternatives(node), {}, id, node.fallback_node)
 			if found then return nil, "loop", reversed(trail, found) end
 			return true
 		end

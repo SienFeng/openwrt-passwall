@@ -55,7 +55,7 @@ eq("前置为正常 Socks 服务", check("a", nodes({ a = N("s"), b = N(), s = {
 eq("前置为空字符串视为缺失", check("a", nodes({ a = N("") })), "missing:,a")
 eq("chain_proxy 关闭时忽略残留前置", chain.front_id({ chain_proxy = "", preproxy_node = "b" }), nil)
 eq("落地模式没有前置", chain.front_id({ chain_proxy = "2", preproxy_node = "b" }), nil)
-eq("Realms 不支持前置", chain.front_id({ chain_proxy = "1", preproxy_node = "b", hysteria2_realms = "1" }), nil)
+eq("Realms 的前置不能忽略，能否连接由生成器判断", chain.front_id({ chain_proxy = "1", preproxy_node = "b", hysteria2_realms = "1" }), "b")
 
 for _, t in ipairs({ "SS-Rust", "SSR", "Hysteria2", "Naiveproxy" }) do eq("外部类型 " .. t, chain.is_external({ type = t }), true) end
 for _, t in ipairs({ "Xray", "sing-box", "Socks" }) do eq("非外部类型 " .. t, chain.is_external({ type = t }), false) end
@@ -94,6 +94,10 @@ eq("分流的目标或前置已删除", via_shunt({ default_node = "gone", R1 = 
 eq("目标已删除的规则没有流量", via_shunt({ default_node = "gone", default_proxy_tag = "a", R1 = "gone", R1_proxy_tag = "b" }), "ok")
 eq("分流的规则级前置替换了目标自己的前置", via_shunt({ default_node = "c", R1 = "b", R1_proxy_tag = "c", R2 = "a", R2_proxy_tag = "c" }), "ok")
 eq("前置与目标相同时不算规则级前置", via_shunt({ R1 = "b", R1_proxy_tag = "b" }), "loop:a,g,s,a")
+eq("规则级前置为空时不算设置", via_shunt({ R1 = "b", R1_proxy_tag = "" }), "loop:a,g,s,a")
+local group = { h = N(nil, { protocol = "_balancing", balancing_node = { "a" } }) }
+eq("目标是分组又设了前置的规则会被阻断，没有流量", via_shunt({ default_node = "h", default_proxy_tag = "a", R1 = "h", R1_proxy_tag = "b" }, group), "ok")
+eq("目标是分组、前置与目标相同时不算设置", via_shunt({ R1 = "h", R1_proxy_tag = "h" }, group), "loop:a,g,s,a")
 eq("规则级前置只对本条规则生效", via_shunt({ default_node = "a" }, { a = N() }, "s"), "ok")
 eq("从别处回到本节点时走它自己的前置", via_shunt({ default_node = "a" }, nil, "s"), "loop:s,g,s,a")
 
@@ -111,6 +115,19 @@ eq("前置链更深处的 Socks 服务", check("d", nodes({ d = N("a"), a = N("s
 eq("互相引用的组和 Socks 服务", via_shunt({ default_node = "h" }, {
 	h = N(nil, { protocol = "_balancing", balancing_node = { "x" }, fallback_node = "i" }), i = N(nil, { protocol = "_balancing", balancing_node = { "x" }, fallback_node = "h" }),
 	x = N("s2"), s2 = { [".type"] = "socks", node = "x", backup = { "h" } } }), "ok")
+
+-- 分组的后备互相指回时由生成器断开，用它作前置的节点不算成环；经成员或 Socks 服务绕回来的仍然算
+local function via_fallback(extra)
+	local t = { b = N("g1"), x = N(), g1 = N(nil, { protocol = "_balancing", balancing_node = { "x" }, fallback_node = "g2" }), g2 = N(nil, { protocol = "_balancing", balancing_node = { "x" }, fallback_node = "g1" }) }
+	for k, v in pairs(extra or {}) do t[k] = v end
+	return check("b", nodes(t), opts)
+end
+eq("分组互为后备", via_fallback(), "ok")
+eq("后备是分组自己", via_fallback({ g1 = N(nil, { protocol = "_balancing", balancing_node = { "x" }, fallback_node = "g1" }) }), "ok")
+eq("三个分组的后备成环", via_fallback({ g2 = N(nil, { protocol = "_balancing", balancing_node = { "x" }, fallback_node = "g3" }), g3 = N(nil, { protocol = "_balancing", balancing_node = { "x" }, fallback_node = "g2" }) }), "ok")
+eq("后备的成员以本节点为前置", via_fallback({ x = N("b") }), "loop:b,g1,b")
+eq("后备的成员以这个分组为前置", via_fallback({ g2 = N(nil, { protocol = "_balancing", balancing_node = { "y" }, fallback_node = "g1" }), y = N("g1") }), "loop:g1,g1,b")
+eq("经 Socks 服务到另一个分组再指回", via_fallback({ g1 = N(nil, { protocol = "_balancing", balancing_node = { "s" } }), s = { [".type"] = "socks", node = "g2" } }), "loop:g1,g1,b")
 
 -- 按组批量添加：前置会绕回分组自身的节点不能作为成员。edges 列出每个 id 的流量接下来可能去往哪里
 local function loops(owner, ids, edges)

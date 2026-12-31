@@ -94,9 +94,9 @@ local listens = {}
 
 api.uci_foreach_c("haproxy_config", function(t)
 	local chain_node = t.enabled == "1" and health_check_type ~= "script_logic" and api.uci_get_c(t.lbss)
-	if chain_node and chain.front_id(chain_node) then
-		-- 此模式由 HAProxy 直接连接节点服务器，无法经过前置
-		log(string.format("  - 节点【%s】设置了前置代理，仅“URL 测试”检测方式支持，已跳过", chain_node.remarks or t.lbss))
+	if chain_node and (chain.front_id(chain_node) or api.has_landing(chain_node)) then
+		-- 此模式由 HAProxy 直接连接节点服务器，无法经过前置和落地节点
+		log(string.format("  - 节点【%s】设置了前置或落地节点，仅“URL 测试”检测方式支持，已跳过", chain_node.remarks or t.lbss))
 	elseif t.enabled == "1" then
 		local server_remark
 		local server_address

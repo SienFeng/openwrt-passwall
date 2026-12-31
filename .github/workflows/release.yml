@@ -102,9 +102,17 @@ jobs:
             gh release download "$previous" -p versions.json -O old.json --clobber
             range="$previous..HEAD"
           else
-            range="-20"
+            # 首次发布只列出本仓库的提交，从上游 26.12.26-1 之后算起；用提交号，标签被删除也不受影响
+            base=e32f9c4320fb316afb6c32cef9b5882f667a67f1
+            range=
+            if git merge-base --is-ancestor "$base" HEAD; then range="$base..HEAD"; fi
           fi
-          git log --no-merges --format='- %s' $range > notes.md
+          if [ -n "$range" ]; then
+            git log --no-merges --format='- %s' "$range" > notes.md
+          else
+            # 历史中找不到基准时无法区分上游的提交，不列出
+            echo '- First release' > notes.md
+          fi
           python3 .github/scripts/make_versions.py "$GITHUB_REPOSITORY" "$VERSION" "$MIN_XRAY" notes.md packages old.json tags.txt versions.json
           # gh 会先建草稿、传完文件再公开，失败时删除草稿，路由器不会看到缺文件的版本
           gh release create "$VERSION" --latest --target "$GITHUB_SHA" --title "NetPilot $VERSION" --notes-file notes.md packages/* versions.json

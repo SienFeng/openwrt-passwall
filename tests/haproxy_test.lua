@@ -22,6 +22,10 @@ local function run(mode)
 		hp = { [".type"] = "global_haproxy", health_check_type = mode },
 		a = { type = "Xray", protocol = "vmess", address = "a.example.com", port = "443", remarks = "a" },
 		b = { type = "Socks", address = "192.0.2.7", port = "1080", remarks = "b", chain_proxy = "1", preproxy_node = "a" },
+		c = { type = "Xray", protocol = "vmess", address = "192.0.2.8", port = "443", remarks = "c", chain_proxy = "2", to_node = "a" },
+		d = { type = "Xray", protocol = "vmess", address = "192.0.2.9", port = "443", remarks = "d", chain_proxy = "2" },
+		h3 = { [".type"] = "haproxy_config", enabled = "1", lbss = "c", haproxy_port = "1181", lbweight = "5", export = "0", backup = "0" },
+		h4 = { [".type"] = "haproxy_config", enabled = "1", lbss = "d", haproxy_port = "1181", lbweight = "5", export = "0", backup = "0" },
 		h1 = { [".type"] = "haproxy_config", enabled = "1", lbss = "a", haproxy_port = "1181", lbweight = "5", export = "0", backup = "0" },
 		h2 = { [".type"] = "haproxy_config", enabled = "1", lbss = "b", haproxy_port = "1181", lbweight = "5", export = "0", backup = "0" },
 	})
@@ -39,7 +43,11 @@ end
 local text = run("tcp")
 eq("TCP 检测：普通节点保留", text:find("a.example.com:443", 1, true) ~= nil, true)
 eq("TCP 检测：带前置的节点不直连", text:find("192.0.2.7", 1, true), nil)
+eq("TCP 检测：带落地的节点不跳过落地", text:find("192.0.2.8", 1, true), nil)
+eq("  写日志", table.concat(H.logs):find("【c】设置了前置或落地节点", 1, true) ~= nil, true)
+eq("TCP 检测：没有选择落地节点时照旧", text:find("192.0.2.9:443", 1, true) ~= nil, true)
 text = run("script_logic")
+eq("URL 测试：带落地的节点经本机代理接入", text:find("server 192.0.2.8:443 192.0.2.8", 1, true), nil)
 eq("URL 测试：带前置的节点不直连", text:find("server 192.0.2.7:1080 192.0.2.7", 1, true), nil)
 eq("URL 测试：经本机代理接入", select(2, text:gsub("127%.0%.0%.1:4%d%d%d%d", "")) > 0, true)
 os.execute("rm -rf " .. dir)

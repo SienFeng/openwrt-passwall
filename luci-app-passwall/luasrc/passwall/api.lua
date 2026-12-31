@@ -1696,8 +1696,9 @@ function to_check_self()
 	}
 end
 
-function to_install_self(id, force)
-	if not id or not id:match("^[%w_-]+$") then return {code = 1} end
+-- version 为所选版本，安装后据此核对
+function to_install_self(id, force, version)
+	if not id or not id:match("^[%w_-]+$") or not version or not version:match("^[%w._-]+$") then return {code = 1} end
 	local dir = "/tmp/" .. appname .. "_luci_update." .. id
 	local manager = sys.call("command -v apk >/dev/null 2>&1") == 0 and "apk" or "opkg"
 	local extension = manager == "apk" and ".apk" or ".ipk"
@@ -1715,7 +1716,7 @@ function to_install_self(id, force)
 	chmod_755(script)
 	fs.writefile(status, '{"installing":true}')
 	sys.call("nohup " .. script .. " " .. dir .. " " .. status .. " " .. manager .. " " ..
-		(force == "1" and "1" or "0") .. " >/dev/null 2>&1 </dev/null &")
+		(force == "1" and "1" or "0") .. " " .. version .. " >/dev/null 2>&1 </dev/null &")
 	return {code = 0}
 end
 
@@ -2101,6 +2102,7 @@ function match_node_rule(name, rule)
 end
 
 local function get_chain_section(id)
+	if not id or id == "" then return nil end
 	local section = uci_get_c(id)
 	if type(section) ~= "table" then return nil end
 	return (section[".type"] == "nodes" or section[".type"] == "socks") and section or nil
@@ -2122,19 +2124,103 @@ function get_rule_front(node, target_option)
 	return front
 end
 
--- 前置节点、设了前置的目标节点被删除时，引用要保留：清掉会让流量直连或链路变短，保留则由生成配置时阻断。
+-- 前置节点、落地节点，以及链路上的目标节点（设了规则级前置，或自己带有前置、落地）被删除时，引用要保留：
+-- 清掉会让流量直连或链路变短，保留则由生成配置时阻断。
 -- 订阅节点每次更新都会换编号，因此另外记下原节点，重新订阅后按记录找回
-local LOST_KEYS = { ".name", ".type", "add_mode", "type", "remarks", "address", "port", "group" }
-function save_lost_node(id, option, node)
+local LOST_KEYS = { ".name", ".type", "add_mode", "type", "remarks", "address", "port", "group", "chain_proxy", "preproxy_node", "to_node", "chain_proxy_sub" }
+function save_lost_node(id, option, node, set)
 	local record = {}
 	for _, key in ipairs(LOST_KEYS) do record[key] = node[key] end
-	uci_set_c(id, option .. "_lost", jsonc.stringify(record))
+	(set or uci_set_c)(id, option .. "_lost", jsonc.stringify(record))
 end
 
 -- 返回 option 引用的已删除节点的记录；引用后来改过时，旧记录不再适用
 function get_lost_node(section, option)
 	local record = section[option .. "_lost"] and jsonc.parse(section[option .. "_lost"])
 	return record and record[".name"] == section[option] and record or nil
+end
+
+-- 订阅组改名时，节点的分组、按组批量添加的设置和已删除节点的记录跟着改名
+function rename_group(map, old, new)
+	old = old:lower()
+	for _, section_type in ipairs({ "global", "socks", "acl_rule", "subscribe_list", "nodes" }) do
+		map:foreach(section_type, function(s)
+			local id = s[".name"]
+			if section_type == "nodes" and s.group and s.group:lower() == old then map:set(id, "group", new) end
+			for option, value in pairs(s) do
+				if option == "node_group" or option == "backup_node_group" then
+					local groups = {}
+					for g in value:gmatch("%S+") do groups[#groups + 1] = UrlDecode(g):lower() == old and UrlEncode(new) or g end
+					map:set(id, option, table.concat(groups, " "))
+				elseif option:find("_lost$") then
+					local record = jsonc.parse(value)
+					if record and (record.group or ""):lower() == old then
+						record.group = new
+						map:set(id, option, jsonc.stringify(record))
+					end
+				end
+			end
+		end)
+	end
+end
+
+-- 引用的节点已不存在时在选项里补上它：页面才能如实显示，保存其他设置时也不会被清掉或拒绝保存。补上时返回它的 id
+function add_deleted_node(field, section, option)
+	local id = section and section[option] or ""
+	if id == "" or id:find("^_") or get_chain_section(id) then return nil end
+	for _, key in ipairs(field.keylist) do
+		if key == id then return nil end
+	end
+	field:value(id, i18n.translate("Deleted node") .. ": " .. ((get_lost_node(section, option) or {}).remarks or id))
+	-- 没有设置时页面默认选第一个无分组的选项：列表没有“关闭”这类选项时，不能让它成为默认值
+	field.group[#field.group + 1] = field.group[1] == "" and "" or i18n.translate("default")
+	return id
+end
+
+-- 分流规则或默认节点得不到完整链路时返回原因，生成配置时据此阻断；否则返回 nil。target_option 是规则名或 default_node
+function get_rule_blocked(node, target_option)
+	local target, front = get_chain_section(node[target_option]), get_rule_front(node, target_option)
+	if not target then
+		return front and "设置了前置，但目标节点已不存在" or get_lost_node(node, target_option) and "的目标节点已不存在，它原来设有链式代理" or nil
+	end
+	if front and target.protocol and target.protocol:find("^_") then return "设置了前置，但目标是分组或网卡节点，不能接在其他节点之后" end
+	return nil
+end
+
+-- 节点选择了落地节点，流量经过它之后还要去往另一个节点
+function has_landing(node)
+	return node.chain_proxy == "2" and (node.to_node or "") ~= ""
+end
+
+-- 节点自己带有前置或落地，换成没有这些设置的节点会让流量少经过一跳
+function is_chained(node)
+	return chain.front_id(node) ~= nil or has_landing(node)
+end
+
+-- 服务端可以选用一个节点作出口，但不支持它再经过其他节点：节点已不存在或得不到完整链路时返回原因，生成配置时据此阻断
+function get_server_blocked(server)
+	local id = server.outbound_node or ""
+	if id == "" or id:find("^_") then return nil end
+	local node = get_chain_section(id)
+	if not node then return "的出口节点已不存在" end
+	if node[".type"] ~= "nodes" or (node.protocol or ""):find("^_") then return "的出口不是单个节点" end
+	return is_chained(node) and "的出口节点设有前置或落地节点，服务端不支持" or nil
+end
+
+-- 负载均衡节点的后备是另一个负载均衡节点时逐个往后找。stops：不能再指回的分组 id 集合。
+-- 返回后备指回的分组 id（没有循环时为 nil），以及最后的后备是否会直连
+function follow_fallback(node, stops)
+	local seen, is_direct = clone(stops or {}), true
+	while true do
+		seen[node[".name"]] = true
+		local id = node.fallback_node or ""
+		if id == "_direct" then return nil, is_direct end
+		if seen[id] then return id, false end
+		node = get_chain_section(id)
+		if not node or node.protocol ~= "_balancing" then return nil, false end
+		-- 后面接有落地节点的分组本来就不使用直连后备
+		if has_landing(node) then is_direct = false end
+	end
 end
 
 -- 分流、负载均衡类节点的成员，或 Socks 服务启用自动切换时的后备节点。
@@ -2150,6 +2236,94 @@ local function get_alternatives(section, get_batch)
 	local ids = {}
 	for id in get_socks_backup_nodes(section[".name"]):gmatch("%S+") do ids[#ids + 1] = id end
 	return ids
+end
+
+-- 删除 selected（以 id 为键的集合）中的节点后，列出链路会因此缺少一跳而被阻断的设置，供删除前提示；原来就被阻断的不算。
+-- 从被删的节点出发，沿前置、落地、分组成员和 Socks 服务反过来一轮轮查找，直到没有新的结果
+function get_blocked_by(selected)
+	local sections, ids, alternatives, names = {}, {}, {}, {}
+	for _, section_type in ipairs({ "nodes", "socks" }) do
+		uci_foreach_c(section_type, function(s)
+			local id = s[".name"]
+			sections[id], ids[#ids + 1] = s, id
+			if section_type == "socks" or s.protocol == "_balancing" or s.protocol == "_urltest" then
+				alternatives[id] = get_alternatives(s, function(node_group, match_rule)
+					return (get_batch_nodes({ [".name"] = id, node_group = node_group, node_match_rule = match_rule }))
+				end)
+			end
+		end)
+	end
+
+	-- 不可用的节点。作前置时只用到它自己的前置，作目标时还用到它自己的落地
+	local as_hop, as_target = {}, {}
+	local function is_hop_lost(id) return selected[id] or as_hop[id] end
+	local function is_landing_lost(id) return sections[id] and has_landing(sections[id]) and selected[sections[id].to_node] end
+	-- 没有链式设置的目标被删除后不会阻断，照官方行为换成别的节点或不再设置
+	local function is_target_lost(id) return as_target[id] or selected[id] and sections[id] and is_chained(sections[id]) end
+	-- 直连后备只在分组单独使用时有效
+	local function is_all_lost(id, is_hop)
+		local lost = false
+		for _, member_id in ipairs(alternatives[id]) do
+			if member_id ~= "_direct" or not is_hop then
+				if not selected[member_id] and not as_target[member_id] then return false end
+				lost = true
+			end
+		end
+		return lost
+	end
+	local changed
+	local function mark(list, id, lost)
+		if lost and not list[id] then list[id], changed = true, true end
+	end
+	repeat
+		changed = false
+		for _, id in ipairs(ids) do
+			local s = sections[id]
+			if s[".type"] == "socks" then
+				local lost = is_target_lost(s.node) and (#alternatives[id] == 0 or is_all_lost(id))
+				mark(as_hop, id, lost)
+				mark(as_target, id, lost)
+			elseif not selected[id] and s.protocol ~= "_shunt" then
+				local front_id = chain.front_id(s)
+				local group = alternatives[id] ~= nil
+				mark(as_hop, id, group and is_all_lost(id, true) or front_id and is_hop_lost(front_id))
+				mark(as_target, id, group and is_all_lost(id) or not group and as_hop[id] or is_landing_lost(id))
+			end
+		end
+	until not changed
+
+	local function add(label, name) names[#names + 1] = i18n.translate(label) .. (name and ": " .. name or "") end
+	if is_target_lost(uci_get_c("@global[0]", "node")) then add("Proxy Node") end
+	uci_foreach_c("acl_rule", function(s)
+		if s.enabled == "1" and s.use_global_config ~= "1" and is_target_lost(s.node) then add("ACLs", s.remarks or s[".name"]) end
+	end)
+	uci_foreach_c("subscribe_list", function(s)
+		if s.chain_proxy == "1" and is_hop_lost(s.preproxy_node) or s.chain_proxy == "2" and selected[s.to_node] then add("Node Subscribe", s.remark) end
+	end)
+	uci_foreach_s("server", function(s)
+		if s.enable == "1" and selected[s.outbound_node] then add("Server", s.remarks or s[".name"]) end
+	end)
+	for _, id in ipairs(ids) do
+		local s = sections[id]
+		if s[".type"] == "socks" and s.enabled == "1" and as_target[id] then
+			names[#names + 1] = i18n.translate("Socks Config") .. " [" .. tostring(s.port) .. "]"
+		elseif s.protocol == "_shunt" and not selected[id] then
+			local options = get_shunt_rules(s)
+			options[#options + 1] = "default_node"
+			for _, option in ipairs(options) do
+				local target_id, front_id = s[option], get_rule_front(s, option)
+				-- 规则级前置替换目标自己的前置，目标被删除时也会阻断
+				local lost = not front_id and is_target_lost(target_id) or front_id and (is_hop_lost(front_id) or selected[target_id] or is_landing_lost(target_id))
+				if lost and not get_rule_blocked(s, option) then
+					names[#names + 1] = i18n.translate("Shunt Rule") .. " [" .. (s.remarks or id) .. "]: " .. (option == "default_node" and i18n.translate("Default") or uci_get_c(option, "remarks") or option)
+				end
+			end
+		end
+	end
+	for _, id in ipairs(ids) do
+		if sections[id][".type"] == "nodes" and as_target[id] then names[#names + 1] = sections[id].remarks or id end
+	end
+	return names
 end
 
 -- 校验节点的完整链路。node 可以是改写过的副本（例如带上尚未保存的前置）；front 为规则级前置。
@@ -2241,8 +2415,8 @@ function is_hop_blocked(node, relayed)
 	local reason
 	if is_xray and (has_string(parse_base64_json(node.finalmask), "xicmp") or has_string(extra, "xicmp")) then
 		reason = "FinalMask 的 xicmp 由核心直接收发 ICMP"
-	elseif relayed and node.hysteria2_realms then
-		reason = "Hysteria2 Realms 要自行连接 Realm 服务器"
+	elseif (relayed or is_xray) and node.hysteria2_realms and (node.type == "Hysteria2" or node.protocol == "hysteria2") then
+		reason = "Hysteria2 Realms 要自行连接 Realm 服务器，只有 sing-box 核心内的节点支持"
 	elseif relayed and type(extra.downloadSettings) == "table" then
 		reason = "XHTTP 的下行使用独立的地址"
 	elseif relayed and not (node.address and chain.relay_port(node)) then
@@ -2271,7 +2445,7 @@ local function match_normal_nodes(node_group, match_rule)
 end
 
 -- 返回分组或 Socks 服务按组批量添加的节点，以及匹配到但因链式设置不能加入的节点数量。
--- 设为落地节点、出口网卡的节点不加入，前置不起作用的 Realms 也不加入；带前置的节点照常加入，
+-- 设为落地节点、出口网卡的节点不加入；带前置的节点照常加入，
 -- 但前置会绕回 node 自身的除外，否则流量原地打转。途经的其他批量分组按全部候选计算，结果与查询顺序无关
 function get_batch_nodes(node)
 	if #normal_nodes == 0 then

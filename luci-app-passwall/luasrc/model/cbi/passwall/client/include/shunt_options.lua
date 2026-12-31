@@ -234,24 +234,14 @@ for k1, v1 in pairs(node_list) do
 	end
 end
 
--- 设了前置的规则，目标或前置节点被删除后仍保留引用，流量会被阻断（见 api.save_lost_node）。
--- 把已删除的节点列为选项：页面才能如实显示，保存其他设置时也不会清掉前置或拒绝保存
+-- 设了前置的规则，以及目标原来自己带有前置或落地的规则，节点被删除后仍保留引用，流量会被阻断（见 api.save_lost_node）
 local saved = m:get(current_node_id) or {}
 local normal_list = api.clone(node_list.normal_list)
-local listed = { [_node] = {}, [proxy_tag_node] = {} }
-local function add_deleted(field, option)
-	local id = saved[option]
-	if listed[field][id] or m:get(id) then return end
-	listed[field][id] = true
-	field:value(id, translate("Deleted node") .. ": " .. ((api.get_lost_node(saved, option) or {}).remarks or id))
-	field.group[#field.group+1] = ""
-	if field == _node then normal_list[#normal_list+1] = { id = id } end
-end
 for _, rule in ipairs(shunt_rules) do
-	if api.get_rule_front(saved, rule._node_option) then
-		add_deleted(_node, rule._node_option)
-		add_deleted(proxy_tag_node, rule._proxy_tag_option)
-	end
+	local front = api.get_rule_front(saved, rule._node_option)
+	local id = (front or api.get_lost_node(saved, rule._node_option)) and api.add_deleted_node(_node, saved, rule._node_option)
+	if id then normal_list[#normal_list+1] = { id = id } end
+	if front then api.add_deleted_node(proxy_tag_node, saved, rule._proxy_tag_option) end
 end
 
 m:appendTemplate("/include/shunt_options", {

@@ -574,6 +574,14 @@ for k, v in pairs(nodes_table) do
 	o:value(v.id, v.remarks)
 	o.group[#o.group+1] = (v.group and v.group ~= "") and v.group or translate("default")
 end
+api.add_deleted_node(o, m:get(s.section), "outbound_node")
+local validate = o.validate
+o.validate = function(self, value, section)
+	if api.is_chained(api.uci_get_c(value) or {}) then
+		return nil, translate("Nodes with a preproxy or landing node cannot be used as the outbound node of the server.")
+	end
+	return validate(self, value, section)
+end
 o:depends({ custom = false })
 
 o = s:option(Value, "outbound_node_address", translate("Address (Support Domain Name)"))

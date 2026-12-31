@@ -857,12 +857,22 @@ function s2.create(e, t)
 end
 function s2.remove(e, t)
 	local map = e.map
-	if map:get("@global[0]", "node") == t then
+	-- 服务的节点设有链式代理时，用到它的设置和删除节点时一样保留并阻断，避免悄悄换成别的出口
+	local service = map:get(t) or {}
+	local chained = api.get_lost_node(service, "node") or service.node and api.is_chained(map:get(service.node) or {})
+	local function keep_reference(id, option)
+		if chained then
+			api.save_lost_node(id, option, { [".name"] = t, remarks = translate("Socks Config") .. " [" .. tostring(service.port) .. "]" },
+				function(...) map:set(...) end)
+		end
+		return chained
+	end
+	if map:get("@global[0]", "node") == t and not keep_reference("@global[0]", "node") then
 		local first_node = map:get("@nodes[0]")
 		map:set("@global[0]", "node", first_node and first_node[".name"] or "")
 	end
 	map:foreach("acl_rule", function(s)
-		if s.node == t then
+		if s.node == t and not keep_reference(s[".name"], "node") then
 			map:set(s[".name"], "node", "default")
 		end
 	end)
@@ -883,6 +893,11 @@ function s2.remove(e, t)
 	end
 
 	map:foreach("nodes", function(s)
+		if s.protocol == "_shunt" then
+			for option, value in pairs(s) do
+				if value == t then keep_reference(s[".name"], option) end
+			end
+		end
 		remove_from_list(s, "urltest_node")
 		remove_from_list(s, "balancing_node")
 		if s.fallback_node == t then
@@ -964,6 +979,8 @@ for k, v in pairs(nodes_table) do
 		o_socks.group[#o_socks.group+1] = (v.group and v.group ~= "") and v.group or translate("default")
 	end
 end
+api.add_deleted_node(o_node, m:get("@global[0]"), "node")
+m:foreach("socks", function(t) api.add_deleted_node(o_socks, t, "node") end)
 
 m:appendTemplate("/global/footer")
 

@@ -122,6 +122,7 @@ for i, v in pairs(nodes_table) do
 	socks_node:value(v.id, v["remark"])
 	socks_node.group[#socks_node.group+1] = (v.group and v.group ~= "") and v.group or translate("default")
 end
+api.add_deleted_node(socks_node, m:get(arg[1]), "node")
 
 o = s:option(MultiValue, "backup_node_group", translate("Select Group"))
 o:depends("backup_node_add_mode", "batch")

@@ -60,7 +60,24 @@ config_n_get() {
 
 # 节点是否设置了前置节点
 node_has_front() {
-	[ "$(config_n_get "$1" chain_proxy)" = "1" ] && [ "$(config_n_get "$1" hysteria2_realms)" != "1" ]
+	[ "$(config_n_get "$1" chain_proxy)" = "1" ]
+}
+
+# 配置 $1 引用的节点 $2 已不存在，而它原来带有前置或落地：引用会保留并留下记录（见 api.save_lost_node）
+is_lost_node() {
+	[ -n "$2" ] && [ -z "$(config_get_type "$2")" ] || return 1
+	case "$(config_n_get "$1" node_lost)" in
+		*"\"$2\""*) return 0 ;;
+	esac
+	return 1
+}
+
+# 配置 $1 引用的节点 $2 是否要启用。已丢失的也要启用，由生成配置时阻断，否则流量会直连
+is_node_enabled() {
+	case "$(config_get_type "$2")" in
+		nodes|socks) return 0 ;;
+	esac
+	is_lost_node "$1" "$2"
 }
 
 # 输出用于串联非核心类型节点的核心，优先使用参数指定的；没有可用核心时返回失败

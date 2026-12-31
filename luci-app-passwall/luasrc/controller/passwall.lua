@@ -611,39 +611,28 @@ function clear_all_nodes()
 	uci_foreach("acl_rule", function(t)
 		uci_del(t[".name"], "node")
 	end)
-	uci_foreach("nodes", function(node)
-		uci_del(node['.name'])
-	end)
 	uci_foreach("subscribe_list", function(t)
 		uci_del(t[".name"], "md5")
-		uci_del(t[".name"], "chain_proxy")
-		uci_del(t[".name"], "preproxy_node")
-		uci_del(t[".name"], "to_node")
+		-- 订阅组的链式设置保留：清掉后重新订阅的节点会悄悄少经过一跳，保留则由生成配置时阻断并提示
+		for _, option in ipairs({ "preproxy_node", "to_node" }) do
+			local node = t[option] and uci_get(t[option])
+			if node then api.save_lost_node(t[".name"], option, node) end
+		end
+	end)
+	uci_foreach("nodes", function(node)
+		uci_del(node['.name'])
 	end)
 
 	uci_save(true, true)
 end
 
--- 列出以指定节点为前置的节点，供删除前提示
+-- 列出删除指定节点后会被阻断的设置，供删除前提示
 function chain_dependents()
-	local selected, names = {}, {}
+	local selected = {}
 	for id in (http.formvalue("ids") or ""):gmatch("[^,]+") do
 		selected[id] = true
 	end
-	uci_foreach("nodes", function(t)
-		if selected[t[".name"]] then return end
-		if selected[api.chain.front_id(t)] then
-			names[#names + 1] = t.remarks or t[".name"]
-		elseif t.protocol == "_shunt" then
-			for k, v in pairs(t) do
-				if type(k) == "string" and k:find("_proxy_tag$") and selected[v] then
-					names[#names + 1] = t.remarks or t[".name"]
-					break
-				end
-			end
-		end
-	end)
-	http_write_json(names)
+	http_write_json(api.get_blocked_by(selected))
 end
 
 function delete_select_nodes()
@@ -675,12 +664,14 @@ function delete_select_nodes()
 		end
 	end
 
-	local function clear_chain_proxy(t)
-		-- 前置节点的引用保留：清掉会让链路悄悄变短，保留则由生成配置时阻断并提示
-		if selected[t.to_node] then
-			uci_del(t[".name"], "to_node")
-			uci_del(t[".name"], "chain_proxy")
-		end
+	-- 链路上的引用保留：清掉会让流量直连或链路悄悄变短，保留则由生成配置时阻断并提示；
+	-- 另外记下被删的节点，重新订阅后可以找回。返回是否需要保留
+	local function keep_reference(t, option)
+		local node = uci_get(t[option]) or {}
+		if option ~= "preproxy_node" and option ~= "to_node" and not option:find("_proxy_tag$")
+			and not api.get_rule_front(t, option) and not api.is_chained(node) then return false end
+		api.save_lost_node(t[".name"], option, node)
+		return true
 	end
 
 	local nodes_to_delete = {}
@@ -694,12 +685,9 @@ function delete_select_nodes()
 			end
 			return
 		end
-		clear_chain_proxy(t)
-		-- 设了前置的规则同样保留引用；另外记下被删的节点，重新订阅后可以找回
 		for option, value in pairs(t) do
-			if type(value) == "string" and selected[value]
-				and (option == "preproxy_node" or option:find("_proxy_tag$") or api.get_rule_front(t, option)) then
-				api.save_lost_node(id, option, uci_get(value) or {})
+			if type(value) == "string" and selected[value] and option ~= "fallback_node" then
+				keep_reference(t, option)
 			end
 		end
 		remove_selected_from_list(t, "urltest_node")
@@ -709,14 +697,15 @@ function delete_select_nodes()
 		end
 	end)
 
-	if selected[uci_get("@global[0]", "node")] then
+	local global = uci_get("@global[0]") or {}
+	if selected[global.node] and not keep_reference({ [".name"] = "@global[0]", node = global.node }, "node") then
 		uci_del("@global[0]", "node")
 	end
 	local replacement_node
 	uci_foreach("socks", function(t)
 		local id = t[".name"]
 		remove_selected_from_list(t, "autoswitch_backup_node")
-		if selected[t.node] then
+		if selected[t.node] and not keep_reference(t, "node") then
 			if replacement_node == nil then
 				local node = api.get_random_normal_node(nodes_to_delete)
 				replacement_node = node and node[".name"] or false
@@ -738,12 +727,14 @@ function delete_select_nodes()
 		uci_del(id)
 	end
 	uci_foreach("acl_rule", function(t)
-		if selected[t.node] then
+		if selected[t.node] and not keep_reference(t, "node") then
 			uci_del(t[".name"], "node")
 		end
 	end)
 	uci_foreach("subscribe_list", function(t)
-		clear_chain_proxy(t)
+		for _, option in ipairs({ "preproxy_node", "to_node" }) do
+			if selected[t[option]] then keep_reference(t, option) end
+		end
 		if subscription_groups[t.remark] then
 			uci_del(t[".name"], "md5")
 		end
@@ -906,7 +897,7 @@ function app_update()
 		result = api.to_download_progress(appname, id, http.formvalue("total_size"))
 	elseif task == "install" then
 		if not luci.dispatcher.test_post_security() then return end
-		result = api.to_install_self(id, http.formvalue("force"))
+		result = api.to_install_self(id, http.formvalue("force"), http.formvalue("version"))
 	else
 		local part = http.formvalue("part") == "2" and "2" or "1"
 		result = api.to_download(appname, http.formvalue("url"), http.formvalue("size"), id .. part, part == "2")

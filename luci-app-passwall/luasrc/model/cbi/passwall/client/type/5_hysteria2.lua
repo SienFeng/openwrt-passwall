@@ -149,6 +149,6 @@ o = s:option(Flag, "lazy_start", translate("Lazy Start"))
 o.default = "0"
 o.rewrite_option = o.option
 
-setfenv(loadfile("/usr/lib/lua/luci/model/cbi/passwall/client/include/chain_options.lua"), getfenv(1))(m, s, { depends = { realms = false } })
+setfenv(loadfile("/usr/lib/lua/luci/model/cbi/passwall/client/include/chain_options.lua"), getfenv(1))(m, s)
 
 api.type_cbi_section(s1, s)
