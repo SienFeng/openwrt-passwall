@@ -1,0 +1,110 @@
+-- 在普通 Lua 5.1 中加载真实的 api.lua 与配置生成器，只替换 LuCI / 系统接口
+local H = { calls = {}, logs = {} }
+local SRC = (os.getenv("PASSWALL_SRC") or "luci-app-passwall/luasrc") .. "/passwall/"
+local db = {}
+
+local function deep(v)
+	if type(v) ~= "table" then return v end
+	local r = {}
+	for k, x in pairs(v) do r[k] = deep(x) end
+	return r
+end
+
+local function encode(v)
+	local t = type(v)
+	if t == "string" then
+		return '"' .. v:gsub('[%c"\\]', function(c) return ("\\u%04x"):format(c:byte()) end) .. '"'
+	elseif t ~= "table" then
+		return tostring(v)
+	end
+	local out = {}
+	if #v > 0 then
+		for i, x in ipairs(v) do out[i] = encode(x) end
+		return "[" .. table.concat(out, ",") .. "]"
+	end
+	local keys = {}
+	for k in pairs(v) do keys[#keys + 1] = k end
+	table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+	for i, k in ipairs(keys) do out[i] = encode(tostring(k)) .. ":" .. encode(v[k]) end
+	return "{" .. table.concat(out, ",") .. "}"
+end
+H.encode = encode
+
+local last
+local cursor = {}
+function cursor:get_all(_, id) return deep(db[id]) end
+function cursor:get(_, id, opt)
+	local s = db[id]
+	if not s then return nil end
+	if opt then return deep(s[opt]) end
+	return s[".type"]
+end
+function cursor:foreach(_, stype, fn)
+	local ids = {}
+	for id, s in pairs(db) do if s[".type"] == stype then ids[#ids + 1] = id end end
+	table.sort(ids)
+	for _, id in ipairs(ids) do if fn(deep(db[id])) == false then return end end
+end
+setmetatable(cursor, { __index = function() return function() end end })
+
+local function sys_call(cmd) H.calls[#H.calls + 1] = cmd; return 1 end
+local mods = {
+	["luci.passwall.com"] = {},
+	["nixio"] = setmetatable({}, { __index = function() return function() end end }),
+	["nixio.util"] = {},
+	["nixio.fs"] = { access = function() return false end, readfile = function() end, mkdir = function() end, mkdirr = function() end, unlink = function() end },
+	["luci.sys"] = { call = sys_call, exec = function() return "" end },
+	["luci.model.uci"] = { cursor = function() return cursor end },
+	["luci.util"] = { shellquote = function(s) return "'" .. s .. "'" end },
+	["luci.cbi.datatypes"] = setmetatable({ hostname = function(h) return type(h) == "string" and h:match("%a") ~= nil end }, { __index = function() return function() return false end end }),
+	["luci.jsonc"] = { stringify = function(t) last = t; return encode(t) end, parse = function() end },
+	["luci.i18n"] = { translate = function(s) return s end, translatef = function(s) return s end },
+}
+for name, m in pairs(mods) do package.preload[name] = function() return m end end
+for _, name in ipairs({ "api", "chain", "util_xray", "util_sing-box", "util_hysteria2", "util_naiveproxy" }) do
+	local f = loadfile(SRC .. name .. ".lua")
+	if f then package.preload["luci.passwall." .. name] = f end
+end
+
+arg = {}
+local api = require "luci.passwall.api"
+local port = 0
+api.log = function(...) H.logs[#H.logs + 1] = table.concat({ ... }, " ") end
+api.get_new_port = function() port = port + 1; return 40000 + port end
+api.get_socks_port_by_cache = function() end
+api.set_socks_port_to_cache = function() end
+api.is_ip = function(s) return s ~= nil and s:match("^%d+%.%d+%.%d+%.%d+$") ~= nil end
+api.is_ipv6 = function(s) return s ~= nil and s:find(":", 1, true) ~= nil end
+api.is_local_ip = function() return false end
+api.get_app_version = function(n) return n == "xray" and "26.12.31" or "1.14.13" end
+api.compare_versions = function(a, op, b)
+	local function num(v) local r = 0; for i = 1, 3 do r = r * 1000 + (tonumber(({ v:match("(%d+)%.(%d+)%.?(%d*)") })[i]) or 0) end return r end
+	if op == ">=" then return num(a) >= num(b) elseif op == "<" then return num(a) < num(b) elseif op == ">" then return num(a) > num(b) elseif op == "<=" then return num(a) <= num(b) end
+	return num(a) == num(b)
+end
+
+function H.load(sections)
+	db = {}
+	for id, s in pairs(sections) do
+		s = deep(s)
+		s[".name"], s[".type"] = id, s[".type"] or "nodes"
+		db[id] = s
+	end
+end
+
+-- core: "xray" | "sing-box"；返回配置表和 JSON 文本
+function H.gen(core, node, extra)
+	H.calls, H.logs, port, last = {}, {}, 0, nil
+	local var = { flag = "t", node = node, local_socks_address = "127.0.0.1", local_socks_port = "39000" }
+	for k, v in pairs(extra or {}) do var[k] = v end
+	local json = require("luci.passwall.util_" .. core).gen_config(var)
+	return last, json
+end
+
+function H.run(name, var)
+	last = nil
+	require("luci.passwall." .. name).gen_config(var)
+	return last
+end
+
+return H

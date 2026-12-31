@@ -1,5 +1,6 @@
 module("luci.passwall.util_xray", package.seeall)
 local api = require "luci.passwall.api"
+local chain = require "luci.passwall.chain"
 local sys = api.sys
 local jsonc = api.jsonc
 local fs = api.fs
@@ -1215,7 +1216,7 @@ function gen_config(var)
 					outboundTag = gen_outbound_get_tag(flag, blc_node_id, blc_node_tag, { fragment = xray_settings.fragment == "1" or nil, noise = xray_settings.noise == "1" or nil })
 				end
 				-- 每个成员标签只保留一次，复用已有出站时也需要去重。
-				if outboundTag and not valid_node_tags[outboundTag] then
+				if outboundTag and outboundTag ~= "blackhole" and not valid_node_tags[outboundTag] then
 					valid_node_tags[outboundTag] = true
 					valid_nodes[#valid_nodes + 1] = outboundTag
 				end
@@ -1314,35 +1315,6 @@ function gen_config(var)
 			local default_outTag = outbound.tag
 			local last_insert_outbound
 
-			if node.chain_proxy == "1" and node.preproxy_node then
-				if outbound["_flag_proxy_tag"] then
-					--Ignore
-				else
-					local preproxy_node = get_node_by_id(node.preproxy_node)
-					if preproxy_node then
-						local preproxy_outbound, exist
-						if preproxy_node.protocol == "_balancing" then
-							local balancer_tag, loopback_outbound = gen_balancer(preproxy_node)
-							if loopback_outbound then
-								preproxy_outbound = loopback_outbound
-								exist = true
-							end
-						else
-							preproxy_outbound = gen_outbound(node[".name"], preproxy_node)
-						end
-						if preproxy_outbound then
-							outbound.tag = preproxy_outbound.tag .. " -> " .. outbound.tag
-							outbound.streamSettings = outbound.streamSettings or {}
-							outbound.streamSettings.sockopt = outbound.streamSettings.sockopt or {}
-							outbound.streamSettings.sockopt.dialerProxy = preproxy_outbound.tag
-							if not exist then
-								last_insert_outbound = preproxy_outbound
-							end
-							default_outTag = outbound.tag
-						end
-					end
-				end
-			end
 			if node.chain_proxy == "2" and node.to_node then
 				local to_node = get_node_by_id(node.to_node)
 				if to_node then
@@ -1398,11 +1370,115 @@ function gen_config(var)
 			return default_outTag, last_insert_outbound
 		end
 
+		-- 供链路校验读取节点；起点可能是调用方改写过的副本，优先使用它
+		function gen_chain_reader(node)
+			return function(id)
+				if node and id == node[".name"] then return node end
+				local section = api.uci_get_c(id)
+				if type(section) ~= "table" then return nil end
+				return (section[".type"] == "nodes" or section[".type"] == "socks") and section or nil
+			end
+		end
+
+		function get_group_members(node)
+			if node.node_add_mode == "batch" then return api.get_batch_nodes(node) end
+			local members = {}
+			for _, option in ipairs({ "balancing_node", "urltest_node" }) do
+				local list = node[option] or {}
+				for _, id in ipairs(type(list) == "table" and list or { list }) do members[#members + 1] = id end
+			end
+			if node.fallback_node and node.fallback_node ~= "" then members[#members + 1] = node.fallback_node end
+			return members
+		end
+
+		-- 校验节点的完整链路，失败时写日志。front 为规则级前置。
+		function check_chain(node, front)
+			local get_node = gen_chain_reader(node)
+			local ok, err, ids = chain.check(node[".name"], get_node, { front = front, members = get_group_members })
+			if ok then return true end
+			local names = {}
+			for i, id in ipairs(ids) do
+				local n = get_node(id)
+				names[i] = n and (n.remarks or id) or string.format("%s(不存在)", id)
+			end
+			api.log(string.format("  - 节点【%s】的链式代理%s，已阻断：%s", node.remarks or node[".name"],
+				err == "loop" and "形成循环" or "缺少前置节点", table.concat(names, " -> ")))
+			return false
+		end
+
+		-- 让外部进程连接本地转发口，再由转发口经 front_tag 到达节点服务器；返回改写后的节点副本
+		function gen_relay(node, front_tag)
+			local server_port = chain.relay_port(node)
+			if not node.address or not server_port then return nil end
+			local new_port = api.get_new_port()
+			local in_tag = "relay_" .. node[".name"] .. "_" .. new_port
+			table.insert(inbounds, {
+				tag = in_tag,
+				listen = "127.0.0.1",
+				port = new_port,
+				protocol = "tunnel",
+				settings = {allowedNetwork = "tcp,udp", rewriteAddress = node.address, rewritePort = server_port}
+			})
+			table.insert(rules, 1, {
+				inboundTag = {in_tag},
+				outboundTag = front_tag
+			})
+			node = api.clone(node)
+			node.address = "127.0.0.1"
+			node.port = new_port
+			return node
+		end
+
+		-- 生成前置节点的出站（包含它自己的前置），返回其标签；无法生成时返回阻断标签
+		local front_tags = {}
+		function gen_front(front_id, proxy_table)
+			if front_tags[front_id] then return front_tags[front_id] end
+			local front_node = get_node_by_id(front_id)
+			local front_tag
+			if front_node and front_node.protocol == "_balancing" then
+				local _, loopback_outbound = gen_balancer(front_node)
+				front_tag = loopback_outbound and loopback_outbound.tag
+			elseif front_node then
+				front_tag = gen_outbound_get_tag(flag, front_id, front_id, {
+					fragment = proxy_table.fragment,
+					noise = proxy_table.noise,
+					as_front = true
+				})
+			end
+			front_tags[front_id] = front_tag or "blackhole"
+			return front_tags[front_id]
+		end
+
 		function gen_outbound_get_tag(flag, node_id, tag, proxy_table)
 			if not node_id or node_id == "" or node_id == "nil" then return nil end
 			local node = get_node_by_id(node_id)
 			if not tag then tag = node[".name"] end
 			if node then
+				local front_id, front_tag, relayed
+				-- 节点自身排在它的前置之前
+				local insert_index = tag == "default" and 1 or #outbounds + 1
+				local is_special = node.protocol and node.protocol:find("^_")
+				if not is_special then
+					front_id = proxy_table.front_id or chain.front_id(node)
+				end
+				if front_id then
+					if not check_chain(node, proxy_table.front_id) then return "blackhole" end
+					local is_native = node.type == "Xray" or node.type == "Socks"
+					-- 另一核心的节点由自己的进程处理自身的前置；规则级前置只有这里知道，须经转发口接入
+					if is_native or chain.is_external(node) or proxy_table.front_id then
+						front_tag = gen_front(front_id, proxy_table)
+						if front_tag == "blackhole" then return "blackhole" end
+						if not is_native then
+							node = gen_relay(node, front_tag)
+							if not node then return "blackhole" end
+							relayed = true
+						end
+						node.chain_proxy = nil
+					end
+				elseif proxy_table.as_front and node.chain_proxy == "2" then
+					-- 作为前置时不带入它自己的落地节点
+					node.chain_proxy = nil
+				end
 				if proxy_table.chain_proxy == "1" or proxy_table.chain_proxy == "2" then
 					node.chain_proxy = proxy_table.chain_proxy
 					node.preproxy_node = proxy_table.chain_proxy == "1" and proxy_table.preproxy_node
@@ -1414,7 +1490,7 @@ function gen_config(var)
 				local outbound, has_add_outbound
 				for _, _outbound in ipairs(outbounds) do
 					-- Avoid generating duplicate nested processes
-					if _outbound["_flag_proxy_tag"] and _outbound["_flag_proxy_tag"]:find("socks <- " .. node[".name"], 1, true) then
+					if _outbound["_chain_front"] == front_tag and _outbound["_flag_proxy_tag"] and _outbound["_flag_proxy_tag"]:find("socks <- " .. node[".name"], 1, true) then
 						outbound = api.clone(_outbound)
 						outbound.tag = tag
 						break
@@ -1446,15 +1522,27 @@ function gen_config(var)
 					end
 				end
 				if not outbound then
-					outbound = gen_outbound(flag, node, tag, proxy_table)
+					outbound = gen_outbound(flag, node, tag, relayed and { tag = front_tag } or proxy_table)
 				end
 				if outbound then
+					if front_tag then
+						outbound["_chain_front"] = front_tag
+						-- 负载均衡靠 blc- 前缀选取探测对象，成员标签须保留前缀
+						if not tag:find("^blc%-") then
+							outbound.tag = front_tag .. " -> " .. outbound.tag
+						end
+						if not relayed then
+							outbound.streamSettings = outbound.streamSettings or {}
+							outbound.streamSettings.sockopt = outbound.streamSettings.sockopt or {}
+							outbound.streamSettings.sockopt.dialerProxy = front_tag
+						end
+					end
+					for _, _outbound in ipairs(outbounds) do
+						if not has_add_outbound and _outbound.tag == outbound.tag then return outbound.tag end
+					end
 					local default_outbound_tag, last_insert_outbound = set_outbound_detour(node, outbound, outbounds)
 					if not has_add_outbound then
-						local insert_index = #outbounds + 1
-						if tag == "default" then
-							insert_index = 1
-						end
+						if not front_tag then insert_index = tag == "default" and 1 or #outbounds + 1 end
 						table.insert(outbounds, insert_index, outbound)
 					end
 					if last_insert_outbound then
@@ -1484,7 +1572,11 @@ function gen_config(var)
 					}
 					local preproxy_node_id = node[rule_name .. "_proxy_tag"]
 					if preproxy_node_id == _node_id then preproxy_node_id = nil end
-					if preproxy_node_id then
+					local target_node = get_node_by_id(_node_id)
+					if preproxy_node_id and not (target_node and target_node.protocol and target_node.protocol:find("^_")) then
+						proxy_table.front_id = preproxy_node_id
+						return gen_outbound_get_tag(flag, _node_id, rule_name, proxy_table)
+					elseif preproxy_node_id then
 						proxy_table.chain_proxy = "2"
 						proxy_table.to_node = _node_id
 						return gen_outbound_get_tag(flag, preproxy_node_id, rule_name, proxy_table)
