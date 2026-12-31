@@ -107,4 +107,4 @@ jobs:
           git log --no-merges --format='- %s' $range > notes.md
           python3 .github/scripts/make_versions.py "$GITHUB_REPOSITORY" "$VERSION" "$MIN_XRAY" notes.md packages old.json tags.txt versions.json
           # gh 会先建草稿、传完文件再公开，失败时删除草稿，路由器不会看到缺文件的版本
-          gh release create "$VERSION" --latest --target "$GITHUB_SHA" --title "$VERSION" --notes-file notes.md packages/* versions.json
+          gh release create "$VERSION" --latest --target "$GITHUB_SHA" --title "NetPilot $VERSION" --notes-file notes.md packages/* versions.json

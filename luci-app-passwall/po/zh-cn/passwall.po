@@ -2187,8 +2187,8 @@ msgstr "当前"
 msgid "Go to App Update"
 msgstr "去更新 Xray"
 
-msgid "PassWall will restart and the network may drop briefly. The current configuration is backed up first."
-msgstr "安装时 PassWall 会重启，网络可能短暂中断。安装前会自动备份当前配置。"
+msgid "NetPilot will restart and the network may drop briefly. The current configuration is backed up first."
+msgstr "安装时 NetPilot 会重启，网络可能短暂中断。安装前会自动备份当前配置。"
 
 msgid "The current configuration is kept, but older versions may not support newer settings."
 msgstr "回退会保留当前配置，但旧版本可能不支持较新的设置。"
@@ -2217,8 +2217,8 @@ msgstr "登录已过期，请刷新页面重新登录。"
 msgid "Unsaved changes on this page will be lost."
 msgstr "本页未保存的修改会丢失。"
 
-msgid "PassWall was updated, but the language package was not installed. Run a force update on the App Update page."
-msgstr "PassWall 已更新，但语言包没有装上，请到“组件更新”页强制更新。"
+msgid "NetPilot was updated, but the language package was not installed. Run a force update on the App Update page."
+msgstr "NetPilot 已更新，但语言包没有装上，请到“组件更新”页强制更新。"
 
 msgid "Applies to all node types except Hysteria2 Realms.<br>You can only use manual or imported nodes as chained nodes."
 msgstr "适用于除 Hysteria2 Realms 以外的所有节点类型。<br>仅支持手动添加或导入的节点用作链式节点。"

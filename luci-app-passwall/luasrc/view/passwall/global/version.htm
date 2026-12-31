@@ -43,7 +43,7 @@ local api = self.map.api
 
 <div class="pwv" id="pwv">
 	<button type="button" id="pwv-toggle" aria-expanded="false" aria-controls="pwv-panel">
-		<span>PassWall <span id="pwv-label"><%=api.util.pcdata(api.get_version())%></span></span>
+		<span>NetPilot <span id="pwv-label"><%=api.util.pcdata(api.get_version())%></span></span>
 		<span id="pwv-dot" role="img" aria-label="<%:New version available%>" hidden></span>
 	</button>
 	<div id="pwv-panel" role="group" aria-label="<%:Current version%>" hidden>
@@ -185,7 +185,7 @@ local api = self.map.api
 		if (installing || checking) return;
 		target = release;
 		$("confirm-text").textContent = release.version + ": " +
-			'<%:PassWall will restart and the network may drop briefly. The current configuration is backed up first.%>' +
+			'<%:NetPilot will restart and the network may drop briefly. The current configuration is backed up first.%>' +
 			' <%:Unsaved changes on this page will be lost.%>' +
 			(rollback ? ' <%:The current configuration is kept, but older versions may not support newer settings.%>' : "");
 		$("actions").hidden = true;
@@ -221,7 +221,7 @@ local api = self.map.api
 				json = await (await fetch(statusUrl + id + ".json?_=" + Date.now(), { cache: "no-store", signal: timeout() })).json();
 			} catch (error) { continue; }
 			if (json.code === 0) return;
-			if (json.code === 3) throw Object.assign(new Error('<%:PassWall was updated, but the language package was not installed. Run a force update on the App Update page.%>'), { recheck: true });
+			if (json.code === 3) throw Object.assign(new Error('<%:NetPilot was updated, but the language package was not installed. Run a force update on the App Update page.%>'), { recheck: true });
 			if (json.code === 2) throw new Error('<%:Backup failed, nothing was installed.%>');
 			if (typeof json.code === "number") throw new Error('<%:Update failed%>');
 		}
