@@ -306,7 +306,30 @@ each("global", function(s)
 	end
 end)
 
+-- 26.9.16 到 26.12.26 的规则选了与全局相同的节点时，页面不保存它自己的模式，运行时用全局的。
+-- 现在规则只按自己的设置运行，所以改成“使用全局配置”；总开关没有打开时这样会变成不代理，改为抄下全局的模式。
+-- 其他没有模式的规则写明一直在用的默认值，以后再运行时就不会被当成这种规则
+local MODE_OPTIONS = { "proxy_mode_preset", "use_direct_list", "use_proxy_list", "use_block_list", "use_gfw_list", "chn_list", "tcp_proxy_mode", "udp_proxy_mode" }
+local MODE_DEFAULTS = { chn_list = "direct", tcp_proxy_mode = "proxy", udp_proxy_mode = "proxy" }
+local function migrate_rule_mode(s, global)
+	if s.use_global_config == "1" or s.mode == "0" or (s.node or s.tcp_node or "") == "" then return end
+	if s.chn_list or s.tcp_proxy_mode or s.udp_proxy_mode then return end
+	-- 更早的版本还是 tcp_node，一直按规则自己的设置运行
+	local same = s.node ~= nil and s.node == global.node
+	if same and global.enabled == "1" then
+		set(s, "use_global_config", "1")
+		set(s, "node", nil)
+		set(s, "proxy_mode_preset", nil)
+		return
+	end
+	for _, option in ipairs(MODE_OPTIONS) do
+		set(s, option, same and global[option] or s[option] or MODE_DEFAULTS[option])
+	end
+end
+
+local global = sections("global")[1] or {}
 each("acl_rule", function(s)
+	migrate_rule_mode(s, global)
 	move(s, "tcp_node", "node")
 	set(s, "udp_node", nil)
 	-- 增加“不代理”模式之前，规则都是代理；没有写明时会被当作不代理

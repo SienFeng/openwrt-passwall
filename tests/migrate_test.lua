@@ -283,6 +283,35 @@ eq("已有的模式保留", a.mode .. a.proxy_mode_preset, "0gfwlist")
 _, _, _, a = ports(BOTH, nil, "option use_global_config '1'")
 eq("使用全局配置的规则没有自己的模式", a.proxy_mode_preset, nil)
 
+-- 26.9.16 到 26.12.26：规则选了与全局相同的节点时，页面不保存它自己的模式，运行时用全局的
+local function same_node(name, options, enabled)
+	local p = run("规则的模式：" .. name, ([[
+config global
+	option enabled '%s'
+	option node 'land'
+	option proxy_mode_preset 'gfw'
+	option use_block_list '1'
+	option chn_list '0'
+	option tcp_proxy_mode 'disable'
+	option udp_proxy_mode 'disable'
+
+config acl_rule 'acl_00001'
+	option tcp_redir_ports '1:65535'
+	%s
+]]):format(enabled or "1", options))
+	local a, list = p.acl_00001, {}
+	for i, option in ipairs({ "use_global_config", "node", "proxy_mode_preset", "use_block_list", "chn_list", "tcp_proxy_mode", "udp_proxy_mode", "tcp_redir_ports" }) do list[i] = tostring(a[option]) end
+	return table.concat(list, " ")
+end
+eq("与全局节点相同：改为使用全局配置，自己的端口保留", same_node("总开关打开", "option node 'land'"), "1 nil nil nil nil nil nil 1:65535")
+eq("  总开关没有打开时抄下全局的模式", same_node("总开关关闭", "option node 'land'", "0"), "nil land gfw 1 0 disable disable 1:65535")
+eq("  有自己的模式时不变", same_node("有自己的模式", "option node 'land'\n\toption proxy_mode_preset 'chn_whitelist'\n\toption chn_list 'direct'\n\toption tcp_proxy_mode 'proxy'\n\toption udp_proxy_mode 'proxy'"),
+	"nil land chn_whitelist nil direct proxy proxy 1:65535")
+eq("  不代理的规则不变", same_node("不代理", "option node 'land'\n\toption mode '0'"), "nil land custom nil nil nil nil 1:65535")
+eq("与全局节点不同：写明一直在用的默认模式", same_node("其他节点", "option node 'front'"), "nil front custom nil direct proxy proxy 1:65535")
+eq("更早的版本同样如此，与全局节点相同时也按自己的设置", same_node("26.1.1", "option tcp_node 'land'\n\toption udp_node 'tcp'"), "nil land custom nil direct proxy proxy 1:65535")
+eq("没有选择节点的规则不变", same_node("没有节点", "option remarks 'x'"), "nil nil custom nil nil nil nil 1:65535")
+
 -- ===== 分流 FakeDNS =====
 local FAKE = [[
 	option Direct '_direct'
