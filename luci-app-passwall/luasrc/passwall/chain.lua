@@ -20,17 +20,29 @@ function front_id(node)
 	return node.preproxy_node or ""
 end
 
--- 经本地转发口连接时使用的服务器端口；端口跳跃的节点取第一个端口
+-- 经上一跳连接时使用的服务器端口；端口跳跃的节点取第一个端口
 function relay_port(node)
 	local port = node.port or node.hysteria2_hop or node.hysteria_hop
 	return port and tonumber(tostring(port):match("%d+")) or nil
 end
 
--- 负载均衡类节点的成员 id 列表；get_batch(node) 用于按组批量添加的节点
-function members(node, get_batch)
+-- 分流、负载均衡类节点的成员 id 列表。
+-- get_batch(node)：返回按组批量添加的节点；get_rules(node)：返回分流节点生效的规则名；get_node(id)：返回节点
+function members(node, get_batch, get_rules, get_node)
 	local ids = {}
 	local function add(list)
 		for _, id in ipairs(type(list) == "table" and list or { list }) do ids[#ids + 1] = id end
+	end
+	if node.protocol == "_shunt" then
+		local function add_rule(target, front)
+			-- _direct 等不是节点；目标已删除的规则没有流量，设了前置也会被阻断
+			if not target or not get_node(target) then return end
+			-- 规则级前置替换目标节点自己的前置，因此只沿它继续查找
+			add(front ~= target and front or target)
+		end
+		for _, name in ipairs(get_rules(node)) do add_rule(node[name], node[name .. "_proxy_tag"]) end
+		add_rule(node.default_node, node.default_proxy_tag)
+		return ids
 	end
 	if node.node_add_mode == "batch" then
 		add(get_batch(node))
@@ -69,7 +81,7 @@ end
 
 -- 校验节点的完整链路。
 -- opts.front：规则级前置，替换节点自己的前置
--- opts.members(node)：返回负载均衡类节点的成员 id 列表
+-- opts.members(node)：返回分流、负载均衡类节点的成员，或 Socks 服务自动切换的后备节点
 -- 返回 true，或 nil, "missing"|"loop", 出错路径（最前一跳在首位）
 function check(node_id, get_node, opts)
 	opts = opts or {}
@@ -81,25 +93,30 @@ function check(node_id, get_node, opts)
 		return ids
 	end
 
-	-- 沿组成员继续查找，返回第一个回到链路上的节点 id；成员自身缺失不算本链路的错误
-	local function find_back(id, seen)
-		if on_chain[id] then return id end
-		if seen[id] then return nil end
-		seen[id] = true
-		local node = get_node(id)
-		if not node then return nil end
-		if node[".type"] == "socks" then
-			return node.node and find_back(node.node, seen)
-		end
-		if node.protocol and node.protocol:find("^_") then
-			for _, member in ipairs(opts.members and opts.members(node) or {}) do
-				local found = find_back(member, seen)
+	-- 流量可能选中的其他节点
+	local function alternatives(node)
+		return opts.members and opts.members(node) or {}
+	end
+
+	-- 沿可能选中的节点继续查找，返回第一个回到链路上的节点 id；这些节点自身缺失不算本链路的错误
+	local function find_back(ids, seen)
+		for _, id in ipairs(ids) do
+			-- 规则级前置只对这一条规则生效：从别处再用到起点时走它自己的前置，不一定成环
+			if on_chain[id] and not (id == node_id and opts.front) then return id end
+			local node = not seen[id] and get_node(id)
+			seen[id] = true
+			if node then
+				local found
+				if node[".type"] == "socks" then
+					found = find_back({ node.node }, seen) or find_back(alternatives(node), seen)
+				elseif node.protocol and node.protocol:find("^_") then
+					found = find_back(alternatives(node), seen)
+				else
+					found = find_back({ front_id(node) }, seen)
+				end
 				if found then return found end
 			end
-			return nil
 		end
-		local front = front_id(node)
-		return front and find_back(front, seen)
 	end
 
 	local function visit(id, front, trail)
@@ -113,7 +130,9 @@ function check(node_id, get_node, opts)
 		on_chain[id] = true
 		trail[#trail + 1] = id
 		if node[".type"] == "socks" then
-			-- Socks 服务由独立进程运行，但它使用的节点若又以本链路为前置，流量会原地打转
+			-- Socks 服务由独立进程运行，但它使用或可能切换到的节点若又以本链路为前置，流量会原地打转
+			local found = find_back(alternatives(node), {})
+			if found then return nil, "loop", reversed(trail, found) end
 			if node.node and get_node(node.node) then
 				return visit(node.node, nil, trail)
 			end
@@ -122,10 +141,8 @@ function check(node_id, get_node, opts)
 		if node.protocol and node.protocol:find("^_") then
 			-- 组本身作为起点时，成员在生成时逐个校验并剔除
 			if id == node_id then return true end
-			for _, member in ipairs(opts.members and opts.members(node) or {}) do
-				local found = find_back(member, {})
-				if found then return nil, "loop", reversed(trail, found) end
-			end
+			local found = find_back(alternatives(node), {})
+			if found then return nil, "loop", reversed(trail, found) end
 			return true
 		end
 		front = front or front_id(node)

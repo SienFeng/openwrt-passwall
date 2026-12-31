@@ -70,5 +70,47 @@ local batch_opts = { members = function(n) return chain.members(n, function() re
 eq("批量组成员含后备节点", table.concat(batch_opts.members(batch), ","), "x,b")
 eq("批量组后备节点成环", check("b", nodes({ g = batch, x = N(), b = N("g") }), batch_opts), "loop:b,g,b")
 
+-- Socks 服务使用的分流节点、自动切换的后备节点也要参与循环检查
+local sections
+local opts = { members = function(n)
+	if n[".type"] == "socks" then return n.backup or {} end
+	return chain.members(n, function() return {} end, function() return { "R1", "R2" } end, function(id) return sections[id] end)
+end }
+local function via_shunt(shunt, extra, front)
+	local t = { a = N("s"), b = N("a"), c = N(), s = { [".type"] = "socks", node = "g" }, g = N(nil, { protocol = "_shunt" }) }
+	for k, v in pairs(shunt) do t.g[k] = v end
+	for k, v in pairs(extra or {}) do t[k] = v end
+	sections = t
+	return check("a", nodes(t), { members = opts.members, front = front })
+end
+eq("分流的默认节点是本节点", via_shunt({ default_node = "a" }), "loop:a,g,s,a")
+eq("分流的规则目标是本节点", via_shunt({ default_node = "c", R2 = "a" }), "loop:a,g,s,a")
+eq("分流的规则目标以本节点为前置", via_shunt({ default_node = "c", R1 = "b" }), "loop:a,g,s,a")
+eq("分流的规则级前置用到本节点", via_shunt({ R1 = "c", R1_proxy_tag = "b" }), "loop:a,g,s,a")
+eq("分流的默认前置用到本节点", via_shunt({ default_node = "c", default_proxy_tag = "a" }), "loop:a,g,s,a")
+eq("分流里的组含本节点", via_shunt({ default_node = "h" }, { h = N(nil, { protocol = "_balancing", balancing_node = { "c" }, fallback_node = "a" }) }), "loop:a,g,s,a")
+eq("分流只用到其他节点", via_shunt({ default_node = "_direct", R1 = "c", R2 = "_blackhole" }), "ok")
+eq("分流的目标或前置已删除", via_shunt({ default_node = "gone", R1 = "c", R1_proxy_tag = "gone" }), "ok")
+eq("目标已删除的规则没有流量", via_shunt({ default_node = "gone", default_proxy_tag = "a", R1 = "gone", R1_proxy_tag = "b" }), "ok")
+eq("分流的规则级前置替换了目标自己的前置", via_shunt({ default_node = "c", R1 = "b", R1_proxy_tag = "c", R2 = "a", R2_proxy_tag = "c" }), "ok")
+eq("前置与目标相同时不算规则级前置", via_shunt({ R1 = "b", R1_proxy_tag = "b" }), "loop:a,g,s,a")
+eq("规则级前置只对本条规则生效", via_shunt({ default_node = "a" }, { a = N() }, "s"), "ok")
+eq("从别处回到本节点时走它自己的前置", via_shunt({ default_node = "a" }, nil, "s"), "loop:s,g,s,a")
+
+local function via_backup(backup, extra)
+	local t = { a = N("s"), b = N("a"), c = N(), s = { [".type"] = "socks", node = "c", backup = backup } }
+	for k, v in pairs(extra or {}) do t[k] = v end
+	return check("a", nodes(t), opts)
+end
+eq("自动切换的后备含本节点", via_backup({ "c", "a" }), "loop:a,s,a")
+eq("自动切换的后备以本节点为前置", via_backup({ "b" }), "loop:a,s,a")
+eq("自动切换的后备与本节点无关", via_backup({ "c", "gone" }), "ok")
+eq("未启用自动切换", via_backup(nil), "ok")
+eq("前置链更深处的 Socks 服务", check("d", nodes({ d = N("a"), a = N("s"), s = { [".type"] = "socks", node = "c", backup = { "d" } }, c = N() }), opts), "loop:d,s,a,d")
+-- 与本节点无关的环不能让检查停不下来，也不能算作本节点的循环
+eq("互相引用的组和 Socks 服务", via_shunt({ default_node = "h" }, {
+	h = N(nil, { protocol = "_balancing", balancing_node = { "x" }, fallback_node = "i" }), i = N(nil, { protocol = "_balancing", balancing_node = { "x" }, fallback_node = "h" }),
+	x = N("s2"), s2 = { [".type"] = "socks", node = "x", backup = { "h" } } }), "ok")
+
 print(("chain_test: %d 项，失败 %d"):format(total, failed))
 os.exit(failed == 0 and 0 or 1)

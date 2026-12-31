@@ -305,7 +305,7 @@ descrStr = translate(descrStr)
 
 o1 = s:option(ListValue, "preproxy_node", translate("Preproxy Node"))
 o1:depends({ ["chain_proxy"] = "1" })
-o1.description = descrStr
+o1.description = translate("Applies to all node types except Hysteria2 Realms.<br>You can only use manual or imported nodes as chained nodes.")
 o1.template = m:template_path("/cbi/nodes_listvalue")
 o1.group = {}
 

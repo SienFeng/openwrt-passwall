@@ -274,20 +274,13 @@ function gen_outbound(flag, node, tag, proxy_table)
 					path = node.xhttp_path or "/",
 					host = node.xhttp_host,
 					extra = (function()
-						local extra = {}
-						if node.xhttp_extra then
-							local ok, parsed = pcall(jsonc.parse, api.base64Decode(node.xhttp_extra))
-							if ok and type(parsed) == "table" then
-								extra = parsed.extra or parsed.Extra or parsed
-							end
-						end
-						local download = extra.downloadSettings or extra.DownloadSettings
+						local extra = api.parse_xhttp_extra(node)
+						local download = extra.downloadSettings
 						if type(download) == "table" then
-							local sockopt = download.sockopt or download.Sockopt or {}
-							if not download.Sockopt then download.sockopt = sockopt end
-							if not (sockopt.mark or sockopt.Mark) then sockopt.mark = 255 end
-							local strategy = sockopt.domainStrategy or sockopt.DomainStrategy
-							local address = download.address or download.Address
+							local sockopt = download.sockopt
+							if not sockopt.mark then sockopt.mark = 255 end
+							local strategy = sockopt.domainStrategy
+							local address = download.address
 							if type(address) == "string" and api.datatypes.hostname(address) and not api.is_ip(address)
 								and (not strategy or (strategy ~= "" and strategy:lower() ~= "asis")) then
 								table.insert(node_domains, address:lower())
@@ -549,7 +542,7 @@ function gen_outbound(flag, node, tag, proxy_table)
 			if download_sockopt then
 				local upload = result.streamSettings.sockopt
 				download_sockopt.domainStrategy = upload.domainStrategy ~= "" and upload.domainStrategy or "UseIP"
-				if upload.happyEyeballs and not (download_sockopt.happyEyeballs or download_sockopt.HappyEyeballs) then
+				if upload.happyEyeballs and not download_sockopt.happyEyeballs then
 					download_sockopt.happyEyeballs = api.clone(upload.happyEyeballs)
 				end
 			end
@@ -1091,8 +1084,14 @@ function gen_config(var)
 					-- 转发口只有一个端口，端口跳跃不适用
 					node.hysteria_hop = nil
 					node.hysteria2_hop = nil
+					node.single_port = true
 					if not node.tls_serverName and not api.is_ip(node.address) then
 						node.tls_serverName = node.address
+					end
+					-- 未加密时核心默认用服务器地址作 Host，这里要换回原地址；加密时用的是上面的域名
+					if node.tls ~= "1" then
+						local host = api.is_ipv6(node.address) and api.get_ipv6_full(node.address) or node.address
+						for _, key in ipairs({"ws_host", "httpupgrade_host", "xhttp_host"}) do node[key] = node[key] or host end
 					end
 				end
 				node.address = server_host
@@ -1250,8 +1249,8 @@ function gen_config(var)
 			if fallback_node_id and fallback_node_id ~= "_direct" then
 				local is_new_node = true
 				for _, outbound in ipairs(outbounds) do
-					-- 以后备节点为前置的出站也带有相同前缀，它的出口是别的节点
-					if not outbound["_chain_front"] and string.sub(outbound.tag, 1, #fallback_node_id) == fallback_node_id then
+					-- 以后备节点为前置的出站也带有相同前缀，它的出口是别的节点；只作前置的出站又去掉了落地节点
+					if not outbound["_chain_front"] and not outbound["_front_only"] and string.sub(outbound.tag, 1, #fallback_node_id) == fallback_node_id then
 						is_new_node = false
 						fallback_node_tag = outbound.tag
 						break
@@ -1327,20 +1326,32 @@ function gen_config(var)
 			return balancer_tag, loopback_outbound
 		end
 
-		-- XHTTP 的下行可以单独连接另一个地址，必须与上行经过同一个前置
-		function set_dialer_proxy(outbound, dialer_tag)
+		-- 去掉端口跳跃。经上一跳时核心不知道服务器的实际地址，跳跃后会把数据发往 0.0.0.0；转发口则只有一个端口
+		local function remove_udphop(stream)
+			local masks = type(stream.finalmask) == "table" and stream.finalmask.udp
+			if type(masks) ~= "table" then return end
+			for i = #masks, 1, -1 do
+				if type(masks[i]) == "table" and tostring(masks[i].type):lower() == "udphop" then table.remove(masks, i) end
+			end
+			if #masks == 0 then stream.finalmask = api.cleanEmptyTables(stream.finalmask) end
+		end
+
+		-- 让 node 的出站经上一跳 dialer_tag 连接服务器
+		function set_dialer_proxy(node, outbound, dialer_tag)
 			local stream = outbound.streamSettings or {}
 			outbound.streamSettings = stream
 			stream.sockopt = stream.sockopt or {}
 			stream.sockopt.dialerProxy = dialer_tag
+			-- XHTTP 的下行可以单独连接另一个地址，必须与上行经过同一个前置
 			local extra = stream.xhttpSettings and stream.xhttpSettings.extra or {}
-			local download = extra.downloadSettings or extra.DownloadSettings
+			local download = extra.downloadSettings
 			if type(download) == "table" then
-				local sockopt = download.sockopt or download.Sockopt or {}
-				if not download.Sockopt then download.sockopt = sockopt end
-				sockopt.DialerProxy = nil
-				sockopt.dialerProxy = dialer_tag
+				download.sockopt = download.sockopt or {}
+				download.sockopt.dialerProxy = dialer_tag
+				remove_udphop(download)
 			end
+			remove_udphop(stream)
+			outbound.settings.port = outbound.settings.port or chain.relay_port(node)
 		end
 
 		function set_outbound_detour(node, outbound, outbounds_table)
@@ -1357,6 +1368,11 @@ function gen_config(var)
 					end
 				end
 				if to_node then
+					local chained_tag = outbound.tag .. " -> " .. to_node[".name"] .. (to_node.remarks and ":" .. to_node.remarks or "")
+					for _, o in ipairs(outbounds_table) do
+						if o.tag == chained_tag then return chained_tag, last_insert_outbound end
+					end
+					if api.is_hop_blocked(to_node, to_node.type ~= "Xray") then return "blackhole" end
 					local to_outbound
 					if to_node.type ~= "Xray" then
 						local in_tag = "inbound_" .. to_node[".name"] .. "_" .. tostring(outbound.tag)
@@ -1366,7 +1382,7 @@ function gen_config(var)
 							listen = "127.0.0.1",
 							port = new_port,
 							protocol = "tunnel",
-							settings = {allowedNetwork = "tcp,udp", rewriteAddress = to_node.address, rewritePort = tonumber(to_node.port)}
+							settings = {allowedNetwork = "tcp,udp", rewriteAddress = to_node.address, rewritePort = chain.relay_port(to_node)}
 						})
 						if to_node.tls_serverName == nil then
 							to_node.tls_serverName = to_node.address
@@ -1377,16 +1393,17 @@ function gen_config(var)
 							inboundTag = {in_tag},
 							outboundTag = outbound.tag
 						})
-						to_outbound = gen_outbound(node[".name"], to_node, to_node[".name"], {
+						to_outbound = gen_outbound(flag, to_node, to_node[".name"], {
 							tag = to_node[".name"],
 						})
 					else
-						to_outbound = gen_outbound(node[".name"], to_node)
+						to_outbound = gen_outbound(flag, to_node)
 					end
 					if to_outbound then
 						to_outbound.tag = outbound.tag .. " -> " .. to_outbound.tag
+						to_outbound["_landing"] = true
 						if to_node.type == "Xray" then
-							set_dialer_proxy(to_outbound, outbound.tag)
+							set_dialer_proxy(to_node, to_outbound, outbound.tag)
 						end
 						table.insert(outbounds_table, to_outbound)
 						default_outTag = to_outbound.tag
@@ -1403,8 +1420,6 @@ function gen_config(var)
 
 		-- 让外部进程连接本地转发口，再由转发口经 front_tag 到达节点服务器；返回改写后的节点副本
 		function gen_relay(node, front_tag)
-			local server_port = chain.relay_port(node)
-			if not node.address or not server_port then return nil end
 			local new_port = api.get_new_port()
 			local in_tag = "relay_" .. node[".name"] .. "_" .. new_port
 			table.insert(inbounds, {
@@ -1412,7 +1427,7 @@ function gen_config(var)
 				listen = "127.0.0.1",
 				port = new_port,
 				protocol = "tunnel",
-				settings = {allowedNetwork = "tcp,udp", rewriteAddress = node.address, rewritePort = server_port}
+				settings = {allowedNetwork = "tcp,udp", rewriteAddress = node.address, rewritePort = chain.relay_port(node)}
 			})
 			table.insert(rules, 1, {
 				inboundTag = {in_tag},
@@ -1440,6 +1455,9 @@ function gen_config(var)
 					as_front = true
 				})
 			end
+			if not front_tag then
+				api.log(string.format("  - 前置节点【%s】没有可用的出口，已阻断", front_node and front_node.remarks or front_id))
+			end
 			front_tags[front_id] = front_tag or "blackhole"
 			return front_tags[front_id]
 		end
@@ -1449,7 +1467,7 @@ function gen_config(var)
 			local node = get_node_by_id(node_id)
 			if not tag then tag = node[".name"] end
 			if node then
-				local front_id, front_tag, relayed
+				local front_id, front_tag, relayed, front_only
 				-- 节点自身排在它的前置之前
 				local insert_index = tag == "default" and 1 or #outbounds + 1
 				local is_special = node.protocol and node.protocol:find("^_")
@@ -1466,11 +1484,11 @@ function gen_config(var)
 					local is_native = node.type == "Xray" or node.type == "Socks"
 					-- 另一核心的节点由自己的进程处理自身的前置；规则级前置只有这里知道，须经转发口接入
 					if is_native or chain.is_external(node) or proxy_table.front_id then
+						if api.is_hop_blocked(node, not is_native) then return "blackhole" end
 						front_tag = gen_front(front_id, proxy_table)
 						if front_tag == "blackhole" then return "blackhole" end
 						if not is_native then
 							node = gen_relay(node, front_tag)
-							if not node then return "blackhole" end
 							relayed = true
 						end
 						node.chain_proxy = nil
@@ -1478,6 +1496,7 @@ function gen_config(var)
 				elseif proxy_table.as_front and node.chain_proxy == "2" then
 					-- 作为前置时不带入它自己的落地节点
 					node.chain_proxy = nil
+					front_only = true
 				end
 				if proxy_table.chain_proxy == "1" or proxy_table.chain_proxy == "2" then
 					node.chain_proxy = proxy_table.chain_proxy
@@ -1490,7 +1509,8 @@ function gen_config(var)
 				local outbound, has_add_outbound
 				for _, _outbound in ipairs(outbounds) do
 					-- Avoid generating duplicate nested processes
-					if _outbound["_chain_front"] == front_tag and _outbound["_flag_proxy_tag"] and _outbound["_flag_proxy_tag"]:find("socks <- " .. node[".name"], 1, true) then
+					-- 作为别人的落地节点生成的出站要经过那个节点，不能拿来作前置
+					if _outbound["_chain_front"] == front_tag and not (proxy_table.as_front and _outbound["_landing"]) and _outbound["_flag_proxy_tag"] and _outbound["_flag_proxy_tag"]:find("socks <- " .. node[".name"], 1, true) then
 						outbound = api.clone(_outbound)
 						outbound.tag = tag
 						break
@@ -1528,6 +1548,7 @@ function gen_config(var)
 					outbound = gen_outbound(flag, node, tag, relayed and { tag = front_tag } or proxy_table)
 				end
 				if outbound then
+					if node.single_port then remove_udphop(outbound.streamSettings or {}) end
 					if front_tag then
 						outbound["_chain_front"] = front_tag
 						-- 负载均衡靠 blc- 前缀选取探测对象，成员标签须保留前缀
@@ -1535,13 +1556,19 @@ function gen_config(var)
 							outbound.tag = front_tag .. " -> " .. outbound.tag
 						end
 						if not relayed then
-							set_dialer_proxy(outbound, front_tag)
+							set_dialer_proxy(node, outbound, front_tag)
 						end
 					end
+					outbound["_front_only"] = front_only
 					for _, _outbound in ipairs(outbounds) do
-						if not has_add_outbound and _outbound.tag == outbound.tag then return outbound.tag end
+						if not has_add_outbound and _outbound.tag == outbound.tag then
+							-- 同一节点可能先作为前置生成过，这里仍要接上它的落地节点
+							outbound, has_add_outbound = _outbound, true
+						end
 					end
 					local default_outbound_tag, last_insert_outbound = set_outbound_detour(node, outbound, outbounds)
+					-- 落地节点被阻断时不留下上一跳的出站，否则会被当成完整的节点复用
+					if default_outbound_tag == "blackhole" then return "blackhole" end
 					if not has_add_outbound then
 						if not front_tag then insert_index = tag == "default" and 1 or #outbounds + 1 end
 						table.insert(outbounds, insert_index, outbound)
@@ -1574,16 +1601,24 @@ function gen_config(var)
 					local preproxy_node_id = node[rule_name .. "_proxy_tag"]
 					if preproxy_node_id == _node_id then preproxy_node_id = nil end
 					local target_node = get_node_by_id(_node_id)
+					local outbound_tag
 					if preproxy_node_id and not (target_node and target_node.protocol and target_node.protocol:find("^_")) then
 						proxy_table.front_id = preproxy_node_id
-						return gen_outbound_get_tag(flag, _node_id, rule_name, proxy_table)
+						outbound_tag = gen_outbound_get_tag(flag, _node_id, rule_name, proxy_table)
 					elseif preproxy_node_id then
 						proxy_table.chain_proxy = "2"
 						proxy_table.to_node = _node_id
-						return gen_outbound_get_tag(flag, preproxy_node_id, rule_name, proxy_table)
+						outbound_tag = gen_outbound_get_tag(flag, preproxy_node_id, rule_name, proxy_table)
 					else
-						return gen_outbound_get_tag(flag, _node_id, rule_name, proxy_table)
+						outbound_tag = gen_outbound_get_tag(flag, _node_id, rule_name, proxy_table)
 					end
+					-- 链路缺了一头时返回空值，流量会改走默认出口甚至直连
+					if preproxy_node_id and not outbound_tag then
+						api.log(string.format("  - 分流规则【%s】设置了前置，但目标节点或前置节点不可用，已阻断",
+							rule_name == "default" and "默认" or api.uci_get_c(rule_name, "remarks") or rule_name))
+						return "blackhole"
+					end
+					return outbound_tag
 				end
 				return nil
 			end

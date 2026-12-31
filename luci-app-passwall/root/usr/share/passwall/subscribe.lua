@@ -2064,7 +2064,6 @@ local function update_node(manual)
 			if sub_cfg.chain_proxy == "1" and sub_cfg.preproxy_node and sub_cfg.preproxy_node ~= "" then
 				-- 前置节点可以是任意类型，也可以有自己的前置；失效时由生成配置时阻断
 				preproxy_node_group = sub_cfg.preproxy_node
-				chain_node_type = "front"
 			end
 			to_node_group = (sub_cfg.chain_proxy == "2") and valid_chain_node(sub_cfg.to_node) or ""
 			outbound_iface_group = (sub_cfg.chain_proxy == "3") and sub_cfg.outbound_iface or ""
@@ -2098,12 +2097,9 @@ local function update_node(manual)
 					end
 					values.domain_strategy = ds
 				end
-				-- 订阅组链式代理
+				-- 订阅组链式代理：落地节点和出口网卡只有这两种类型支持
 				if chain_node_type ~= "" then
-					if preproxy_node_group ~="" then
-						values.chain_proxy = "1"
-						values.preproxy_node = preproxy_node_group
-					elseif to_node_group ~= "" then
+					if to_node_group ~= "" then
 						values.chain_proxy = "2"
 						values.to_node = to_node_group
 					elseif outbound_iface_group ~= "" then
@@ -2111,6 +2107,11 @@ local function update_node(manual)
 						values.outbound_iface = outbound_iface_group
 					end
 				end
+			end
+			-- 前置适用于所有类型，Realms 除外
+			if preproxy_node_group ~= "" and not values.hysteria2_realms then
+				values.chain_proxy = "1"
+				values.preproxy_node = preproxy_node_group
 			end
 			-- 按 uci_set 的规则把数字转为字符串，省略空字符串和空列表，非空列表保留为 table。
 			-- 在覆盖完成后过滤空值，使订阅组的空设置也能清除同名节点字段。
