@@ -58,7 +58,7 @@ jobs:
         run: |
           sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=${VERSION##*-}/" luci-app-passwall/Makefile
           printf '%s\n' CONFIG_ALL_NONSHARED=n CONFIG_ALL_KMODS=n CONFIG_ALL=n CONFIG_AUTOREMOVE=n \
-            CONFIG_LUCI_LANG_zh_Hans=y CONFIG_PACKAGE_luci-app-passwall=m > .config
+            CONFIG_LUCI_LANG_zh_Hans=y CONFIG_LUCI_LANG_zh_Hant=y CONFIG_PACKAGE_luci-app-passwall=m > .config
       - uses: openwrt/gh-action-sdk@f5813d30eeef3534b58ac7e79c5d8842b6035434
         env:
           ARCH: ${{ matrix.arch }}
@@ -68,10 +68,10 @@ jobs:
           VER: ${{ matrix.ver }}
         run: |
           mkdir upload
-          find bin/packages/ -type f \( -name 'luci-app-passwall*' -o -name 'luci-i18n-passwall-zh-cn*' \) |
+          find bin/packages/ -type f \( -name 'luci-app-passwall*' -o -name 'luci-i18n-passwall-zh-*' \) |
             while read -r f; do cp "$f" "upload/${VER}_$(basename "$f")"; done
           ls -l upload
-          [ "$(ls upload | wc -l)" = 2 ]
+          [ "$(ls upload | wc -l)" = 3 ]
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages-${{ strategy.job-index }}
@@ -108,7 +108,10 @@ jobs:
             if git merge-base --is-ancestor "$base" HEAD; then range="$base..HEAD"; fi
           fi
           if [ -n "$range" ]; then
-            git log --no-merges --format='- %s' "$range" > notes.md
+            # 合并上游只列一行，不逐条列出上游的提交；这类合并提交的说明要以 Merge upstream 开头
+            git log --merges --grep='^Merge upstream' --format='- %s' "$range" > notes.md
+            upstream=$(git log --merges --grep='^Merge upstream' --format=%P "$range" | cut -d' ' -f2)
+            git log --no-merges --format='- %s' "$range" --not $upstream >> notes.md
           else
             # 历史中找不到基准时无法区分上游的提交，不列出
             echo '- First release' > notes.md

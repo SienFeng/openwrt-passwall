@@ -20,7 +20,7 @@ NetPilot 基于 [PassWall](https://github.com/Openwrt-Passwall/openwrt-passwall)
 
 ## 安装
 
-在 [Releases](https://github.com/SienFeng/openwrt-passwall/releases) 按系统版本下载主程序 `luci-app-passwall` 和中文语言包 `luci-i18n-passwall-zh-cn`：
+在 [Releases](https://github.com/SienFeng/openwrt-passwall/releases) 按系统版本下载主程序 `luci-app-passwall` 和中文语言包 `luci-i18n-passwall-zh-cn`（繁体为 `luci-i18n-passwall-zh-tw`）：
 
 | 文件名开头 | OpenWrt 版本 | 格式 |
 | --- | --- | --- |

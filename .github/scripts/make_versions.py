@@ -26,8 +26,8 @@ def main():
     for name in os.listdir(folder):
         with open(os.path.join(folder, name), "rb") as f:
             files[name] = f.read()
-    if len(files) != 6:
-        sys.exit(f"安装包应为 6 个，实际 {len(files)} 个：{sorted(files)}")
+    if len(files) != 9:
+        sys.exit(f"安装包应为 9 个，实际 {len(files)} 个：{sorted(files)}")
     with open(notes, encoding="utf-8") as f:
         text = f.read()
     with open(old, encoding="utf-8") as f:
