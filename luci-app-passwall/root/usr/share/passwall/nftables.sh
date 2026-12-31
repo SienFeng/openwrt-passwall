@@ -1812,6 +1812,13 @@ clear_nftset_cache() {
 	rm -rf $TMP_PATH2/user_rules
 }
 
+# 改用 iptables 后删除重启期间的阻断规则。策略路由和防火墙脚本已属于新规则，不能改动
+clear_blackhole_nftables() {
+	delete_nftables_batch 1 2>/dev/null || delete_nftables_batch 1 || return 1
+	del_script_mwan3
+	return 0
+}
+
 blackhole() {
 	[ -z "$(command -v log_i18n)" ] && . "$UTILS_PATH"
 	if blackhole_nftables; then
@@ -1824,21 +1831,25 @@ blackhole() {
 		flush_include 2>/dev/null || :
 		log_i18n 0 "Switched %s proxy rules to blackhole during reload." "nftables"
 	else
-		stop
+		# 用到链式节点时保留原来的规则：核心停止后流量同样会中断，新规则加载时一并替换
+		[ "$CHAIN_USED" = "1" ] || stop
 	fi
 }
 
 start() {
-	local RELOAD_BLACKHOLE=$(config_n_get @global_forwarding[0] reload_blackhole 0)
+	local RELOAD_BLACKHOLE=0
+	need_blackhole && RELOAD_BLACKHOLE=1
 	[ "$ENABLED_DEFAULT_ACL" = 0 ] && [ "$ENABLED_ACLS" = 0 ] && {
 		[ "$RELOAD_BLACKHOLE" = "1" ] && nft list chain $NFTABLE_NAME PSW_RULE >/dev/null 2>&1 && stop
 		return 0
 	}
 	add_firewall_rule || {
-		stop
+		# 用到链式节点时保留重启期间的阻断规则
+		[ "$CHAIN_USED" = "1" ] || stop
 		return 1
 	}
-	gen_include
+	# 规则已经生效，用到链式节点时不因为没有记下快照而停服
+	gen_include || [ "$CHAIN_USED" = "1" ]
 }
 
 stop() {
@@ -1875,6 +1886,9 @@ update_lan_sets)
 	;;
 blackhole)
 	blackhole
+	;;
+remove_blackhole)
+	clear_blackhole_nftables
 	;;
 stop)
 	stop

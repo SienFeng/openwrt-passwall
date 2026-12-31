@@ -118,6 +118,18 @@ msgstr "Socks 服務 [%s] 的節點已不存在，它原來設有鏈式代理，
 msgid "The node of ACL [%s] no longer exists. It used chained proxies, so traffic is blocked. Update the subscription to get the original node back, or select another node."
 msgstr "存取控制【%s】的節點已不存在，它原來設有鏈式代理，已阻斷。請重新訂閱到原節點，或選擇其他節點。"
 
+msgid "Startup failed. Chained proxies are in use, so proxied traffic is blocked instead of going direct."
+msgstr "啟動失敗。正在使用鏈式代理，原來走代理的流量已阻斷，不會直連。"
+
+msgid "Failed to switch %s proxy rules to blackhole. Proxied traffic may go direct during reload."
+msgstr "未能將 %s 代理規則切換為黑洞模式，重載期間代理流量可能直連。"
+
+msgid "Failed to remove the blackhole rules used during reload. Proxied traffic may stay blocked."
+msgstr "未能刪除重載期間的黑洞規則，代理流量可能仍被阻斷。"
+
+msgid "When chained proxies are in use, proxied traffic is always blocked during reload and if startup fails, with nftables or iptables."
+msgstr "使用鏈式代理時，重載期間和啟動失敗時始終阻斷代理流量，nftables 和 iptables 均適用。"
+
 msgid "Skip node [%s]: preproxy and landing nodes only work with the URL Test health check."
 msgstr "節點【%s】設定了前置代理節點或落地節點，僅「URL 測試」檢測方式支援，已跳過。"
 

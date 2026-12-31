@@ -2462,6 +2462,47 @@ function get_blocked_by(selected)
 	return names
 end
 
+-- 透明代理（主节点和启用的访问控制）用到的节点里，是否有前置、落地，或已丢失的链式节点。
+-- 用到时，重启期间和启动失败时都要阻断原来走代理的流量，不能直连
+function is_chain_used()
+	local ids, seen, lost = {}, {}, false
+	local function add(id)
+		if id and id ~= "" and not seen[id] then seen[id], ids[#ids + 1] = true, id end
+	end
+	local function use(section)
+		add(section.node)
+		if not get_chain_section(section.node or "") and get_lost_node(section, "node") then lost = true end
+	end
+	local function alternatives(section)
+		return get_alternatives(section, function(node_group, match_rule)
+			return (get_batch_nodes({ [".name"] = section[".name"], node_group = node_group, node_match_rule = match_rule }))
+		end)
+	end
+
+	if uci_get_c("@global[0]", "enabled") == "1" then use(uci_get_c("@global[0]")) end
+	if uci_get_c("@global[0]", "acl_enable") == "1" then
+		uci_foreach_c("acl_rule", function(s)
+			if s.enabled == "1" and s.use_global_config ~= "1" then use(s) end
+		end)
+	end
+	for _, id in ipairs(ids) do
+		local s = get_chain_section(id)
+		if s then
+			if is_chained(s) then return true end
+			if s[".type"] == "socks" then use(s) end
+			if s.protocol == "_shunt" then
+				local options = get_shunt_rules(s)
+				options[#options + 1] = "default_node"
+				for _, option in ipairs(options) do
+					if get_rule_front(s, option) or get_rule_blocked(s, option) then return true end
+				end
+			end
+			for _, next_id in ipairs(chain.next_ids(s, alternatives)) do add(next_id) end
+		end
+	end
+	return lost
+end
+
 -- 校验节点的完整链路。node 可以是改写过的副本（例如带上尚未保存的前置）；front 为规则级前置。
 -- 返回 true, nil, 完整路径；或 false, "missing"|"loop", 出错路径（均为 id 列表，最前一跳在首位）
 function check_chain(node, front)

@@ -1632,6 +1632,118 @@ get_ip6t_bin() {
 	echo $ip6t
 }
 
+# 重启期间挡住原来走代理的流量，用到链式节点时启用（官方只为 nftables 提供重载防泄漏）。
+# 停服会删掉全部 PSW 规则，因此先把规则和它们用到的集合各复制一份，名称中的 PSW 改为 PWB，代理动作改为丢弃；
+# 停服和加载规则照常进行，新规则加载后再删除副本。nat 表不能丢弃，改为转到没有程序监听的端口 1
+blackhole_iptables() {
+	local ipt_bin rules rules4="" rules6=""
+	# 规则已经删除、上次留下的副本还在时继续使用它
+	for ipt_bin in "$ipt" "$ip6t"; do
+		[ -z "$ipt_bin" ] || "${ipt_bin}-save"
+	done | grep "^:PSW " >/dev/null || return 0
+	# 插入位置按现有规则计算，因此先删除旧副本再读取
+	clear_blackhole_iptables || return 1
+	[ -z "$ipt" ] || rules4=$("${ipt}-save") || return 1
+	[ -z "$ip6t" ] || rules6=$("${ip6t}-save") || return 1
+
+	{
+		printf '%s\n%s\n' "$rules4" "$rules6"
+		echo "# ipset"
+		ipset save
+	} | awk '
+		/^# ipset$/ { is_set = 1; next }
+		!is_set {
+			while (match($0, /--match-set psw_[^ ]+/)) {
+				used[substr($0, RSTART + 12, RLENGTH - 12)] = 1
+				$0 = substr($0, RSTART + RLENGTH)
+			}
+			next
+		}
+		$2 in used { sub(/ psw_/, " pwb_"); print }
+	' | ipset -! restore || return 1
+
+	for ipt_bin in "$ipt" "$ip6t"; do
+		[ -n "$ipt_bin" ] || continue
+		rules="$rules4"
+		[ "$ipt_bin" = "$ip6t" ] && rules="$rules6"
+		rules=$(printf '%s\n' "$rules" | awk '
+			BEGIN { psw_chain = "PSW(_(OUTPUT|DNS))?" }
+			/^\*/ {
+				table = $1
+				chains = rules = entries = ""
+				split("", count)
+				split("", inserted)
+				next
+			}
+			table !~ /^\*(nat|mangle)$/ { next }
+			$1 ~ ("^:" psw_chain "$") {
+				sub(/PSW/, "PWB")
+				chains = chains $1 " - [0:0]\n"
+				next
+			}
+			$1 == "-A" {
+				chain = $2
+				is_entry = chain !~ ("^" psw_chain "$")
+				if (is_entry) {
+					count[chain]++
+					if (chain !~ /^(PREROUTING|OUTPUT)$/) next
+					if ($0 !~ (" -(j|g) " psw_chain " *$") && !/ -m comment --comment "?(PSW|PSW_DNS|PSW_DIRECT|mangle-OUTPUT-PSW)"?( |$)/) next
+				}
+				gsub(/PSW/, "PWB")
+				gsub(/--match-set psw_/, "--match-set pwb_")
+				if (!/ --to-ports 53 *$/) sub(/ --to-ports [0-9]+ *$/, " --to-ports 1")
+				sub(/ -(j|g) PWB_RULE *$/, " -j DROP")
+				sub(/ -j TPROXY .*$/, " -j DROP")
+				# 屏蔽列表和不代理的端口靠标记 88 拒绝，对应的规则也会被删除
+				sub(/ -j MARK --set-x?mark 0x58(\/0xffffffff)? *$/, " -j DROP")
+				if (!is_entry) {
+					rules = rules $0 "\n"
+					next
+				}
+				# 插在原来的入口之前，其余规则的先后不变
+				sub(/^-A [^ ]+/, "-I " chain " " (count[chain] + inserted[chain]++))
+				entries = entries $0 "\n"
+			}
+			$1 == "COMMIT" && chains != "" { printf "%s\n%s%s%sCOMMIT\n", table, chains, rules, entries }
+		') || return 1
+		[ -z "$rules" ] || printf '%s\n' "$rules" | "${ipt_bin}-restore" -w -n || return 1
+	done
+}
+
+# 删除重启期间的副本
+clear_blackhole_iptables() {
+	local ipt_bin batch
+	for ipt_bin in "$ipt" "$ip6t"; do
+		[ -n "$ipt_bin" ] || continue
+		batch=$("${ipt_bin}-save" | awk '
+			BEGIN { chain = "PWB(_(OUTPUT|DNS))?" }
+			/^\*/ { table = $1; entries = flush = remove = "" }
+			$1 ~ ("^:" chain "$") {
+				name = substr($1, 2)
+				flush = flush "-F " name "\n"
+				remove = remove "-X " name "\n"
+			}
+			$1 == "-A" && $2 ~ /^(PREROUTING|OUTPUT)$/ && ($0 ~ (" -(j|g) " chain " *$") || / -m comment --comment "?(PWB|PWB_DNS|PWB_DIRECT|mangle-OUTPUT-PWB)"?( |$)/) {
+				entries = entries "-D" substr($0, 3) "\n"
+			}
+			$1 == "COMMIT" && (entries flush) != "" { printf "%s\n%s%s%sCOMMIT\n", table, entries, flush, remove }
+		') || return 1
+		[ -z "$batch" ] || printf '%s\n' "$batch" | "${ipt_bin}-restore" -w -n || return 1
+	done
+	batch=$(ipset list -name 2>/dev/null | awk '/^pwb_/ { print "destroy", $0 }')
+	[ -z "$batch" ] || printf '%s\n' "$batch" | ipset restore
+}
+
+blackhole() {
+	[ -z "$(command -v log_i18n)" ] && . "$UTILS_PATH"
+	if blackhole_iptables; then
+		log_i18n 0 "Switched %s proxy rules to blackhole during reload." "iptables"
+	else
+		log_i18n 0 "Failed to switch %s proxy rules to blackhole. Proxied traffic may go direct during reload." "iptables"
+	fi
+	stop
+}
+
 start() {
 	[ "$ENABLED_DEFAULT_ACL" = 0 ] && [ "$ENABLED_ACLS" = 0 ] && return
 	add_firewall_rule
@@ -1687,6 +1799,13 @@ update_wan_sets)
 	;;
 update_lan_sets)
 	update_lan_sets
+	;;
+blackhole)
+	blackhole
+	;;
+remove_blackhole)
+	# 与官方删除规则时一样，失败后重新读取并重试一次
+	clear_blackhole_iptables 2>/dev/null || clear_blackhole_iptables
 	;;
 stop)
 	stop

@@ -132,5 +132,240 @@ for f in test.sh socks_auto_switch.sh; do
 	grep -q '"${TMP_PATH}/${test_flag}_"\*_plugin.pid' "$APP/$f"; check "$f 清理子进程插件" "0" "$?"
 done
 
+# 重启期间不直连：用到链式节点时始终启用阻断，其他情况与官方一致
+mkdir() { :; }
+{ for f in is_chain_used need_blackhole is_blackhole_stop remove_blackhole keep_blocked; do fn app.sh $f; done
+	# 只取停服时处理规则的部分，不包含结束进程和删除文件
+	fn app.sh stop | sed '/^	delete_ip2route$/,$d'; echo '}'
+	# 从启动全局节点到新规则加载完成
+	echo 'load_rules() {'; sed -n '/^	\[ "$ENABLED_DEFAULT_ACL" = 1 \] && {$/,/^	remove_blackhole$/p' "$APP/app.sh"; echo '}'; } > "$T/guard.sh"
+mark=$T/.blackhole
+# dash 没有 source；bash 的 POSIX 模式优先使用内建的 source
+source() { _file=$1; shift; . "$_file"; }
+guard() ( # 环境设置... -- 命令
+	TMP_PATH2=$T APP_PATH=$T CHAIN_USED= USE_TABLES=iptables ENABLED_DEFAULT_ACL=1 ENABLED_ACLS=0 PASSWALL_RESTART=1 used=false
+	global_enabled=1 global_acl_enable=0 global_forwarding_prefer_nft=1 global_forwarding_reload_blackhole=0
+	. "$T/guard.sh"
+	clean_log() { :; }; eval_cache_var() { :; }; set_cache_var() { echo "$1=$2" >> "$T/out"; }
+	lua_api() { echo "$used"; }
+	while [ "$1" != -- ]; do eval "$1"; shift; done
+	shift; "$@"
+)
+is_guarded() { guard "$@" -- is_blackhole_stop && echo yes || echo no; }
+command rm -f "$mark"
+diff=""
+for restart in 0 1; do for tables in "" iptables nftables; do for nft in 0 1; do for option in 0 1; do for on in 00 01 10 11; do for enabled in 00 01 10 11; do
+	want=no
+	[ "$restart$tables$nft$option" = 1nftables11 ] && [ "$on" != 00 ] && [ "$enabled" != 00 ] && want=yes
+	[ "$(is_guarded PASSWALL_RESTART=$restart USE_TABLES=$tables global_forwarding_prefer_nft=$nft global_forwarding_reload_blackhole=$option \
+		ENABLED_DEFAULT_ACL=${on%?} ENABLED_ACLS=${on#?} global_enabled=${enabled%?} global_acl_enable=${enabled#?})" = $want ] || diff="$diff $restart/$tables/$nft/$option/$on/$enabled"
+done; done; done; done; done; done
+check "没有链式节点时，停服是否阻断与官方条件一致" "end" "${diff}end"
+check "原来用到链式节点" "yes yes" "$(is_guarded CHAIN_USED=1) $(is_guarded CHAIN_USED=1 USE_TABLES=nftables)"
+check "  改用 iptables 时同样阻断" "yes" "$(is_guarded CHAIN_USED=1 USE_TABLES=nftables global_forwarding_prefer_nft=0)"
+check "新配置用到链式节点" "yes" "$(is_guarded CHAIN_USED=0 used=true)"
+check "单独停服" "no" "$(is_guarded CHAIN_USED=1 PASSWALL_RESTART=)"
+check "停用透明代理后重启" "no" "$(is_guarded CHAIN_USED=1 global_enabled=0)"
+check "原来没有启用透明代理" "no" "$(is_guarded CHAIN_USED=1 ENABLED_DEFAULT_ACL=0)"
+echo iptables > "$mark"; check "上次重启没有完成" "yes" "$(is_guarded USE_TABLES= ENABLED_DEFAULT_ACL=)"; command rm -f "$mark"
+
+# 参数与 fail 文件的内容相同时失败
+for f in iptables.sh nftables.sh app.sh; do printf '#!/bin/sh\necho "%s $*" >> "%s/out"\n[ "$*" != "$(cat "%s/fail")" ]\n' $f "$T" "$T" > "$T/$f"; chmod +x "$T/$f"; done; : > "$T/fail"
+out() { tr '\n' ';' < "$T/out"; [ ! -f "$mark" ] || printf '标记 %s' "$(cat "$mark")"; echo end; }
+: > "$T/out"; guard CHAIN_USED=1 -- stop; check "停服时改为阻断并记录类型" "iptables.sh blackhole;标记 iptablesend" "$(out)"
+: > "$T/out"; guard USE_TABLES= -- stop; check "上次停在停服之后：继续阻断" "iptables.sh blackhole;标记 iptablesend" "$(out)"
+: > "$T/out"; guard -- remove_blackhole; check "新规则加载后删除阻断规则" "iptables.sh remove_blackhole;end" "$(out)"
+echo iptables > "$mark"; : > "$T/out"; guard PASSWALL_RESTART= -- stop; check "单独停服时一并删除" "iptables.sh stop;iptables.sh remove_blackhole;end" "$(out)"
+echo nftables > "$mark"; : > "$T/out"; guard USE_TABLES=nftables -- remove_blackhole; check "nftables 的阻断规则已随新规则替换" "end" "$(out)"
+echo nftables > "$mark"; : > "$T/out"; guard -- remove_blackhole; check "改用 iptables 后删除 nftables 的阻断规则" "nftables.sh remove_blackhole;end" "$(out)"
+echo iptables > "$mark"; echo remove_blackhole > "$T/fail"; : > "$T/out"; guard -- remove_blackhole
+check "没有删掉时写日志，保留记录" "iptables.sh remove_blackhole;LOG Failed to remove the blackhole rules used during reload. Proxied traffic may stay blocked.;标记 iptablesend" "$(out)"
+: > "$T/fail"; command rm -f "$mark"
+
+# 启动失败：没有链式节点时照旧停服；用到时照常加载规则，流量到达没有程序的端口而中断
+load() { # 环境设置...
+	: > "$T/out"
+	guard 'start_global() { return ${g:-0}; }' 'start_dns() { echo "dns $NO_PLUGIN_DNS $resolve_dns_port" >> "$T/out"; return ${d:-0}; }' \
+		'acl_app() { echo acl >> "$T/out"; }' 'wait_core_ready() { echo wait >> "$T/out"; return ${w:-0}; }' 'stop() { echo "stop $PASSWALL_RESTART" >> "$T/out"; }' \
+		NODE=n REDIR_PORT=1041 GLOBAL_ACL_PATH=$T NO_PLUGIN_DNS= resolve_dns_port= "$@" -- load_rules && echo "ok $(out)" || echo "failed $(out)"
+}
+blocked="LOG Startup failed. Chained proxies are in use, so proxied traffic is blocked instead of going direct."
+check "启动：没有链式节点" "ok dns  ;iptables.sh start;end" "$(load)"
+check "  全局节点失败时停服" "failed LOG The global node failed to start. Stopping the service.;stop 1;end" "$(load g=1)"
+check "  DNS 失败时停服" "failed dns  ;LOG DNS failed to start. Stopping the service.;stop 1;end" "$(load d=1)"
+check "启动：用到链式节点" "ok dns  ;iptables.sh start;end" "$(load CHAIN_USED=1)"
+check "  全局节点失败时仍加载规则" "ok $blocked;ACL_GLOBAL_node=n;ACL_GLOBAL_redir_port=1041;dns 1 1;iptables.sh start;end" "$(load CHAIN_USED=1 g=1)"
+check "  DNS 失败时仍加载规则" "ok dns  ;$blocked;iptables.sh start;end" "$(load CHAIN_USED=1 d=1)"
+echo iptables > "$mark"; check "  规则加载后才删除阻断规则" "ok dns  ;iptables.sh start;iptables.sh remove_blackhole;end" "$(load CHAIN_USED=1)"
+check "nftables：没有链式节点且没有启用防泄漏" "ok dns  ;nftables.sh start;end" "$(load USE_TABLES=nftables)"
+check "  启用防泄漏" "ok dns  ;acl;wait;nftables.sh start;end" "$(load USE_TABLES=nftables global_forwarding_reload_blackhole=1 ENABLED_ACLS=1)"
+check "  核心没有就绪时停服" "failed dns  ;wait;LOG Proxy core failed to start. Stopping the service.;stop 0;end" "$(load USE_TABLES=nftables global_forwarding_reload_blackhole=1 w=1)"
+echo start > "$T/fail"; check "  规则加载失败时停服" "failed dns  ;wait;nftables.sh start;app.sh stop;end" "$(load USE_TABLES=nftables global_forwarding_reload_blackhole=1)"; : > "$T/fail"
+check "nftables：用到链式节点时不等待核心" "ok dns  ;acl;nftables.sh start;end" "$(load USE_TABLES=nftables CHAIN_USED=1 ENABLED_ACLS=1)"
+echo start > "$T/fail"; echo nftables > "$mark"; check "  规则加载失败时保留阻断规则" "failed dns  ;nftables.sh start;$blocked;标记 nftablesend" "$(load USE_TABLES=nftables CHAIN_USED=1)"; : > "$T/fail"
+check "  不再使用链式节点后的第一次重启" "ok dns  ;nftables.sh start;end" "$(load USE_TABLES=nftables CHAIN_USED=0)"
+
+{ fn nftables.sh blackhole; fn nftables.sh start; } > "$T/nft.sh"
+nft_run() ( # 是否用到链式节点 失败的步骤 blackhole|start
+	CHAIN_USED=$1 fail=$2 TMP_PATH2=$T ENABLED_DEFAULT_ACL=1 ENABLED_ACLS=0; : > "$T/out"
+	need_blackhole() { true; }; stop() { echo stop >> "$T/out"; }; remove_policy_routes() { :; }; flush_include() { :; }
+	for step in blackhole_nftables add_firewall_rule gen_include; do eval "$step() { [ \"\$fail\" != $step ]; }"; done
+	. "$T/nft.sh"
+	$3 && echo "ok $(out)" || echo "failed $(out)"
+)
+check "nftables 停服" "ok LOG Switched nftables proxy rules to blackhole during reload.;end" "$(nft_run 0 "" blackhole)"
+check "  没有改成时照旧停服；用到链式节点时保留原规则" "stop;end end" "$(nft_run 0 blackhole_nftables blackhole | cut -d' ' -f2) $(nft_run 1 blackhole_nftables blackhole | cut -d' ' -f2)"
+check "nftables 加载失败" "failed stop;end failed end" "$(nft_run 0 add_firewall_rule start) $(nft_run 1 add_firewall_rule start)"
+check "  没有记下快照" "failed end ok end" "$(nft_run 0 gen_include start) $(nft_run 1 gen_include start)"
+
+# iptables 停服：删除规则之前先插入一份只阻断的副本
+{ for f in blackhole_iptables clear_blackhole_iptables; do fn iptables.sh $f; done; } > "$T/ipt.sh"
+command mkdir "$T/fw"
+printf '#!/bin/sh\ncat "%s/fw/${0##*/}"\n' "$T" > "$T/v4-save"
+printf '#!/bin/sh\n{ echo "${0##*/} $*"; cat; } >> "%s/fw/log"\n' "$T" > "$T/v4-restore"
+cp "$T/v4-save" "$T/v6-save"; cp "$T/v4-restore" "$T/v6-restore"
+printf '#!/bin/sh\ncase "$*" in\nsave) cat "%s/fw/sets" ;;\n"list -name") awk "/^create/ { print \\$2 }" "%s/fw/sets" ;;\n*) { echo "ipset $*"; cat; } >> "%s/fw/log" ;;\nesac\n' "$T" "$T" "$T" > "$T/ipset"
+chmod +x "$T/v4-save" "$T/v6-save" "$T/v4-restore" "$T/v6-restore" "$T/ipset"
+ipt_run() ( ipt=$T/v4 ip6t=$T/v6 PATH=$T:$PATH; : > "$T/fw/log"; . "$T/ipt.sh"; $1; echo "$?" >> "$T/fw/log"; cat "$T/fw/log" )
+same() { command diff "$T/fw/want" "$T/fw/got" > "$T/fw/diff" && echo same || cat "$T/fw/diff"; }
+cat > "$T/fw/v4-save" <<'EOF'
+# Generated by iptables-save v1.8.7 on Thu Dec 31 12:00:00 2026
+*nat
+:PREROUTING ACCEPT [10:600]
+:OUTPUT ACCEPT [5:300]
+:PSW - [0:0]
+:PSW_CUSTOM - [0:0]
+:PSW_DNS - [0:0]
+:PSW_OUTPUT - [0:0]
+-A PREROUTING -m comment --comment PSW -m mark --mark 0x50005731 -j RETURN
+-A PREROUTING -m set --match-set psw_lan src -j PSW_DNS
+-A PREROUTING -m comment --comment "!fw3: Custom prerouting rule chain" -j prerouting_rule
+-A PREROUTING -p tcp -j PSW
+-A PREROUTING -j PSW_CUSTOM
+-A OUTPUT -m comment --comment PSW_DIRECT -m owner --gid-owner 9911 -j RETURN
+-A OUTPUT -o lo -p udp -m comment --comment PSW_DNS -m udp --dport 53 -j REDIRECT --to-ports 11400
+-A PSW -m set --match-set psw_vps dst -j RETURN
+-A PSW -p icmp -m comment --comment "默认" -j REDIRECT
+-A PSW -p tcp -m comment --comment "默认" -m multiport --dports 80,443 -m set --match-set psw_gfw dst -j REDIRECT --to-ports 1041
+-A PSW_CUSTOM -p tcp -j REDIRECT --to-ports 8080
+-A PSW_DNS -s 192.0.2.10/32 -p udp -m udp --dport 53 -j REDIRECT --to-ports 53
+-A PSW_DNS -p udp -m udp --dport 53 -j REDIRECT --to-ports 11400
+COMMIT
+*mangle
+:PREROUTING ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:PSW - [0:0]
+:PSW_DIVERT - [0:0]
+:PSW_OUTPUT - [0:0]
+:PSW_RULE - [0:0]
+-A PREROUTING -p tcp -m socket --transparent -j PSW_DIVERT
+-A PREROUTING -j PSW
+-A OUTPUT -p udp -m comment --comment mangle-OUTPUT-PSW -j PSW_OUTPUT
+-A PSW -m set --match-set psw_block dst -j MARK --set-xmark 0x58/0xffffffff
+-A PSW -p udp -m set --match-set psw_chn dst -m mark ! --mark 0x50005731 -j RETURN
+-A PSW -p udp -j PSW_RULE
+-A PSW -p udp -m mark --mark 0x50005731 -j TPROXY --on-port 1041 --on-ip 0.0.0.0 --tproxy-mark 0x0/0x0
+-A PSW_DIVERT -j MARK --set-xmark 0x50005731/0xffffffff
+-A PSW_OUTPUT -p udp -j PSW_RULE
+-A PSW_RULE -j CONNMARK --save-mark --nfmask 0xffffffff --ctmask 0xffffffff
+COMMIT
+*filter
+:FORWARD ACCEPT [0:0]
+-A FORWARD -p udp -m comment --comment PSW_REJECT -m mark --mark 0x58 -j REJECT --reject-with icmp-port-unreachable
+COMMIT
+EOF
+printf '*nat\n:PREROUTING ACCEPT [0:0]\nCOMMIT\n' > "$T/fw/v6-save"
+cat > "$T/fw/sets" <<'EOF'
+create psw_lan hash:net family inet hashsize 1024 maxelem 1048576
+add psw_lan 192.0.2.0/24
+create psw_vps hash:net family inet hashsize 1024 maxelem 1048576
+create psw_gfw hash:net family inet hashsize 1024 maxelem 1048576 timeout 172800
+add psw_gfw 198.51.100.1 timeout 0
+create psw_shunt hash:net family inet hashsize 1024 maxelem 1048576 timeout 172800
+create mwan3_connected hash:net family inet hashsize 1024 maxelem 65536
+add mwan3_connected 192.0.2.0/24
+EOF
+cat > "$T/fw/want" <<'EOF'
+ipset -! restore
+create pwb_lan hash:net family inet hashsize 1024 maxelem 1048576
+add pwb_lan 192.0.2.0/24
+create pwb_vps hash:net family inet hashsize 1024 maxelem 1048576
+create pwb_gfw hash:net family inet hashsize 1024 maxelem 1048576 timeout 172800
+add pwb_gfw 198.51.100.1 timeout 0
+v4-restore -w -n
+*nat
+:PWB - [0:0]
+:PWB_DNS - [0:0]
+:PWB_OUTPUT - [0:0]
+-A PWB -m set --match-set pwb_vps dst -j RETURN
+-A PWB -p icmp -m comment --comment "默认" -j REDIRECT
+-A PWB -p tcp -m comment --comment "默认" -m multiport --dports 80,443 -m set --match-set pwb_gfw dst -j REDIRECT --to-ports 1
+-A PWB_DNS -s 192.0.2.10/32 -p udp -m udp --dport 53 -j REDIRECT --to-ports 53
+-A PWB_DNS -p udp -m udp --dport 53 -j REDIRECT --to-ports 1
+-I PREROUTING 1 -m comment --comment PWB -m mark --mark 0x50005731 -j RETURN
+-I PREROUTING 3 -m set --match-set pwb_lan src -j PWB_DNS
+-I PREROUTING 6 -p tcp -j PWB
+-I OUTPUT 1 -m comment --comment PWB_DIRECT -m owner --gid-owner 9911 -j RETURN
+-I OUTPUT 3 -o lo -p udp -m comment --comment PWB_DNS -m udp --dport 53 -j REDIRECT --to-ports 1
+COMMIT
+*mangle
+:PWB - [0:0]
+:PWB_OUTPUT - [0:0]
+-A PWB -m set --match-set pwb_block dst -j DROP
+-A PWB -p udp -m set --match-set pwb_chn dst -m mark ! --mark 0x50005731 -j RETURN
+-A PWB -p udp -j DROP
+-A PWB -p udp -m mark --mark 0x50005731 -j DROP
+-A PWB_OUTPUT -p udp -j DROP
+-I PREROUTING 2 -j PWB
+-I OUTPUT 1 -p udp -m comment --comment mangle-OUTPUT-PWB -j PWB_OUTPUT
+COMMIT
+0
+EOF
+ipt_run blackhole_iptables > "$T/fw/got"; check "iptables 停服前插入只阻断的副本" "same" "$(same)"
+# 停服后只剩副本时继续使用；真正停服或新规则加载后全部删除，其他规则不动
+cp "$T/fw/v4-save" "$T/fw/psw"
+cat > "$T/fw/v4-save" <<'EOF'
+*nat
+:PREROUTING ACCEPT [0:0]
+:PSW_CUSTOM - [0:0]
+:PWB - [0:0]
+:PWB_DNS - [0:0]
+-A PREROUTING -m comment --comment PWB -m mark --mark 0x50005731 -j RETURN
+-A PREROUTING -m set --match-set pwb_lan src -j PWB_DNS
+-A PREROUTING -j PSW_CUSTOM
+-A OUTPUT -m comment --comment PWB_DIRECT -m owner --gid-owner 9911 -j RETURN
+-A PWB -m set --match-set pwb_vps dst -j RETURN
+COMMIT
+*filter
+:FORWARD ACCEPT [0:0]
+COMMIT
+EOF
+printf 'create pwb_lan hash:net family inet\ncreate mwan3_connected hash:net family inet\ncreate pwb_vps hash:net family inet\n' > "$T/fw/sets"
+check "  只剩副本时不再改动" "0" "$(ipt_run blackhole_iptables)"
+cat > "$T/fw/want" <<'EOF'
+v4-restore -w -n
+*nat
+-D PREROUTING -m comment --comment PWB -m mark --mark 0x50005731 -j RETURN
+-D PREROUTING -m set --match-set pwb_lan src -j PWB_DNS
+-D OUTPUT -m comment --comment PWB_DIRECT -m owner --gid-owner 9911 -j RETURN
+-F PWB
+-F PWB_DNS
+-X PWB
+-X PWB_DNS
+COMMIT
+ipset restore
+destroy pwb_lan
+destroy pwb_vps
+0
+EOF
+ipt_run clear_blackhole_iptables > "$T/fw/got"; check "  删除副本" "same" "$(same)"
+cp "$T/fw/psw" "$T/fw/v4-save"; echo 'create psw_lan hash:net family inet' > "$T/fw/sets"
+check "  没有副本时什么也不做" "0" "$(ipt_run clear_blackhole_iptables)"
+# 阻断期间路由器自身的 DNS 不通，解析节点域名改用直连组
+fn utils.sh get_host_ip > "$T/ip.sh"
+lookup() ( TMP_PATH2=$T IPv4_REGEX='[0-9.]+'; resolveip() { echo "$*"; }; run_as_direct() { echo "direct $*"; }; . "$T/ip.sh"; get_host_ip ipv4 "$1" 1 )
+check "解析节点域名" "192.0.2.9 -4 -t 1 a.example" "$(lookup 192.0.2.9) $(lookup a.example)"
+echo iptables > "$mark"; check "  阻断期间" "direct resolveip -4 -t 1 a.example" "$(lookup a.example)"; command rm -f "$mark"
+
 echo "shell_test: $total 项，失败 $failed"
 [ "$failed" = 0 ]

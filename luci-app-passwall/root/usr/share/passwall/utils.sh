@@ -218,6 +218,17 @@ get_geoip() {
 	[ -s "${output_path}" ] && cat "${output_path}"
 }
 
+# 以直连组运行命令，不经过代理和 DNS 重定向规则
+run_as_direct() {
+	lua - "$DIRECT_GID" "$@" <<-"LUA"
+		local n = require "nixio"
+		local unpack = table.unpack or unpack
+		if not n.setgid(tonumber(arg[1])) then os.exit(1) end
+		n.execp(unpack(arg, 2))
+		os.exit(127)
+	LUA
+}
+
 get_host_ip() {
 	local host=$2
 	local count=$3
@@ -236,7 +247,10 @@ get_host_ip() {
 	[ -z "$isip" ] && {
 		local t=4
 		[ "$1" = "ipv6" ] && t=6
-		local vpsrip=$(resolveip -$t -t "$count" "$host" | awk 'NR==1{print}')
+		# 重启期间路由器自身的 DNS 也被阻断，此时以直连组查询
+		local as_direct=""
+		[ -f "$TMP_PATH2/.blackhole" ] && as_direct=run_as_direct
+		local vpsrip=$($as_direct resolveip -$t -t "$count" "$host" | awk 'NR==1{print}')
 		ip=$vpsrip
 	}
 	[ -n "$ip" ] && echo "$ip"

@@ -163,6 +163,7 @@ o:depends("prefer_nft", "1")
 o.default = 0
 o.rmempty = false
 o.description = translate("Block proxy traffic during reload until the core is ready.<br>If startup fails, traffic can go direct. Requires nftables.")
+o.description = o.description .. "<br>" .. translate("When chained proxies are in use, proxied traffic is always blocked during reload and if startup fails, with nftables or iptables.")
 
 if has_xray then
 	s_xray = m:section(NamedSection, "@global_xray[0]", "global_xray", "Xray " .. translate("Settings"))

@@ -1795,15 +1795,60 @@ wait_core_ready() {
 	return 1
 }
 
+# 透明代理是否用到链式节点。用到时，重启期间和启动失败时都要阻断原来走代理的流量，不能直连
+is_chain_used() {
+	[ "$(lua_api "is_chain_used()")" = "true" ]
+}
+
+# 是否启用重载防泄漏。官方只用于 nftables 并默认关闭，用到链式节点时始终启用。
+# .blackhole 记录停服时留下的阻断规则属于 iptables 还是 nftables，新规则加载后删除
+need_blackhole() {
+	[ "$CHAIN_USED" = "1" ] || [ -f "$TMP_PATH2/.blackhole" ] ||
+		{ [ "$USE_TABLES" = "nftables" ] && [ "$(config_n_get @global_forwarding[0] reload_blackhole 0)" = "1" ]; }
+}
+
+# 这次停服是否留下阻断规则：重启后仍使用透明代理时才需要
+is_blackhole_stop() {
+	[ "${PASSWALL_RESTART:-0}" = "1" ] || return 1
+	[ "$(config_n_get @global[0] enabled 0)" = "1" ] || [ "$(config_n_get @global[0] acl_enable 0)" = "1" ] || return 1
+	# 上次重启没有完成，阻断规则还在
+	[ -f "$TMP_PATH2/.blackhole" ] && return 0
+	[ -n "$USE_TABLES" ] || return 1
+	[ "$ENABLED_DEFAULT_ACL" = "1" ] || [ "$ENABLED_ACLS" = "1" ] || return 1
+	{ need_blackhole && [ "$(config_n_get @global_forwarding[0] prefer_nft 1)" = "1" ]; } || [ "$CHAIN_USED" = "1" ] || is_chain_used
+}
+
+# 删除停服时留下的阻断规则。nftables 加载新规则时已一并替换，不用再删
+remove_blackhole() {
+	local tables
+	[ -f "$TMP_PATH2/.blackhole" ] || return 0
+	tables=$(cat "$TMP_PATH2/.blackhole")
+	{ [ "$tables" = "nftables" ] && [ "$USE_TABLES" = "nftables" ]; } || $APP_PATH/${tables}.sh remove_blackhole || {
+		log_i18n 0 "Failed to remove the blackhole rules used during reload. Proxied traffic may stay blocked."
+		return 1
+	}
+	rm -f "$TMP_PATH2/.blackhole"
+}
+
+# 用到链式节点时启动失败也不停服：规则照常加载，转发端口上没有程序，流量会中断而不是直连
+keep_blocked() {
+	[ "$CHAIN_USED" = "1" ] || return 1
+	log_i18n 0 "Startup failed. Chained proxies are in use, so proxied traffic is blocked instead of going direct."
+}
+
 start() {
 	busybox pgrep -f ${TMP_PATH}/bin > /dev/null 2>&1 && {
 		logger -t PSW-RESTART "Upgrade or overload residue is detected, and the subprocess is being called to perform complete cleaning..."
-		(stop "$1")
+		# 用到链式节点时按重启处理，期间同样要阻断
+		(is_chain_used && PASSWALL_RESTART=1; stop "$1")
 		sleep 2
 	}
 	mkdir -p /tmp/etc /tmp/log $TMP_PATH $TMP_BIN_PATH $TMP_SCRIPT_FUNC_PATH $TMP_ROUTE_PATH $TMP_ACL_PATH $TMP_PATH2
 	set_cache_var "LOCAL_DNS" "$LOCAL_DNS"
 	get_config
+	CHAIN_USED=0
+	is_chain_used && CHAIN_USED=1
+	set_cache_var "CHAIN_USED" "$CHAIN_USED"
 	GEO_DIR=$(config_n_get @global_rules[0] v2ray_location_asset "/usr/share/v2ray/")
 	export XRAY_LOCATION_ASSET="$TMP_PATH2/geodata"
 	mkdir -p "$XRAY_LOCATION_ASSET" 2>/dev/null
@@ -1834,36 +1879,51 @@ start() {
 	[ "$ENABLED_DEFAULT_ACL" = 1 ] && {
 		mkdir -p ${GLOBAL_ACL_PATH}
 		start_global || {
-			log_i18n 0 "The global node failed to start. Stopping the service."
-			stop
-			return 1
+			keep_blocked || {
+				log_i18n 0 "The global node failed to start. Stopping the service."
+				stop
+				return 1
+			}
+			# 端口照常登记，经过它们的流量和 DNS 查询都会中断
+			set_cache_var "ACL_GLOBAL_node" "$NODE"
+			set_cache_var "ACL_GLOBAL_redir_port" "$REDIR_PORT"
+			GLOBAL_SOCKS_server="127.0.0.1:$(config_n_get @global[0] node_socks_port 1070)"
+			NO_PLUGIN_DNS=1
+			resolve_dns_port=1
 		}
 		start_dns || {
-			log_i18n 0 "DNS failed to start. Stopping the service."
-			stop
-			return 1
+			keep_blocked || {
+				log_i18n 0 "DNS failed to start. Stopping the service."
+				stop
+				return 1
+			}
+			DNS_REDIRECT_PORT=1
 		}
 	}
 	local ACL_APP_STARTED=0
-	if [ "$USE_TABLES" = "nftables" ] && [ "$(config_n_get @global_forwarding[0] reload_blackhole 0)" = "1" ] &&
+	if [ "$USE_TABLES" = "nftables" ] && need_blackhole &&
 	   { [ "$ENABLED_DEFAULT_ACL" = "1" ] || [ "$ENABLED_ACLS" = "1" ]; }; then
 		[ "$ENABLED_ACLS" = "1" ] && {
 			[ "${TCP_PROXY_WAY}" = "tproxy" ] && is_tproxy="TPROXY" || unset is_tproxy
 			acl_app
 			ACL_APP_STARTED=1
 		}
-		wait_core_ready || {
+		# 用到链式节点时不等待：规则先加载，核心没有就绪或启动失败时流量是中断的，不必停服
+		[ "$CHAIN_USED" = "1" ] || [ "$(config_n_get @global_forwarding[0] reload_blackhole 0)" != "1" ] || wait_core_ready || {
 			log_i18n 0 "Proxy core failed to start. Stopping the service."
 			PASSWALL_RESTART=0 stop
 			return 1
 		}
 		source $APP_PATH/${USE_TABLES}.sh start || {
+			# 新规则没有替换成功，重启时的阻断规则仍在
+			keep_blocked && return 1
 			PASSWALL_RESTART=0 "$APP_PATH/app.sh" stop
 			return 1
 		}
 	else
 		[ -n "$USE_TABLES" ] && source $APP_PATH/${USE_TABLES}.sh start
 	fi
+	remove_blackhole
 	if [ "$ENABLED_DEFAULT_ACL" = 1 ] || [ "$ENABLED_ACLS" = 1 ]; then
 		bridge_nf_ipt=$(sysctl -e -n net.bridge.bridge-nf-call-iptables)
 		set_cache_var "bak_bridge_nf_ipt" "$bridge_nf_ipt"
@@ -1896,14 +1956,14 @@ start() {
 stop() {
 	clean_log
 	eval_cache_var
-	if [ "${PASSWALL_RESTART:-0}" = "1" ] && [ "$USE_TABLES" = "nftables" ] &&
-	   [ "$(config_n_get @global_forwarding[0] prefer_nft 1)" = "1" ] &&
-	   [ "$(config_n_get @global_forwarding[0] reload_blackhole 0)" = "1" ] &&
-	   { [ "$ENABLED_DEFAULT_ACL" = "1" ] || [ "$ENABLED_ACLS" = "1" ]; } &&
-	   { [ "$(config_n_get @global[0] enabled 0)" = "1" ] || [ "$(config_n_get @global[0] acl_enable 0)" = "1" ]; }; then
-		source $APP_PATH/nftables.sh blackhole
+	if is_blackhole_stop; then
+		[ -n "$USE_TABLES" ] || USE_TABLES=$(cat "$TMP_PATH2/.blackhole")
+		mkdir -p "$TMP_PATH2"
+		echo "$USE_TABLES" > "$TMP_PATH2/.blackhole"
+		source $APP_PATH/${USE_TABLES}.sh blackhole
 	else
 		[ -n "$USE_TABLES" ] && source $APP_PATH/${USE_TABLES}.sh stop
+		remove_blackhole
 	fi
 	delete_ip2route
 	# 结束 SS 插件进程

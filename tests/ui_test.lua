@@ -306,6 +306,50 @@ do
 		V1 = { [".type"] = "server", enable = "1", remarks = "V", outbound_node = "a" } }, "a", "Proxy Node,ACLs: 电视,Node Subscribe: 机场1,Node Subscribe: 机场2,Server: V,b", "主节点、访问控制、订阅组和服务端")
 end
 
+-- 透明代理是否用到链式节点：用到时，重启期间和启动失败时都要阻断，不能直连；没有用到时一切照官方行为
+do
+	local function V(extra) local t = { protocol = "vmess" }; for k, v in pairs(extra or {}) do t[k] = v end return node("Xray", t) end
+	local front, landing = { chain_proxy = "1", preproxy_node = "p" }, { chain_proxy = "2", to_node = "p" }
+	local function S(rules) local t = { type = "Xray", protocol = "_shunt", default_node = "_direct" }; for k, v in pairs(rules) do t[k] = v end return t end
+	local function G(members, extra) local t = { type = "Xray", protocol = "_balancing", balancing_node = members }; for k, v in pairs(extra or {}) do t[k] = v end return t end
+	local lost = api.jsonc.stringify({ [".name"] = "x", remarks = "X" })
+	local function used(name, want, n, extra, global)
+		local sections = { ["@global[0]"] = { [".type"] = "global", enabled = "1", node = "n" }, n = n, a = V(), p = V(), f = V(front), R1 = { [".type"] = "shunt_rules", remarks = "r1" } }
+		for k, v in pairs(global or {}) do sections["@global[0]"][k] = v end
+		for k, v in pairs(extra or {}) do sections[k] = v end
+		H.load(sections)
+		eq("是否用到链式节点：" .. name, tostring(api.is_chain_used()), want)
+	end
+	used("普通节点", "false", V())
+	used("设有前置", "true", V(front))
+	used("设有落地", "true", V(landing))
+	used("没有启用的主节点", "false", V(front), nil, { enabled = "0" })
+	used("分流到普通节点", "false", S({ R1 = "a", default_node = "p" }))
+	used("分流的目标设有前置", "true", S({ R1 = "f" }))
+	used("分流的默认节点设有前置", "true", S({ default_node = "f" }))
+	used("分流规则设有前置", "true", S({ R1 = "a", R1_proxy_tag = "p" }))
+	used("分流规则直连时残留的前置", "false", S({ R1 = "_direct", R1_proxy_tag = "p" }))
+	used("分流规则的目标已丢失", "true", S({ R1 = "x", R1_lost = lost }))
+	used("分流规则的目标不存在，原来没有链式设置", "false", S({ R1 = "x" }))
+	used("分组的成员设有前置", "true", G({ "a", "f" }))
+	used("分组的后备设有前置", "true", G({ "a" }, { fallback_node = "f" }))
+	used("按组批量添加的成员设有前置", "true", G(nil, { node_add_mode = "batch", node_group = "sub" }), { m = V({ remarks = "M", group = "sub", chain_proxy = "1", preproxy_node = "p" }) })
+	used("分组都是普通节点", "false", G({ "a", "p" }))
+	used("Socks 服务的节点设有前置", "true", socks("1081", { node = "f" }))
+	used("Socks 服务的节点已丢失", "true", socks("1081", { node = "x", node_lost = lost }))
+	used("Socks 服务的后备节点设有前置", "true", socks("1081", { node = "a", enable_autoswitch = "1", autoswitch_backup_node = { "f" } }))
+	used("主节点已丢失", "true", nil, nil, { node = "x", node_lost = lost })
+	used("主节点不存在，原来没有链式设置", "false", nil, nil, { node = "x" })
+	used("记录已过时", "false", V(), nil, { node_lost = lost })
+	local function acl(extra) local t = { [".type"] = "acl_rule", enabled = "1", node = "f" }; for k, v in pairs(extra or {}) do t[k] = v end return { A1 = t } end
+	used("访问控制的节点设有前置", "true", V(), acl(), { acl_enable = "1" })
+	used("访问控制的节点已丢失", "true", V(), acl({ node = "x", node_lost = lost }), { acl_enable = "1" })
+	used("访问控制没有启用", "false", V(), acl(), { acl_enable = "0" })
+	used("访问控制的这一项没有启用", "false", V(), acl({ enabled = "0" }), { acl_enable = "1" })
+	used("访问控制使用全局配置", "false", V(), acl({ use_global_config = "1" }), { acl_enable = "1" })
+	used("分流和分组互相指向也能结束", "false", S({ R1 = "g" }), { g = G({ "n" }, { fallback_node = "g" }) })
+end
+
 -- 在主页面删除 Socks 服务：它的节点设有链式代理时，用到它的设置保留并阻断，否则照官方行为换成别的节点
 do
 	local file = assert(io.open("luci-app-passwall/luasrc/model/cbi/passwall/client/global.lua"))
