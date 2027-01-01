@@ -6,6 +6,7 @@ m.redirect = api.url()
 
 if not arg[1] or not m:get(arg[1]) then
 	luci.http.redirect(m.redirect)
+	return
 end
 
 m:appendTemplate("/cbi/nodes_dynamiclist_com")
@@ -122,11 +123,16 @@ for i, v in pairs(nodes_table) do
 	socks_node:value(v.id, v["remark"])
 	socks_node.group[#socks_node.group+1] = (v.group and v.group ~= "") and v.group or translate("default")
 end
-api.add_deleted_node(socks_node, m:get(arg[1]), "node")
+-- 现在的节点不在候选里（例如已删除）或者没有选择时，自动切换的设置照常显示，否则保存其他设置时会被删掉
+local saved_node = m:get(arg[1], "node") or ""
+if not api.is_exist(socks_node.keylist, saved_node) then
+	s.fields["enable_autoswitch"]:depends({ node = saved_node })
+end
 
 o = s:option(MultiValue, "backup_node_group", translate("Select Group"))
 o:depends("backup_node_add_mode", "batch")
 o.widget = "checkbox"
+o.encoded = true
 o:value("default", translate("default"))
 local groups = {}
 m:foreach("nodes", function(s)

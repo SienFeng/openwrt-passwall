@@ -48,9 +48,10 @@ for _, item in ipairs(values) do
 	end
 end
 
--- 打包数据给 JS
+-- 打包数据给 JS。unlisted：已选中、但不在候选里的节点
 local dropdown_data = {
 	current_key = current_key,
+	unlisted = self.map.api.get_unlisted(self, section, current_key),
 	ungrouped = ungrouped,
 	groups = groups,
 	group_order = group_order,
@@ -107,7 +108,7 @@ window.dl_dropdown_data["<%=cbid%>"] = <%=self.map.api.to_js(dropdown_data)%>;
 		if (!arr || arr.length === 0) return;
 		arr.forEach(key=>{
 			let label = "";
-			data.ungrouped.concat(...Object.values(data.groups)).forEach(v=>{
+			data.ungrouped.concat(data.unlisted, ...Object.values(data.groups)).forEach(v=>{
 				if (v.key == key) label = v.label;
 			});
 			if (label)

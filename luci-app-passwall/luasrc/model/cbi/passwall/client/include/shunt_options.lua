@@ -160,18 +160,21 @@ local skip_rows = submitted_order ~= rule_order
 	or (verify_option and verify_option:formvalue(section_id) ~= current_node_id)
 	or (node_save_before and node_save_before ~= current_node_id) or load_shunt == "1"
 
--- Emit the initial visibility rule before the table can be painted.
-local normal_ids = {}
-for _, node in ipairs(node_list.normal_list) do
-	normal_ids[node.id] = true
-end
+-- 目标是分组、网卡节点或 Socks 服务时不能再接前置，页面脚本据此隐藏前置选项或提示
+local no_front_ids = {}
+m:foreach("socks", function(e) no_front_ids[e[".name"]] = true end)
+m:foreach("nodes", function(e)
+	if (e.protocol or ""):find("^_") then no_front_ids[e[".name"]] = true end
+end)
 
-local shunt_template = m:appendTemplate("/include/shunt_options", {
+-- Emit the initial visibility rule before the table can be painted.
+m:appendTemplate("/include/shunt_options", {
 	node_id = current_node_id,
 	rule_order = rule_order,
 	section_id = section_id or current_node_id,
 	section_type = shunt_section_type,
-	tab_name = data.tab
+	tab_name = data.tab,
+	no_front_ids = api.to_js(no_front_ids)
 })
 
 s2 = m:section(Table, shunt_rules, " ")
@@ -198,6 +201,9 @@ _node:value("_direct", translate("Direct Connection"))
 _node:value("_blackhole", translate("Blackhole (Block)"))
 _node.cfgvalue = function(self, section)
 	return m:get(current_node_id, shunt_rules[section]["_node_option"]) or shunt_rules[section]["_node_default"]
+end
+_node.get_saved = function(self, section)
+	return m:get(current_node_id), shunt_rules[section]["_node_option"]
 end
 _node.write = function(self, section, value)
 	if skip_rows then return end
@@ -233,6 +239,9 @@ proxy_tag_node:value("", translate("Close (Not use)"))
 proxy_tag_node.cfgvalue = function(self, section)
 	return m:get(current_node_id, shunt_rules[section]["_proxy_tag_option"])
 end
+proxy_tag_node.get_saved = function(self, section)
+	return m:get(current_node_id), shunt_rules[section]["_proxy_tag_option"]
+end
 proxy_tag_node.write = function(self, section, value)
 	if skip_rows then return end
 	return m:set(current_node_id, shunt_rules[section]["_proxy_tag_option"], value)
@@ -253,14 +262,3 @@ for k1, v1 in pairs(node_list) do
 		end
 	end
 end
-
--- 设了前置的规则，以及目标原来自己带有前置或落地的规则，节点被删除后仍保留引用，流量会被阻断（见 api.save_lost_node）。
--- 页面脚本会清掉不认识的目标的前置，这些节点也要告诉它
-local saved = m:get(current_node_id) or {}
-for _, rule in ipairs(shunt_rules) do
-	local front = api.get_rule_front(saved, rule._node_option)
-	local id = (front or api.get_lost_node(saved, rule._node_option)) and api.add_deleted_node(_node, saved, rule._node_option)
-	if id then normal_ids[id] = true end
-	if front then api.add_deleted_node(proxy_tag_node, saved, rule._proxy_tag_option) end
-end
-shunt_template.normal_ids = api.to_js(normal_ids)

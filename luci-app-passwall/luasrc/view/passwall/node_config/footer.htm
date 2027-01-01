@@ -24,9 +24,11 @@ local config = map.config
 		});
 		waitForElement('select[name*="<%=config%>"][name$="_protocol"]', function(el) {
 			let o_val = el.value;
+			// The saved protocol is not supported by the current core, so the other options are not on the page yet.
+			const onlyProtocol = <%=map.api.to_js(self.only_protocol == true)%>;
 			el.addEventListener("change", () => {
 				el.blur();
-				if (o_val !== el.value && (el.value.startsWith("_") || o_val.startsWith("_"))) {
+				if (o_val !== el.value && (onlyProtocol || el.value.startsWith("_") || o_val.startsWith("_"))) {
 					pwPreview({ type: getOption("<%=config%>", "<%=sid%>", "type").value, protocol: el.value });
 				}
 			});

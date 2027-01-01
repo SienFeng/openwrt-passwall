@@ -129,8 +129,10 @@ for _, v in ipairs(api.get_valid_nodes()) do
 	end
 end
 o.rmempty = false
-o.validate = function(self, value)
+o.validate = function(self, value, section)
 	if not value then return nil, translate("Node address cannot be empty.") end
+	-- 原来的节点已不存在时，照样允许保存其他设置
+	if value == self:cfgvalue(section) then return value end
 	local t = m:get(value) or nil
 	if t and t[".type"] == "nodes" then
 		return value

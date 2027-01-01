@@ -12,13 +12,8 @@ local api = self.map.api
 -- 获取当前配置值（单值）
 local current_key = nil
 local cval = self:cfgvalue(section)
-if type(cval) == "table" then
-	-- 若意外为table，取第一个
-	for k,_ in pairs(cval) do
-		current_key = k
-		break
-	end
-elseif type(cval) == "string" then
+if type(cval) == "table" then cval = cval[1] end -- 若意外为table，取第一个
+if type(cval) == "string" then
 	current_key = (cval:match("%S+")) -- 取第一个 token
 end
 
@@ -86,15 +81,23 @@ if not choices then
 	if self.lv_static_choices then self._lv_choices = choices end
 end
 
+-- 当前值不在候选里或没有选择时，只给这一行补上一项，不写进各行共用的候选
+local ungrouped = choices.ungrouped
+local extra = api.get_extra_choice(self, section, current_key, choices.labels)
+if extra then
+	current_key = extra.key
+	ungrouped = { extra }
+	for i, item in ipairs(choices.ungrouped) do table.insert(ungrouped, current_key == "" and i + 1 or i, item) end
+end
 current_key = current_key or choices.default_key
-local current_label = choices.labels[current_key] or ""
+local current_label = extra and extra.label or choices.labels[current_key] or ""
 
 -- 控件只携带分组引用，重复的候选数据在页面中仅输出一次
 local dropdown_data = {
 	appname = api.appname,
 	current_key = current_key,
 	current_label = current_label,
-	ungrouped = choices.ungrouped,
+	ungrouped = ungrouped,
 	group_refs = choices.group_refs,
 	group_order = choices.group_order,
 	cbid = cbid,

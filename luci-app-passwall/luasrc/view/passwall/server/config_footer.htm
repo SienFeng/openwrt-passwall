@@ -15,6 +15,13 @@ local section = self.section
 				}
 			});
 		});
+		// The saved protocol is not supported by the current core, so the other options are not on the page yet.
+		const onlyProtocol = <%=map.api.to_js(self.only_protocol == true)%>;
+		if (onlyProtocol) waitForElement('select[name*="<%=config%>"][name$="_protocol"]', function(el) {
+			el.addEventListener("change", () => {
+				pwPreview({ type: getOption("<%=config%>", "<%=section%>", "type").value, protocol: el.value });
+			});
+		});
 	});
 	//]]>
 </script>

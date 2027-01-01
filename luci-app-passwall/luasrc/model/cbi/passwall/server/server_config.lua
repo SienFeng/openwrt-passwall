@@ -66,6 +66,6 @@ if preview and protocol and s.val.type ~= m:get(arg[1], "type") then
 	protocol.cfgvalue = function() return nil end
 end
 
-m:appendTemplate("/server/config_footer", {section = arg[1]})
+m:appendTemplate("/server/config_footer", {section = arg[1], only_protocol = s.only_protocol})
 
 return api.return_map(m)

@@ -66,7 +66,7 @@ m:foreach("socks", function(s)
 		if has_singbox or has_xray then
 			socks_list[#socks_list + 1] = {
 				id = s[".name"],
-				remark = translate("Socks Config") .. " " .. string.format("[%s %s]", s.port, translate("Port")),
+				remark = (api.get_socks_remarks(s)),
 				group = "Socks"
 			}
 		end
@@ -447,11 +447,11 @@ o.validate = function(self, value, t)
 		if not _dns_mode and s.fields["smartdns_dns_mode"] then
 			_dns_mode = s.fields["smartdns_dns_mode"]:formvalue(t)
 		end
-		local _node = s.fields["node"]:formvalue(t)
-		if _dns_mode and _node then
-			if (m:get(_node, "type") or ""):lower() ~= _dns_mode and not _node:find("socks_") then
-				return nil, translatef("Node must be '%s' type to use FakeDNS.", _dns_mode)
-			end
+		local _node = s.fields["node"]:formvalue(t) or ""
+		-- Socks 服务以及没有选择或已不存在的节点没有类型
+		local node_type = _node ~= "" and m:get(_node, "type")
+		if _dns_mode and node_type and node_type:lower() ~= _dns_mode then
+			return nil, translatef("Node must be '%s' type to use FakeDNS.", _dns_mode)
 		end
 	end
 	return value
@@ -977,8 +977,6 @@ for k, v in pairs(nodes_table) do
 		o_socks.group[#o_socks.group+1] = (v.group and v.group ~= "") and v.group or translate("default")
 	end
 end
-api.add_deleted_node(o_node, m:get("@global[0]"), "node")
-m:foreach("socks", function(t) api.add_deleted_node(o_socks, t, "node") end)
 
 m:appendTemplate("/global/footer")
 

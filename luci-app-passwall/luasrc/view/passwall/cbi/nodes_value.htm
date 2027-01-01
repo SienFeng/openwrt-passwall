@@ -10,13 +10,8 @@ local api = self.map.api
 -- 获取当前配置值（单值）
 local current_key = nil
 local cval = self:cfgvalue(section)
-if type(cval) == "table" then
-	-- 若意外为table，取第一个
-	for k,_ in pairs(cval) do
-		current_key = k
-		break
-	end
-elseif type(cval) == "string" then
+if type(cval) == "table" then cval = cval[1] end -- 若意外为table，取第一个
+if type(cval) == "string" then
 	current_key = (cval:match("%S+")) -- 取第一个 token
 end
 
@@ -55,13 +50,14 @@ if not choices then
 end
 
 current_key = current_key or ""
-local current_label = choices.labels[current_key] or current_key
 local ungrouped = choices.ungrouped
-if not choices.labels[current_key] then
+local extra = api.get_extra_choice(self, section, current_key, choices.labels)
+if extra then
 	ungrouped = {}
 	for i, item in ipairs(choices.ungrouped) do ungrouped[i] = item end
-	ungrouped[#ungrouped + 1] = {key = current_key, label = current_key}
+	ungrouped[#ungrouped + 1] = extra
 end
+local current_label = extra and extra.label or choices.labels[current_key]
 
 -- 控件只携带分组引用，重复的候选数据在页面中仅输出一次
 local dropdown_data = {
@@ -98,7 +94,7 @@ local dropdown_data = {
 	<!-- 模拟 ListValue 控件外观 -->
 	<div class="cbi-input-value cbi-input-select v-dropdown-display" id="<%=cbid%>.display" tabindex="0">
 		<span id="<%=cbid%>.label" class="v-dropdown-label" title="<%=pcdata(current_label)%>">
-			<%=pcdata(current_label ~= "" and current_label or current_key)%>
+			<%=pcdata(current_label)%>
 		</span>
 		<span class="v-arrow-down"></span>
 	</div>

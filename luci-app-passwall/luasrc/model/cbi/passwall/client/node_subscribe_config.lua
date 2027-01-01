@@ -6,6 +6,7 @@ m.redirect = api.url("node_subscribe")
 
 if not arg[1] or not m:get(arg[1]) then
 	luci.http.redirect(m.redirect)
+	return
 end
 
 function m.on_before_save(self)
@@ -290,12 +291,14 @@ o1:depends({ ["chain_proxy"] = "1" })
 o1.description = translate("Applies to all node types. Hysteria2 Realms nodes can only be used after other nodes with the Sing-box core, otherwise they are blocked.<br>You can only use manual or imported nodes as chained nodes.")
 o1.template = m:template_path("/cbi/nodes_listvalue")
 o1.group = {}
+o1.is_used = function(self, section) return m:get(section, "chain_proxy") == "1" end
 
 o2 = s:option(ListValue, "to_node", translate("Landing Node"))
 o2:depends({ ["chain_proxy"] = "2" })
 o2.description = descrStr .. "<br>" .. translate("Only support a layer of proxy.")
 o2.template = m:template_path("/cbi/nodes_listvalue")
 o2.group = {}
+o2.is_used = function(self, section) return m:get(section, "chain_proxy") == "2" end
 
 o3 = s:option(Value, "outbound_iface", translate("Outbound Interface"))
 o3:depends({ ["chain_proxy"] = "3" })
@@ -315,7 +318,5 @@ for k, v in pairs(nodes_table) do
 		o2.group[#o2.group+1] = (v.group and v.group ~= "") and v.group or translate("default")
 	end
 end
-api.add_deleted_node(o1, m:get(arg[1]), "preproxy_node")
-api.add_deleted_node(o2, m:get(arg[1]), "to_node")
 
 return api.return_map(m)

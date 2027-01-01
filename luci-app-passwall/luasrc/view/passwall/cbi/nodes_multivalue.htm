@@ -18,16 +18,22 @@ for i, key in pairs(self.keylist) do
 end
 
 -- 获取选中值
-local selected = {}
+local selected, selected_keys = {}, {}
 local cval = self:cfgvalue(section)
 if type(cval) == "table" then
 	for _, v in pairs(cval) do
-		selected[v] = true
+		selected_keys[#selected_keys + 1] = v
 	end
 elseif type(cval) == "string" then
 	for v in cval:gmatch("%S+") do
-		selected[v] = true
+		selected_keys[#selected_keys + 1] = v
 	end
+end
+for _, v in ipairs(selected_keys) do selected[v] = true end
+
+-- 已选中、但不在候选里的也要列出，否则保存时会丢掉
+for _, item in ipairs(self.map.api.get_unlisted(self, section, selected_keys)) do
+	values[#values + 1] = item
 end
 
 -- 按原顺序分组

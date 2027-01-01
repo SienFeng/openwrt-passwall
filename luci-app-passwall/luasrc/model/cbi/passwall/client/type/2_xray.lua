@@ -97,6 +97,7 @@ if load_balancing_options then -- [[ Load balancing Start ]]
 	o = s:option(MultiValue, "node_group", translate("Select Group"))
 	o:depends({ node_add_mode = "batch" })
 	o.widget = "checkbox"
+	o.encoded = true
 	o:value("default", translate("default"))
 	for k, v in pairs(groups) do
 		o:value(api.UrlEncode(k), k)
@@ -909,6 +910,7 @@ if not load_shunt_options then
 	o2:depends({ chain_proxy = "2" })
 	o2.template = m:template_path("/cbi/nodes_listvalue")
 	o2.group = {}
+	o2.is_used = function(self, section) return m:get(section, "chain_proxy") == "2" end
 
 	for k1, v1 in pairs(node_list) do
 		if k1 ~= "shunt_list" and k1 ~= "iface_list" then
@@ -925,7 +927,6 @@ if not load_shunt_options then
 			end
 		end
 	end
-	api.add_deleted_node(o2, m:get(s.section), "to_node")
 	setfenv(loadfile("/usr/lib/lua/luci/model/cbi/passwall/client/include/chain_options.lua"), getfenv(1))(m, s, { option = o1 })
 end
 

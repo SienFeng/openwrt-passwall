@@ -63,7 +63,7 @@ local function escaped(name, html) eq(name .. "：名称没有原样写进网页
 -- [[ 节点选择器 ]]
 local items = { { "n1", EVIL, "A B" }, { "n2", "second", "A-B" }, { "n3", "third", EVIL }, { "n4", "fourth", "" } }
 local function field(value, extra)
-	local self = { config = "passwall", option = "node", keylist = {}, vallist = {}, group = {}, map = { api = api, config = "passwall" }, cfgvalue = function() return value end }
+	local self = { config = "passwall", option = "node", keylist = {}, vallist = {}, group = {}, map = { api = api, config = "passwall", get = function() end }, cfgvalue = function() return value end }
 	for i, item in ipairs(items) do self.keylist[i], self.vallist[i], self.group[i] = item[1], item[2], item[3] end
 	for k, v in pairs(extra or {}) do self[k] = v end
 	return { self = self, section = "s1", cbid = "cbid.passwall.s1.node" }
@@ -96,6 +96,45 @@ for file, variable in pairs({ nodes_listvalue = "lv", nodes_value = "v", nodes_d
 	escaped(file .. " 保存的值", render("cbi/" .. file .. ".htm", field((EVIL:gsub("%s", "")))))
 end
 
+-- 没有选择节点，或选择的节点不在候选里（已删除等）时，页面默认选中第一项，保存其他设置时会一起写入。要如实显示，并且只影响这一行
+local function shown(file, value, extra)
+	local env = field(value, extra)
+	local page = render("cbi/" .. file .. ".htm", env)
+	local key = page:match('<option value="([^"]*)" selected') or page:match('<input type="text" id="[^"]*" name="[^"]*" value="([^"]*)"')
+	return decode(key) .. "=" .. decode(page:match('%-label" title="(.-)"')), page, env.self
+end
+eq("没有选择节点", (shown("nodes_listvalue")), "=-- Please choose --")
+eq("选择的节点已删除", (shown("nodes_listvalue", "gone")), "gone=Deleted node: gone")
+eq("还没有用到的设置照官方默认", (shown("nodes_listvalue", nil, { is_used = function() return false end })), "n4=fourth")
+local _, page, closable = shown("nodes_listvalue", nil, { keylist = { "", "n2" }, vallist = { "Close", "second" }, group = { "", "B" } })
+eq("有“关闭”选项的照常默认关闭", page:match('title="(.-)"') .. select(2, page:gsub('"key":""', "")), "Close1")
+for file, variable in pairs({ nodes_listvalue = "lv", nodes_value = "v" }) do
+	local row = { [variable .. "_static_choices"] = true }
+	local first, first_page, cached = shown(file, "gone", row)
+	row["_" .. variable .. "_choices"] = cached["_" .. variable .. "_choices"]
+	local second, second_page = shown(file, "n4", row)
+	eq(file .. " 各行共用候选时只给自己补上", first .. "|" .. second .. "|" .. tostring(first_page:find("Deleted node", 1, true) ~= nil) .. tostring(second_page:find("Deleted node", 1, true)), "gone=Deleted node: gone|n4=fourth|truenil")
+end
+eq("负载均衡可以直接填写地址", (shown("nodes_value", "198.51.100.1:1080")), "198.51.100.1:1080=198.51.100.1:1080")
+html = render("cbi/nodes_dynamiclist.htm", field({ "n1", "gone" }))
+eq("后备节点列表保留已删除的节点", html:find('{"key":"gone","label":"Deleted node: gone"}', 1, true) ~= nil, true)
+html = render("cbi/nodes_multivalue.htm", field("n1 gone", { delimiter = " " }))
+eq("多选框保留已删除的节点", table.concat(attribute_values(html, "data-items"), " "):find('"key":"gone","label":"Deleted node: gone"', 1, true) ~= nil, true)
+eq("  计入已选数量", html:match("<span style='color:red;'>(.-)</span>"), "2/5")
+-- 分流规则：目标不能接前置时只提示，不清掉已有的前置；不同版本的 LuCI 表格元素不同，不能按标签找
+local script = read(VIEW .. "include/shunt_options.htm")
+eq("分流规则的脚本不清掉前置", script:find("lv_change(", 1, true), nil)
+eq("分流规则的脚本不依赖表格标签", script:find('getElementsByTagName("tr")', 1, true), nil)
+-- 新版 LuCI 的复选框在页面载入后才画出来，编号在外面一层元素上，按编号找不到，也取消不了勾选
+eq("分流规则的脚本按提交的名称找 FakeDNS 选项", script:find('"_fakedns")', 1, true), nil)
+-- 核心不支持已保存的协议时页面只有协议一项，换成别的协议要重新载入
+for _, file in ipairs({ "node_config/footer", "server/config_footer" }) do
+	for _, only_protocol in ipairs({ true, false }) do
+		html = render(file .. ".htm", { self = { map = { api = api, config = "passwall" }, section = "n1", only_protocol = only_protocol } })
+		eq(file .. " 换协议时是否重新载入", html:match("const onlyProtocol = (%a+);"), tostring(only_protocol))
+	end
+end
+
 -- [[ 其他由服务端写进网页的名称和设置 ]]
 H.load({
 	["@global[0]"] = { [".type"] = "global", node = "s" },
@@ -121,7 +160,7 @@ eq("页面脚本的数据里没有标签", api.to_js({ EVIL }):find("<", 1, true
 -- 可以原样写进网页的内容：由程序生成的编号、组件名和数量。其余的都要用 pcdata 或 api.to_js 转义
 local safe = {}
 for expression in ([[cbid|section|sid|config|appname|resource|token|section_id|section_type|sectiontype|tab_name|node_id|section_tag|title_tag|node|i|k|prefix
-	|g_selected|#items|selected_count|total_count|self.option|self.config|self.index|self.size|self.value|self.normal_ids|api.appname|map.redirect|v.name|v[".name"]
+	|g_selected|#items|selected_count|total_count|self.option|self.config|self.index|self.size|self.value|self.no_front_ids|api.appname|map.redirect|v.name|v[".name"]
 	|self.cfgid or section|self.config.."-"..section.."-"..self.option|verify_option:cbid(verify_option.section.section)
 	|ss_type|trojan_type|vmess_type|vless_type|hysteria2_type|other_type]]):gmatch("[^|]+") do
 	safe[expression:match("^%s*(.-)%s*$")] = true

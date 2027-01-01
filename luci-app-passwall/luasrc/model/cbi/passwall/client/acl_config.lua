@@ -6,6 +6,7 @@ m.redirect = api.url("acl")
 
 if not arg[1] or not m:get(arg[1]) then
 	luci.http.redirect(m.redirect)
+	return
 end
 
 m:appendTemplate("/cbi/nodes_listvalue_com")
@@ -35,7 +36,7 @@ if has_singbox or has_xray then
 		if s.enabled == "1" and s.node then
 			socks_list[#socks_list + 1] = {
 				id = s[".name"],
-				remark = translate("Socks Config") .. " " .. string.format("[%s %s]", s.port, translate("Port")),
+				remark = (api.get_socks_remarks(s)),
 				group = "Socks"
 			}
 		end
@@ -157,8 +158,13 @@ o = s:taboption("Main", ListValue, "mode", translate("Mode"))
 o:value("0", translate("No Proxy"))
 o:value("1", translate("Proxy"))
 
+-- 没有设置时实际生效的值，与 app.sh 相同
+local function get_global_ports(option, default)
+	return m:get("@global_forwarding[0]", option) or default
+end
+
 ---- TCP No Redir Ports
-local TCP_NO_REDIR_PORTS = m:get("@global_forwarding[0]", "tcp_no_redir_ports")
+local TCP_NO_REDIR_PORTS = get_global_ports("tcp_no_redir_ports", "disable")
 o = s:taboption("Proxy", Value, "tcp_no_redir_ports", translate("TCP No Redir Ports"))
 o:value("", translate("Use global config") .. "(" .. TCP_NO_REDIR_PORTS .. ")")
 o:value("disable", translate("No patterns are used"))
@@ -167,7 +173,7 @@ o:depends("mode", "1")
 o.validate = port_validate
 
 ---- UDP No Redir Ports
-local UDP_NO_REDIR_PORTS = m:get("@global_forwarding[0]", "udp_no_redir_ports")
+local UDP_NO_REDIR_PORTS = get_global_ports("udp_no_redir_ports", "disable")
 o = s:taboption("Proxy", Value, "udp_no_redir_ports", translate("UDP No Redir Ports"),
 	"<font color='red'>" ..
 		translate("Fill in the ports you don't want to be forwarded by the agent, with the highest priority.") ..
@@ -189,11 +195,22 @@ o = s:taboption("Main", Flag, "use_global_config", translatef("Use global config
 o.default = "0"
 o.rmempty = false
 o:depends({ _hide_node_option = "1", ['!reverse'] = true })
+-- 节点是 “default” 时（例如原来选用的 Socks 服务已删除）同样使用全局配置
+o.cfgvalue = function(self, section)
+	return m:get(section, "node") == "default" and "1" or m:get(section, self.option)
+end
 
 o = s:taboption("Main", ListValue, "node", "<a style='color: red'>" .. translate("Proxy Node") .. "</a>")
 o.group = {}
 o:depends({ _hide_node_option = false, use_global_config = false })
 o.template = m:template_path("/cbi/nodes_listvalue")
+o.is_used = function(self, section)
+	return m:get(section, "mode") == "1" and m:get(section, "use_global_config") ~= "1"
+end
+o.cfgvalue = function(self, section)
+	local value = m:get(section, self.option)
+	return value ~= "default" and value or nil
+end
 
 current_node_id = api.cbi_preview_node(s, nodes_table)
 current_node = current_node_id and m:get(current_node_id) or {}
@@ -202,14 +219,15 @@ o = s:taboption("Main", HideValue, "node_save_before", "")
 o.value = current_node[".name"]
 o.cbid = function(self, section) return "node_save_before" end
 
+-- 与节点选择框一同显示。没有选择节点时其他设置也要显示，否则保存时会被删掉
 o = s:taboption("Main", HideValue, "_acl_node_bool", "")
-o:depends({ node = "", ['!reverse'] = true })
+o:depends({ _hide_node_option = false, use_global_config = false })
 
 o = s:taboption("Main", HideValue, "_diff_global_node", "")
 o:depends({ _acl_node_bool = "1" })
 
 ---- TCP Proxy Drop Ports
-local TCP_PROXY_DROP_PORTS = m:get("@global_forwarding[0]", "tcp_proxy_drop_ports")
+local TCP_PROXY_DROP_PORTS = get_global_ports("tcp_proxy_drop_ports", "disable")
 o = s:taboption("Proxy", Value, "tcp_proxy_drop_ports", translate("TCP Proxy Drop Ports"))
 o:value("", translate("Use global config") .. "(" .. TCP_PROXY_DROP_PORTS .. ")")
 o:value("disable", translate("No patterns are used"))
@@ -218,7 +236,7 @@ o:depends({ use_global_config = true })
 o:depends({ _acl_node_bool = "1" })
 
 ---- UDP Proxy Drop Ports
-local UDP_PROXY_DROP_PORTS = m:get("@global_forwarding[0]", "udp_proxy_drop_ports")
+local UDP_PROXY_DROP_PORTS = get_global_ports("udp_proxy_drop_ports", "80,443")
 o = s:taboption("Proxy", Value, "udp_proxy_drop_ports", translate("UDP Proxy Drop Ports"))
 o:value("", translate("Use global config") .. "(" .. UDP_PROXY_DROP_PORTS .. ")")
 o:value("disable", translate("No patterns are used"))
@@ -228,7 +246,7 @@ o:depends({ use_global_config = true })
 o:depends({ _acl_node_bool = "1" })
 
 ---- TCP Redir Ports
-local TCP_REDIR_PORTS = m:get("@global_forwarding[0]", "tcp_redir_ports")
+local TCP_REDIR_PORTS = get_global_ports("tcp_redir_ports", "80,443")
 o = s:taboption("Proxy", Value, "tcp_redir_ports", translate("TCP Redir Ports"), translatef("Only work with using the %s node.", "TCP"))
 o:value("", translate("Use global config") .. "(" .. TCP_REDIR_PORTS .. ")")
 o:value("1:65535", translate("All"))
@@ -240,7 +258,7 @@ o:depends({ use_global_config = true })
 o:depends({ _acl_node_bool = "1" })
 
 ---- UDP Redir Ports
-local UDP_REDIR_PORTS = m:get("@global_forwarding[0]", "udp_redir_ports")
+local UDP_REDIR_PORTS = get_global_ports("udp_redir_ports", "1:65535")
 o = s:taboption("Proxy", Value, "udp_redir_ports", translate("UDP Redir Ports"), translatef("Only work with using the %s node.", "UDP"))
 o:value("", translate("Use global config") .. "(" .. UDP_REDIR_PORTS .. ")")
 o:value("1:65535", translate("All"))
@@ -543,11 +561,11 @@ o:depends({dns_mode = "xray"})
 o.validate = function(self, value, t)
 	if value and value == "1" then
 		local _dns_mode = s.fields["dns_mode"]:formvalue(t)
-		local _node = s.fields["node"]:formvalue(t)
-		if _dns_mode and _node then
-			if (m:get(_node, "type") or ""):lower() ~= _dns_mode and not _node:find("socks_") then
-				return nil, translatef("Node must be '%s' type to use FakeDNS.", _dns_mode)
-			end
+		local _node = s.fields["node"]:formvalue(t) or ""
+		-- Socks 服务以及没有选择或已不存在的节点没有类型
+		local node_type = _node ~= "" and m:get(_node, "type")
+		if _dns_mode and node_type and node_type:lower() ~= _dns_mode then
+			return nil, translatef("Node must be '%s' type to use FakeDNS.", _dns_mode)
 		end
 	end
 	return value
@@ -679,7 +697,6 @@ for k, v in pairs(nodes_table) do
 		o_node.group[#o_node.group+1] = (v.group and v.group ~= "") and v.group or translate("default")
 	end
 end
-api.add_deleted_node(o_node, m:get(arg[1]), "node")
 
 -- Shunt
 if current_node.protocol == "_shunt" and current_node[".name"] ~= NODE then

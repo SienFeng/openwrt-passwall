@@ -590,10 +590,10 @@ for k, v in pairs(nodes_table) do
 	o:value(v.id, v.remarks)
 	o.group[#o.group+1] = (v.group and v.group ~= "") and v.group or translate("default")
 end
-api.add_deleted_node(o, m:get(s.section), "outbound_node")
 local validate = o.validate
 o.validate = function(self, value, section)
-	if api.is_chained(api.uci_get_c(value) or {}) then
+	-- 选用之后节点才设了前置或落地的，照样允许保存其他设置
+	if value ~= self:cfgvalue(section) and api.is_chained(api.uci_get_c(value) or {}) then
 		return nil, translate("Nodes with a preproxy or landing node cannot be used as the outbound node of the server.")
 	end
 	return validate(self, value, section)

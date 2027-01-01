@@ -768,6 +768,13 @@ function get_valid_nodes()
 	return nodes
 end
 
+-- Socks 服务在节点选择框里的名称，服务或总开关没有打开时注明。第二个返回值表示是否打开
+function get_socks_remarks(s)
+	local remarks = i18n.translate("Socks Config") .. " [" .. (s.port or "") .. " " .. i18n.translate("Port") .. "]"
+	local enabled = s.enabled == "1" and uci_get_c("@global[0]", "socks_enabled") == "1"
+	return enabled and remarks or i18n.translatef("%s (not enabled)", remarks), enabled
+end
+
 function get_node_list(valid_nodes)
 	local node_list = {
 		socks_list = {},
@@ -777,7 +784,7 @@ function get_node_list(valid_nodes)
 		if s.enabled == "1" and s.node then
 			node_list.socks_list[#node_list.socks_list + 1] = {
 				id = s[".name"],
-				remark = i18n.translate("Socks Config") .. " [" .. s.port .. i18n.translate("Port") .. "]",
+				remark = (get_socks_remarks(s)),
 				group = "Socks"
 			}
 		end
@@ -1973,6 +1980,53 @@ function set_default_cbi()
 		end
 	end
 	if true then
+		--ListValue, MultiValue
+		-- 已保存、但不在候选里的值照样接受；用 LuCI 自带模板显示时临时补上，只影响这一行
+		local ListValue, MultiValue = cbi.ListValue, cbi.MultiValue
+		local function render_with(self, items, default_render, ...)
+			local keylist, vallist, deplist = self.keylist, self.vallist, self.deplist
+			if #items > 0 then
+				self.keylist, self.vallist, self.deplist = clone(keylist), clone(vallist), clone(deplist)
+				for _, item in ipairs(items) do
+					-- 没有选中的值时浏览器选中第一项，所以“请选择”要放在最前面
+					local index = item.key == "" and 1 or #self.keylist + 1
+					table.insert(self.keylist, index, item.key)
+					table.insert(self.vallist, index, item.label)
+					table.insert(self.deplist, index, {})
+				end
+			end
+			default_render(self, ...)
+			self.keylist, self.vallist, self.deplist = keylist, vallist, deplist
+		end
+
+		local list_validate, list_render = ListValue.validate, ListValue.render
+		function ListValue.validate(self, value, section)
+			return list_validate(self, value) or (section and value and value == self:cfgvalue(section) and value or nil)
+		end
+		function ListValue.render(self, section, ...)
+			local extra
+			if self.template == "cbi/lvalue" then
+				local value, labels = self:cfgvalue(section), {}
+				for _, key in ipairs(self.keylist) do labels[key] = true end
+				extra = get_extra_choice(self, section, type(value) == "string" and value or nil, labels)
+			end
+			render_with(self, { extra }, list_render, section, ...)
+		end
+
+		local multi_validate, multi_render = MultiValue.validate, MultiValue.render
+		function MultiValue.validate(self, value, section)
+			local keylist = self.keylist
+			self.keylist = clone(keylist)
+			for _, saved in ipairs(section and self:valuelist(section) or {}) do self.keylist[#self.keylist + 1] = saved end
+			local result = multi_validate(self, value)
+			self.keylist = keylist
+			return result
+		end
+		function MultiValue.render(self, section, ...)
+			render_with(self, self.template == "cbi/mvalue" and get_unlisted(self, section, self:valuelist(section)) or {}, multi_render, section, ...)
+		end
+	end
+	if true then
 		--HideValue
 		local HideValue = util.class(cbi.DummyValue)
 		function HideValue.__init__(self, ...)
@@ -2044,6 +2098,10 @@ function set_type_cbi(s)
 				end
 			end
 			return v
+		end
+		obj.is_current = function(self, section)
+			return self.map:get(section, "type") == s_self.type_name
+				and (option == "protocol" or not s1.val.protocol or self.map:get(section, "protocol") == s1.val.protocol)
 		end
 		obj.write = function(self, section, value)
 			if s1.fields["type"]:formvalue(s_self.section) == s_self.type_name then
@@ -2139,11 +2197,21 @@ function type_cbi_section(s, s2)
 			return write_type(self, section, value)
 		end
 	end
+	-- 当前核心不支持已保存的协议时只显示协议：其他设置是否显示取决于协议，这时显示不全，没有显示的在保存时会被删掉
+	local protocol = (s2.type_name == "Xray" or s2.type_name == "sing-box") and s2.fields.protocol
+	if protocol then
+		local choices = { [""] = true }
+		for _, key in ipairs(protocol.keylist) do choices[key] = true end
+		local value = cbi_preview(protocol, "protocol", choices)
+		s.only_protocol = value and not choices[value] and protocol:is_current(s2.section) or nil
+	end
 	for i, v in ipairs(s2.children) do
 		local o = s2.children[i]
-		o.section = s
-		s:append(o)
-		s.fields[o.option] = o
+		if not s.only_protocol or o == protocol then
+			o.section = s
+			s:append(o)
+			s.fields[o.option] = o
+		end
 	end
 end
 
@@ -2405,17 +2473,57 @@ function rename_group(map, old, new)
 	end
 end
 
--- 引用的节点已不存在时在选项里补上它：页面才能如实显示，保存其他设置时也不会被清掉或拒绝保存。补上时返回它的 id
-function add_deleted_node(field, section, option)
-	local id = section and section[option] or ""
-	if id == "" or id:find("^_") or get_chain_section(id) then return nil end
-	for _, key in ipairs(field.keylist) do
-		if key == id then return nil end
+
+local function get_unlisted_label(field, section, value)
+	if not field.group then
+		return i18n.translatef("%s (not available)", field.encoded and UrlDecode(value) or value)
 	end
-	field:value(id, i18n.translate("Deleted node") .. ": " .. ((get_lost_node(section, option) or {}).remarks or id))
-	-- 没有设置时页面默认选第一个无分组的选项：列表没有“关闭”这类选项时，不能让它成为默认值
-	field.group[#field.group + 1] = field.group[1] == "" and "" or i18n.translate("default")
-	return id
+	-- 负载均衡的条目可以直接填写地址
+	if not value:find("^[%w_]+$") then return value end
+	local node = get_chain_section(value)
+	if not node and not value:find("^_") then
+		local saved, option = field.map:get(section), field.config_option or field.option
+		if field.get_saved then saved, option = field:get_saved(section) end
+		local lost = type(saved) == "table" and get_lost_node(saved, option)
+		return i18n.translate("Deleted node") .. ": " .. (lost and lost.remarks or value)
+	end
+	if node and node[".type"] == "socks" then
+		local remarks, enabled = get_socks_remarks(node)
+		return enabled and i18n.translatef("%s (not available)", remarks) or remarks, "Socks"
+	end
+	return i18n.translatef("%s (not available)", node and node.type and node.remarks and get_node_remarks(node) or value), node and node.group
+end
+
+-- 已保存、但不在候选里的值对应的选项，例如引用的节点已删除、Socks 服务已停用、当前核心不支持。
+-- 补上才能如实显示，保存其他设置时才不会被换成别的或丢掉。values：保存的值；listed：以候选的值为键的表，已有时传入可省去重建。
+-- 选项可以带有这些属性：group 表示是节点选择框；encoded 表示值经过网址编码；
+-- is_current(section) 返回保存的值是否属于现在的类型和协议；get_saved(section) 返回值实际所在的配置和选项名
+function get_unlisted(field, section, values, listed)
+	local items = {}
+	-- 换了类型或协议后，原来的值与现在的选项无关；对节点的引用则一直有效
+	if not field.group and field.is_current and not field:is_current(section) then return items end
+	if not listed then
+		listed = {}
+		for _, key in ipairs(field.keylist) do listed[key] = true end
+	end
+	for _, value in ipairs(type(values) == "table" and values or { values }) do
+		if value ~= "" and not listed[value] then
+			local label, group = get_unlisted_label(field, section, value)
+			items[#items + 1] = { key = value, label = label, group = group }
+		end
+	end
+	return items
+end
+
+-- 单选框要为这一行补上的选项，不需要时返回 nil。
+-- is_used(section)：返回保存的设置是否正在使用这个选项；节点选择框没有指定时一律视为正在使用
+function get_extra_choice(field, section, value, labels)
+	if value and value ~= "" then return get_unlisted(field, section, value, labels)[1] end
+	-- 没有值时页面默认选中第一项，保存其他设置时会一起写入。正在使用的要显示“请选择”，没有用到的照官方默认
+	local is_used = field.group ~= nil
+	if field.is_used then is_used = field:is_used(section) end
+	if not is_used or field.default or labels[""] then return nil end
+	return { key = "", label = i18n.translate("-- Please choose --") }
 end
 
 -- 分流规则或默认节点得不到完整链路时返回原因，生成配置时据此阻断；否则返回 nil。target_option 是规则名或 default_node
@@ -2631,7 +2739,10 @@ function get_chain_text(ids)
 	for i, id in ipairs(ids) do
 		local node = get_chain_section(id)
 		if not node then
-			names[i] = "?" .. id
+			-- 已删除的前置节点用记录里的名称
+			local next_node = get_chain_section(ids[i + 1])
+			local lost = next_node and get_lost_node(next_node, "preproxy_node")
+			names[i] = "?" .. (id == "" and i18n.translate("Not Set") or lost and lost[".name"] == id and lost.remarks or id)
 		elseif node[".type"] == "socks" then
 			names[i] = "Socks:" .. (node.port or "")
 		else

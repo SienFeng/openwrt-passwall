@@ -73,45 +73,41 @@ local tab_name = self.tab_name
 </style>
 <script type="text/javascript">
 	//<![CDATA[
-	var normal_ids = <%=self.normal_ids%>;
+	// Targets that cannot be used after another node: groups, network interface nodes and Socks services.
+	const no_front_ids = <%=self.no_front_ids%>;
+	const front_tip = <%=api.to_js(translate("The target is a group, a network interface or a Socks service, which cannot be used after other nodes, so this rule is blocked. Select another target or close the preproxy."))%>;
 
-	function check_fakedns(id, val) {
-		const dom_id = "cbid.table." + id + ".";
-		const fakedns_dom = document.getElementById(dom_id + "_fakedns");
-		if (!val) {
-			const selectNode = document.getElementById(dom_id + "_node");
-			val = selectNode.value;
-		}
-		if (fakedns_dom) {
-			if (val == "" || val == "_direct") {
-				fakedns_dom.value = 0;
-				fakedns_dom.checked = false;
-				fakedns_dom.classList.add('shunt_hidden');
-			} else {
-				fakedns_dom.classList.remove('shunt_hidden');
-			}
-		}
+	function fakedns_selector(id) {
+		return 'input[type="checkbox"][name="cbid.table.' + id + '._fakedns"]';
 	}
-	function check_proxy_tag(id, val) {
+	// Direct and closed rules do not use FakeDNS: uncheck it when such a target is selected. Opening the page does not change the saved value, so it is still shown if checked.
+	function check_fakedns(id, is_changed) {
+		const checkbox = document.querySelector(fakedns_selector(id));
+		if (!checkbox) return;
+		const val = document.getElementById("cbid.table." + id + "._node").value;
+		const is_unused = val == "" || val == "_direct";
+		if (is_unused && is_changed) checkbox.checked = false;
+		// Newer LuCI versions wrap the checkbox in another element.
+		(checkbox.closest(".cbi-checkbox") || checkbox).classList.toggle('shunt_hidden', is_unused && !checkbox.checked);
+	}
+	// Only show or hide the preproxy. Never clear it: the saved value would be lost without notice.
+	function check_proxy_tag(id) {
 		const dom_id = "cbid.table." + id + ".";
-		const cbid = dom_id + "_proxy_tag";
-		const proxy_tag_dom = document.getElementById(cbid + ".main");
-		if (!val) {
-			const selectNode = document.getElementById(dom_id + "_node");
-			val = selectNode.value;
+		const target = document.getElementById(dom_id + "_node").value;
+		const front = document.getElementById(dom_id + "_proxy_tag").value;
+		const main = document.getElementById(dom_id + "_proxy_tag.main");
+		const is_node = target != "" && !target.startsWith("_");
+		const is_blocked = is_node && no_front_ids[target] === true && front != "";
+		main.classList.toggle('shunt_hidden', !is_node || (no_front_ids[target] === true && !is_blocked));
+		let tip = document.getElementById(dom_id + "_proxy_tag.tip");
+		if (is_blocked && !tip) {
+			tip = document.createElement("div");
+			tip.id = dom_id + "_proxy_tag.tip";
+			tip.style.color = "red";
+			tip.textContent = front_tip;
+			main.closest(".td").appendChild(tip);
 		}
-		if (val == "" || val.startsWith("_") || val.startsWith("socks_") || normal_ids[val] !== true) {
-			const hiddenSelect = document.getElementById(cbid);
-			const panel = document.getElementById(cbid + ".panel");
-			const display = document.getElementById(cbid + ".display");
-			const labelSpan = document.getElementById(cbid + ".label");
-			const searchInput = document.getElementById(cbid + ".search");
-			const listContainer = document.getElementById(cbid + ".list");
-			lv_change(cbid, listContainer, hiddenSelect, labelSpan, searchInput, "", "<%:Close (Not use)%>");
-			proxy_tag_dom?.classList.add('shunt_hidden');
-		} else {
-			proxy_tag_dom?.classList.remove('shunt_hidden');
-		}
+		tip?.classList.toggle('shunt_hidden', !is_blocked);
 	}
 	const shunt = {
 		tab() {
@@ -164,22 +160,23 @@ local tab_name = self.tab_name
 			shunt.tab();
 			const table_dom = document.getElementById("cbi-<%=config%>-<%=section_type%>");
 			if (table_dom) {
-				const trs = table_dom.getElementsByTagName("tr");
-				for (let i = 1; i < trs.length;i++) {
-					const selectNode = document.getElementById("cbid.table." + i + "._node.main");
-					if (!selectNode) continue;
-					check_fakedns(i);
+				// Count rows by their options: the table elements differ between LuCI versions.
+				let count = 0;
+				for (let i = 1, selectNode; selectNode = document.getElementById("cbid.table." + i + "._node.main"); i++) {
 					check_proxy_tag(i);
-					selectNode.addEventListener("change", function(el){
-						let new_val = el.target.value
-						check_fakedns(i, new_val);
-						check_proxy_tag(i, new_val);
+					selectNode.addEventListener("change", () => {
+						check_fakedns(i, true);
+						check_proxy_tag(i);
 					});
-					if (i == trs.length - 1) {
-						const newArray = window.lv_dropdown_data["cbid.table." + i + "._node"].ungrouped.filter(item => item.key !== "_default");
-						window.lv_dropdown_data["cbid.table." + i + "._node"].ungrouped = newArray
-					}
+					document.getElementById("cbid.table." + i + "._proxy_tag.main").addEventListener("change", () => check_proxy_tag(i));
+					count = i;
 				}
+				const data = window.lv_dropdown_data["cbid.table." + count + "._node"];
+				if (data) data.ungrouped = data.ungrouped.filter(item => item.key !== "_default");
+				// Newer LuCI versions draw all checkboxes at once, after the page has loaded.
+				waitForElement(fakedns_selector(count), () => {
+					for (let i = 1; i <= count; i++) check_fakedns(i);
+				});
 			}
 		} finally {
 			document.getElementById("shunt-pending-<%=config%>-<%=section_type%>")?.remove();

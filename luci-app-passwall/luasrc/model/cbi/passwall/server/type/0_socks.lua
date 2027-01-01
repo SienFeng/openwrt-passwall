@@ -31,6 +31,7 @@ o = s:option(ListValue, "user", translate("User"))
 for i, v in ipairs(user_list) do
 	o:value(v[".name"], v.username)
 end
+o.is_used = function(self, section) return self:is_current(section) and m:get(section, "auth") == "1" end
 o:depends({ auth = true })
 
 o = s:option(Flag, "firewall_allow", translate("Firewall Allow"))

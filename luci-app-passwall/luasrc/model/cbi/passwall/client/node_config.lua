@@ -84,6 +84,6 @@ if preview and not api.is_exist(type_option.keylist, s.val.type) then
 	return
 end
 
-m:appendTemplate("/node_config/footer", {section = arg[1]})
+m:appendTemplate("/node_config/footer", {section = arg[1], only_protocol = s.only_protocol})
 
 return api.return_map(m)

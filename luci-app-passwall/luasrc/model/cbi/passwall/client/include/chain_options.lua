@@ -30,7 +30,9 @@ end
 local desc = translate("Traffic goes through the preproxy node first, then this node. A preproxy node can have its own preproxy node, with no limit on depth.")
 	.. "<br>" .. translate("If the preproxy node does not support UDP, nodes based on UDP such as Hysteria2 and WireGuard cannot be used after it.")
 local current = m:get(node_id) or {}
-api.add_deleted_node(o1, current, "preproxy_node")
+-- 已保存的前置与 Realms 组合（会被阻断），这样的节点要允许保存其他设置
+local realms_front = current.type == s.type_name and current.hysteria2_realms == "1" and current.chain_proxy == "1" and current.preproxy_node
+o1.is_used = function(self, section) return m:get(section, "chain_proxy") == "1" end
 if api.chain.front_id(current) then
 	local ok, err, ids = api.check_chain(current)
 	desc = desc .. "<br>" .. translate("Saved path") .. ": <b>" .. api.util.pcdata(api.get_chain_text(ids)) .. "</b>"
@@ -45,15 +47,16 @@ o1.validate = function(self, value, section)
 	local checked, message = validate(self, value, section)
 	if not checked then return checked, message end
 	local realms = s.fields["realms"] or s.type_name == "Xray" and s.fields["hysteria2_realms"]
-	if realms and realms:formvalue(section) == "1" then
+	if realms and realms:formvalue(section) == "1" and value ~= realms_front then
 		return nil, translate("Hysteria2 Realms nodes connect to the realm server on their own and cannot be used after other nodes, except with the Sing-box core.")
 	end
-	-- 按保存后的样子校验：这是节点自己的前置，不能当作只对一条规则生效的规则级前置
+	-- 按保存后的样子校验：这是节点自己的前置，不能当作只对一条规则生效的规则级前置。
+	-- 只拒绝循环；缺少节点时照样允许保存其他设置，流量会被阻断，上面的路径里有提示
 	local edited = m:get(node_id) or { [".name"] = node_id }
 	edited.chain_proxy, edited.preproxy_node = "1", value
-	local ok, err, ids = api.check_chain(edited)
-	if not ok then
-		return nil, translate("Preproxy Node") .. ": " .. translate(err == "loop" and "Loop, blocked" or "Missing node, blocked") .. " (" .. api.get_chain_text(ids) .. ")"
+	local _, err, ids = api.check_chain(edited)
+	if err == "loop" then
+		return nil, translate("Preproxy Node") .. ": " .. translate("Loop, blocked") .. " (" .. api.get_chain_text(ids) .. ")"
 	end
 	return value
 end
