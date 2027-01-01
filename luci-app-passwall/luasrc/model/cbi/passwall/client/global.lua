@@ -43,6 +43,7 @@ for _, v in pairs(nodes_table) do
 end
 
 local socks_list = {}
+local main_switch = m:get("@global[0]", "socks_enabled") or "0"
 
 local socks_server = "127.0.0.1" .. ":" .. (m:get("@global[0]", "node_socks_port") or "1070")
 local socks_table = {}
@@ -66,7 +67,7 @@ m:foreach("socks", function(s)
 		if has_singbox or has_xray then
 			socks_list[#socks_list + 1] = {
 				id = s[".name"],
-				remark = (api.get_socks_remarks(s)),
+				remark = (api.get_socks_remarks(s, main_switch)),
 				group = "Socks"
 			}
 		end
@@ -920,7 +921,7 @@ o.cfgvalue = function(_, n)
 	if current_node then
 		local node = m:get(current_node)
 		if node then
-			return (api.util.pcdata(api.get_node_remarks(node)):gsub("(：)%[", "%1<br>["))
+			return (api.pcdata(api.get_node_remarks(node)):gsub("(：)%[", "%1<br>["))
 		end
 	end
 end
@@ -928,8 +929,8 @@ end
 o = s2:option(DummyValue, "port_status", translate("Port Status"))
 o.rawhtml = true
 o.cfgvalue = function(t, n)
-	local socks = api.util.pcdata(m:get(n, "port") or "0")
-	local http = api.util.pcdata(m:get(n, "http_port") or "0")
+	local socks = api.pcdata(m:get(n, "port") or "0")
+	local http = api.pcdata(m:get(n, "http_port") or "0")
 	return string.format([[
 	<div class="_socks_status" socks_id="%s">
 		<span class="_socks"></span> SOCKS: %s

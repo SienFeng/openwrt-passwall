@@ -8,7 +8,7 @@ api.finded_com = api.is_finded
 local set_type_cbi, type_cbi_section = api.set_type_cbi, api.type_cbi_section
 api.set_type_cbi = function() end
 api.type_cbi_section = function() end
-api.util.pcdata = function(s) return (s:gsub("&", "&amp;"):gsub("<", "&lt;")) end
+package.preload["luci.template.parser"] = function() return { pcdata = function(s) return (s:gsub("&", "&amp;"):gsub("<", "&lt;")) end } end
 api.util.trim = function(s) return (s:gsub("^%s*(.-)%s*$", "%1")) end
 getmetatable("").__mod = function(a, b) return a:format(unpack(type(b) == "table" and b or { b })) end
 package.loaded["luci.jsonc"].parse = function(text) local t = {}; for k, v in text:gmatch('"([^"]+)":"([^"]*)"') do t[k] = v end return t end
@@ -25,7 +25,13 @@ local function new_cbi()
 	local cbi = { Map = {}, AbstractSection = {}, Table = {}, TextValue = {}, DynamicList = {}, DummyValue = {}, AbstractValue = {} }
 	local function class(t) return setmetatable(t, { __index = cbi.AbstractValue, __call = function(self, map, section, option) return setmetatable({ map = map, section = section, option = option, keylist = {}, vallist = {}, deplist = {}, deps = {} }, { __index = self }) end }) end
 	cbi.ListValue, cbi.MultiValue = class({ template = "cbi/lvalue" }), class({ template = "cbi/mvalue", delimiter = " " })
-	function cbi.AbstractValue:render() self.rendered = {}; for i, key in ipairs(self.keylist) do self.rendered[i] = key .. "=" .. self.vallist[i] .. (self.deplist[i] and #self.deplist[i] == 0 and "" or "!") end end
+	function cbi.AbstractValue:render(section)
+		self.rendered = {}
+		for i, key in ipairs(self.keylist) do
+			self:cfgvalue(section) -- LuCI 18.06 的模板为每个候选各读一次
+			self.rendered[i] = key .. "=" .. self.vallist[i] .. (self.deplist[i] and #self.deplist[i] == 0 and "" or "!")
+		end
+	end
 	function cbi.AbstractValue:cfgvalue(section) return self.map:get(section, self.option) end
 	function cbi.ListValue:value(key, label) self.keylist[#self.keylist + 1], self.vallist[#self.vallist + 1], self.deplist[#self.deplist + 1] = key, label or key, {} end
 	function cbi.ListValue:validate(value) return contains(self.keylist, value) and value or nil end
@@ -415,8 +421,8 @@ for _, name in ipairs({ "acl_config", "socks_config", "node_subscribe_config", "
 do
 	local evil = [[x"><img src=x onerror='a()'>]]
 	local function decode(s) return (s:gsub("&#(%d+);", function(n) return string.char(n) end)) end
-	local pcdata, get_cache_var, mac_hints = api.util.pcdata, api.get_cache_var, api.sys.net.mac_hints
-	api.util.pcdata = function(s) return (tostring(s):gsub("[&<>\"']", function(c) return "&#" .. c:byte() .. ";" end)) end
+	local pcdata, get_cache_var, mac_hints = api.pcdata, api.get_cache_var, api.sys.net.mac_hints
+	api.pcdata = function(s) return (tostring(s):gsub("[&<>\"']", function(c) return "&#" .. c:byte() .. ";" end)) end
 	api.get_cache_var = function() return "n" end
 	api.sys.net.mac_hints = function(f) f("00:00:5E:00:53:01", evil) end
 	H.load({
@@ -447,7 +453,7 @@ do
 		end
 		eq(file .. " 检查到当作 HTML 显示的内容", count >= item[3], true)
 	end
-	api.util.pcdata, api.get_cache_var, api.sys.net.mac_hints = pcdata, get_cache_var, mac_hints
+	api.pcdata, api.get_cache_var, api.sys.net.mac_hints = pcdata, get_cache_var, mac_hints
 end
 
 -- 在主页和访问控制里选中分流节点时先预览：显示它的规则，规则里已删除的节点照样列出；预览不改动配置
@@ -620,13 +626,17 @@ end
 
 -- 已保存、但不在候选里的值，例如当前核心不支持、组件已卸载：如实显示，保存其他设置时保留；没有保存过的照样不能选
 do
-	local m = { get = function(_, id, option) return api.uci_get_c(id, option) end, api = api }
-	local function render(o, id) o:render(id); return table.concat(o.rendered, ",") end
+	local reads = 0
+	local m = { get = function(_, id, option) reads = reads + 1; return api.uci_get_c(id, option) end, api = api }
+	local function render(o, id) reads = 0; o:render(id); return table.concat(o.rendered, ",") end
 	H.load({ n = node("Xray", { protocol = "vmess", security = "zero" }), b = { type = "Xray", protocol = "_balancing", node_group = "g1 %E6%97%A7+" }, new = {} })
 	local o = cbi.ListValue(m, nil, "security")
 	o:value("auto", "Auto"); o:value("none")
 	eq("单选框补上已保存的值", render(o, "n"), "auto=Auto,none=none,zero=zero (not available)")
 	eq("  只在显示这一行时补上", render(o, "new") .. " " .. #o.keylist .. #o.vallist .. #o.deplist, "auto=Auto,none=none 222")
+	-- 每读取一次设置就是一次 ubus 调用，节点多时很慢
+	eq("  显示时只读取一次设置", reads, 1)
+	eq("  显示后照常读取", o:cfgvalue("n") .. tostring(o:cfgvalue("new")), "zeronil")
 	eq("  保存时保留", o:validate("zero", "n"), "zero")
 	eq("  不能新选", tostring(o:validate("zero", "new")) .. tostring(o:validate("other", "n")), "nilnil")
 	o.is_used = function(_, id) return id == "new" end
@@ -635,6 +645,7 @@ do
 	o.encoded = true
 	o:value("g1"); o:value("g2")
 	eq("多选框补上已保存的值", render(o, "b"):gsub("!", ""), "g1=g1,g2=g2,%E6%97%A7+=旧  (not available)")
+	eq("  显示时只读取一次设置", reads, 1)
 	eq("  保存时保留", o:validate({ "g2", "%E6%97%A7+" }, "b"), "g2 %E6%97%A7+")
 	eq("  不能新选", tostring(o:validate({ "g1", "g3" }, "b")) .. " " .. tostring(o:validate("g3", "b")) .. " " .. #o.keylist, "g1 nil 2")
 
@@ -659,6 +670,8 @@ do
 	eq("类型和协议都没变", (typed("Xray", { "vmess", "vless" })), "vmess protocol,security,address vmess=vmess,vless=vless auto=auto,zero=zero (not available)")
 	eq("换了协议", (typed("Xray", { "vmess", "_shunt" }, { pw_protocol = "_shunt" })), "_shunt protocol,security,address vmess=vmess,_shunt=_shunt auto=auto")
 	eq("换了类型", (typed("sing-box", { "vmess", "vless" })), "vmess protocol,security,address vmess=vmess,vless=vless auto=auto")
+	render(select(2, typed("Xray", { "vmess", "vless" })), "n")
+	eq("  值在候选里时不必读取类型和协议", reads, 1)
 	-- 核心不支持已保存的协议：换成别的协议会丢掉整个节点的设置，所以只显示协议，其他设置不显示也不改动
 	local text, protocol, _, parent = typed("Xray", { "vless", "socks" })
 	eq("核心不支持已保存的协议", text, "vless protocol vless=vless,socks=socks,vmess=vmess (not available) auto=auto")

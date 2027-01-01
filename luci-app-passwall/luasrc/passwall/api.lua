@@ -433,6 +433,11 @@ function curl_auto(url, file, args)
 	return curl_logic(url, file, args)
 end
 
+-- 写进网页的文字。luci.util 里的同名函数在新版 LuCI 中已弃用，每次调用都会写一条警告
+function pcdata(text)
+	return require("luci.template.parser").pcdata(tostring(text))
+end
+
 -- 写进网页脚本的数据。名称里的 </script> 或 <!-- 会让后面的脚本失效，所以 < 用转义写法
 function to_js(data)
 	return (jsonc.stringify(data):gsub("<", "\\u003c"))
@@ -768,10 +773,10 @@ function get_valid_nodes()
 	return nodes
 end
 
--- Socks 服务在节点选择框里的名称，服务或总开关没有打开时注明。第二个返回值表示是否打开
-function get_socks_remarks(s)
+-- Socks 服务在节点选择框里的名称，服务或总开关没有打开时注明。第二个返回值表示是否打开。main_switch：总开关的值，已读取过时传入
+function get_socks_remarks(s, main_switch)
 	local remarks = i18n.translate("Socks Config") .. " [" .. (s.port or "") .. " " .. i18n.translate("Port") .. "]"
-	local enabled = s.enabled == "1" and uci_get_c("@global[0]", "socks_enabled") == "1"
+	local enabled = s.enabled == "1" and (main_switch or uci_get_c("@global[0]", "socks_enabled")) == "1"
 	return enabled and remarks or i18n.translatef("%s (not enabled)", remarks), enabled
 end
 
@@ -780,11 +785,12 @@ function get_node_list(valid_nodes)
 		socks_list = {},
 		normal_list = {},
 	}
+	local main_switch = uci_get_c("@global[0]", "socks_enabled") or "0"
 	uci_foreach_c("socks", function(s)
 		if s.enabled == "1" and s.node then
 			node_list.socks_list[#node_list.socks_list + 1] = {
 				id = s[".name"],
-				remark = (get_socks_remarks(s)),
+				remark = (get_socks_remarks(s, main_switch)),
 				group = "Socks"
 			}
 		end
@@ -1983,8 +1989,12 @@ function set_default_cbi()
 		--ListValue, MultiValue
 		-- 已保存、但不在候选里的值照样接受；用 LuCI 自带模板显示时临时补上，只影响这一行
 		local ListValue, MultiValue = cbi.ListValue, cbi.MultiValue
-		local function render_with(self, items, default_render, ...)
-			local keylist, vallist, deplist = self.keylist, self.vallist, self.deplist
+		local function render_with(self, section, get_items, default_render, ...)
+			local keylist, vallist, deplist, cfgvalue = self.keylist, self.vallist, self.deplist, rawget(self, "cfgvalue")
+			-- 每读取一次设置就是一次 ubus 调用，节点多时很慢，所以显示期间只读取一次
+			local value = self:cfgvalue(section)
+			self.cfgvalue = function() return value end
+			local items = get_items(value)
 			if #items > 0 then
 				self.keylist, self.vallist, self.deplist = clone(keylist), clone(vallist), clone(deplist)
 				for _, item in ipairs(items) do
@@ -1995,8 +2005,8 @@ function set_default_cbi()
 					table.insert(self.deplist, index, {})
 				end
 			end
-			default_render(self, ...)
-			self.keylist, self.vallist, self.deplist = keylist, vallist, deplist
+			default_render(self, section, ...)
+			self.keylist, self.vallist, self.deplist, self.cfgvalue = keylist, vallist, deplist, cfgvalue
 		end
 
 		local list_validate, list_render = ListValue.validate, ListValue.render
@@ -2004,13 +2014,12 @@ function set_default_cbi()
 			return list_validate(self, value) or (section and value and value == self:cfgvalue(section) and value or nil)
 		end
 		function ListValue.render(self, section, ...)
-			local extra
-			if self.template == "cbi/lvalue" then
-				local value, labels = self:cfgvalue(section), {}
+			render_with(self, section, function(value)
+				if self.template ~= "cbi/lvalue" then return {} end
+				local labels = {}
 				for _, key in ipairs(self.keylist) do labels[key] = true end
-				extra = get_extra_choice(self, section, type(value) == "string" and value or nil, labels)
-			end
-			render_with(self, { extra }, list_render, section, ...)
+				return { get_extra_choice(self, section, type(value) == "string" and value or nil, labels) }
+			end, list_render, ...)
 		end
 
 		local multi_validate, multi_render = MultiValue.validate, MultiValue.render
@@ -2023,7 +2032,9 @@ function set_default_cbi()
 			return result
 		end
 		function MultiValue.render(self, section, ...)
-			render_with(self, self.template == "cbi/mvalue" and get_unlisted(self, section, self:valuelist(section)) or {}, multi_render, section, ...)
+			render_with(self, section, function()
+				return self.template == "cbi/mvalue" and get_unlisted(self, section, self:valuelist(section)) or {}
+			end, multi_render, ...)
 		end
 	end
 	if true then
@@ -2499,14 +2510,14 @@ end
 -- is_current(section) 返回保存的值是否属于现在的类型和协议；get_saved(section) 返回值实际所在的配置和选项名
 function get_unlisted(field, section, values, listed)
 	local items = {}
-	-- 换了类型或协议后，原来的值与现在的选项无关；对节点的引用则一直有效
-	if not field.group and field.is_current and not field:is_current(section) then return items end
 	if not listed then
 		listed = {}
 		for _, key in ipairs(field.keylist) do listed[key] = true end
 	end
 	for _, value in ipairs(type(values) == "table" and values or { values }) do
 		if value ~= "" and not listed[value] then
+			-- 换了类型或协议后，原来的值与现在的选项无关；对节点的引用则一直有效
+			if not field.group and field.is_current and not field:is_current(section) then return {} end
 			local label, group = get_unlisted_label(field, section, value)
 			items[#items + 1] = { key = value, label = label, group = group }
 		end

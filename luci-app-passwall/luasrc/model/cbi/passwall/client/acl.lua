@@ -66,7 +66,7 @@ o.cfgvalue = function(t, n)
 		if #e > 0 then
 			e = e .. "<br />"
 		end
-		e = e .. api.util.pcdata(a)
+		e = e .. api.pcdata(a)
 	end)
 	return e
 end

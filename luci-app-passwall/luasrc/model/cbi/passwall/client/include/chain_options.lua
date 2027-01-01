@@ -35,7 +35,7 @@ local realms_front = current.type == s.type_name and current.hysteria2_realms ==
 o1.is_used = function(self, section) return m:get(section, "chain_proxy") == "1" end
 if api.chain.front_id(current) then
 	local ok, err, ids = api.check_chain(current)
-	desc = desc .. "<br>" .. translate("Saved path") .. ": <b>" .. api.util.pcdata(api.get_chain_text(ids)) .. "</b>"
+	desc = desc .. "<br>" .. translate("Saved path") .. ": <b>" .. api.pcdata(api.get_chain_text(ids)) .. "</b>"
 	if not ok then
 		desc = desc .. ' <font color="red">' .. translate(err == "loop" and "Loop, blocked" or "Missing node, blocked") .. "</font>"
 	end

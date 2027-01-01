@@ -43,7 +43,7 @@ local api = self.map.api
 
 <div class="pwv" id="pwv">
 	<button type="button" id="pwv-toggle" aria-expanded="false" aria-controls="pwv-panel">
-		<span>NetPilot <span id="pwv-label"><%=api.util.pcdata(api.get_version())%></span></span>
+		<span>NetPilot <span id="pwv-label"><%=pcdata(api.get_version())%></span></span>
 		<span id="pwv-dot" role="img" aria-label="<%:New version available%>" hidden></span>
 	</button>
 	<div id="pwv-panel" role="group" aria-label="<%:Current version%>" hidden>
@@ -54,7 +54,7 @@ local api = self.map.api
 			</button>
 		</div>
 		<div class="pwv-body">
-			<div id="pwv-current"><%=api.util.pcdata(api.get_version())%></div>
+			<div id="pwv-current"><%=pcdata(api.get_version())%></div>
 			<div id="pwv-state" role="status"></div>
 			<div class="pwv-actions" id="pwv-actions">
 				<button type="button" class="pwv-main" id="pwv-update" hidden><%:Update now%></button>

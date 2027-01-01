@@ -36,7 +36,7 @@ if current_node then
 	if n then
 		if tonumber(m:get(arg[1], "enable_autoswitch") or 0) == 1 then
 			if n then
-				local remarks = api.util.pcdata(api.get_node_remarks(n))
+				local remarks = api.pcdata(api.get_node_remarks(n))
 				local url = api.url("node_config", n[".name"])
 				auto_switch_tip = translatef("Current node: %s", string.format('<a href="%s">%s</a>', url, remarks)) .. "<br />"
 			end

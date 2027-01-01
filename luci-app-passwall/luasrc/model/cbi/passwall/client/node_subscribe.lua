@@ -182,7 +182,7 @@ o.cfgvalue = function(t, n)
 	if expired_date ~= "" then
 		str = str .. (str ~= "" and "/" or "") .. expired_date
 	end
-	str = str ~= "" and "<br>" .. api.util.pcdata(str) or ""
+	str = str ~= "" and "<br>" .. api.pcdata(str) or ""
 	local num = 0
 	m:foreach("nodes", function(s)
 		if s["group"] and s["group"]:lower() == remark:lower() then
@@ -202,7 +202,7 @@ function o.cfgvalue(self, section)
 	local remark = m:get(section, "remark") or ""
 	return string.format(
 		[[<input type="button" class="btn cbi-button cbi-button-remove" data-remark="%s" onclick="return confirmDeleteNode(this.dataset.remark)" value="%s" />]],
-		api.util.pcdata(remark), translate("Delete the subscribed node"))
+		api.pcdata(remark), translate("Delete the subscribed node"))
 end
 
 o = s:option(DummyValue, "_update", translate("Manual subscription"))

@@ -187,7 +187,7 @@ o.cfgvalue = function(self, section)
 	if shunt_rules[section].id == ".default" then
 		return string.format('<font style="color: red">%s</font>', shunt_rules[section].remarks)
 	else
-		return string.format('<a href="%s" target="_blank">%s</a>', api.url("shunt_rules", shunt_rules[section].id), api.util.pcdata(shunt_rules[section].remarks))
+		return string.format('<a href="%s" target="_blank">%s</a>', api.url("shunt_rules", shunt_rules[section].id), api.pcdata(shunt_rules[section].remarks))
 	end
 end
 

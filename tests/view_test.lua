@@ -20,7 +20,7 @@ end
 -- 与 LuCI 相同的转义
 local function pcdata(s) return (tostring(s):gsub("[&<>\"']", function(c) return "&#" .. c:byte() .. ";" end)) end
 local function decode(s) return (s:gsub("&#(%d+);", function(n) return string.char(n) end)) end
-api.util.pcdata = pcdata
+package.preload["luci.template.parser"] = function() return { pcdata = pcdata } end
 api.sys.exec = function() return "/usr/bin/core" end
 
 -- 把模板拆成文字和 <% %> 代码块，再按 LuCI 的规则转换成 Lua 代码执行，返回生成的网页
@@ -173,7 +173,7 @@ for expression in ([[cbid|section|sid|config|appname|resource|token|section_id|s
 	|ss_type|trojan_type|vmess_type|vless_type|hysteria2_type|other_type]]):gmatch("[^|]+") do
 	safe[expression:match("^%s*(.-)%s*$")] = true
 end
-local escapes = { "pcdata", "api%.util%.pcdata", "api%.to_js", "map%.api%.to_js", "self%.map%.api%.to_js", "api%.url", "map%.api%.url", "translatef?", "attr", "ifattr" }
+local escapes = { "pcdata", "api%.to_js", "map%.api%.to_js", "self%.map%.api%.to_js", "api%.url", "map%.api%.url", "translatef?", "attr", "ifattr" }
 local function is_safe(expression)
 	if safe[expression] then return true end
 	for _, name in ipairs(escapes) do
@@ -204,6 +204,13 @@ for path in files:lines() do
 end
 files:close()
 eq("检查到全部模板", count > 40, true)
+
+-- luci.util 里的转义函数在新版 LuCI 中每次调用都会写一条警告，要用 api.pcdata 或模板自带的 pcdata
+files = io.popen("find " .. VIEW .. "../.. " .. VIEW .. "../../../root -type f '(' -name '*.lua' -o -name '*.htm' ')'")
+for path in files:lines() do
+	eq(path:match("[^/]+$") .. " 不使用已弃用的转义函数", read(path):match("util%.pcdata") or read(path):match("util%.striptags"), nil)
+end
+files:close()
 
 -- LuCI 18.06 的表格由 div 组成，按 tr 查找行时，排序和新增行会失效
 for _, file in ipairs({ "cbi/sortable.htm", "haproxy/js.htm" }) do

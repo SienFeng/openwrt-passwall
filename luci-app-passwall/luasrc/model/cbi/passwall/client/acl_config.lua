@@ -32,11 +32,12 @@ end
 
 local socks_list = {}
 if has_singbox or has_xray then
+	local main_switch = m:get("@global[0]", "socks_enabled") or "0"
 	m:foreach("socks", function(s)
 		if s.enabled == "1" and s.node then
 			socks_list[#socks_list + 1] = {
 				id = s[".name"],
-				remark = (api.get_socks_remarks(s)),
+				remark = (api.get_socks_remarks(s, main_switch)),
 				group = "Socks"
 			}
 		end
