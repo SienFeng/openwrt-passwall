@@ -46,7 +46,7 @@ local function rule(domain) return { [".type"] = "shunt_rules", remarks = domain
 
 -- 导出生成的配置，由真实核心检查
 local function dump(core, json)
-	if not dump_dir or json:find('"path":"/etc/', 1, true) then return end -- 引用了路由器上的文件时，这里没有这个文件可用
+	if not dump_dir or json:find('"path":"/etc/', 1, true) or json:find('"certificateFile":"/etc/', 1, true) then return end -- 引用了路由器上的文件时，这里没有这个文件可用
 	dumped = dumped + 1
 	-- 旧版本的配置要用对应版本的核心检查，文件名中写明版本
 	local version = core == "sing-box" and api.get_app_version(core):match("^1%.13")
@@ -2016,7 +2016,7 @@ do
 		dump(server.type == "Xray" and "xray" or "sing-box", H.encode(conf))
 		return conf.inbounds[1]
 	end
-	local function masque(path) return inbound({ type = "Xray", protocol = "masque", masque_path = path, masque_address = { "192.0.2.1/24" } }) end
+	local function masque(path) return inbound({ type = "Xray", protocol = "masque", masque_path = path, masque_address = { "192.0.2.1/24" }, tls_certificateFile = "/etc/ssl/a.crt", tls_keyFile = "/etc/ssl/a.key" }) end
 	eq("Xray MASQUE 服务端没有填写路径", masque("").streamSettings.masqueSettings, nil)
 	eq("  填写了路径", H.encode(masque("/x").streamSettings.masqueSettings), '{"path":"/x"}')
 	for _, transport in ipairs({ "raw", "mkcp", "ws", "grpc", "httpupgrade", "xhttp" }) do
