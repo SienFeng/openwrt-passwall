@@ -845,29 +845,32 @@ local function processData(szType, content, add_mode, group, sub_cfg)
 			return nil
 		end
 		-- vmess://base64(json)
+		-- 内容以数字开头时，jsonParse 返回的是数字
 		local info = jsonParse(content)
-		if not info then
+		if type(info) ~= "table" then
 			-- vmess://base64(auto:uuid@host:port)?tfo=1&remark=xxx&&alterId=0&obfs=websocket&path=%2F&obfsParam=host (obfs ~= ws obfsParam={})
-			if content:find("?", 1, true) then
+			-- 只在第一个 ? 处拆分：参数里也可能有未编码的 ?，例如 path=/?ed=2560
+			local auth, search = content:match("^(.-)/?%?(.*)$")
+			local sp, params = split(base64Decode(auth), "@"), parse_query(search)
+			-- 传输方式和加密写在 type、network、security 里的是别的格式，按这种格式读取会丢掉这些设置
+			local is_other = not params.obfs and not params.obfsParam and (params.type or params.network or params.security)
+			if sp[2] and not is_other then
 				info = {}
-				local parts = split(content:gsub("/%?", "?"), "%?")
-				local sp = split(base64Decode(parts[1]), "@")
 				local id_info = split(sp[1], ":")
 				info.security = (#id_info > 1 and id_info[1] ~= "") and id_info[1] or "auto"
 				info.id = id_info[#id_info]
 
 				info.add, info.port = parse_host_port(sp[2], "443")
 
-				local params = parse_query(parts[2])
 				info.ps = params.remark or params.remarks
-				info.net = (params.obfs == "websocket") and "ws" or (params.obfs or "tcp")
+				info.net = (params.obfs == "websocket") and "ws" or params.obfs
 				info.path = params.path
 				info.aid = params.alterId or "0"
 				info.tls = params.tls
 				info.sni = params.peer
 				info.tfo = params.tfo
-				local op_info = jsonParse(params.obfsParam)
-				if op_info then
+				local op_info = params.obfsParam and jsonParse(params.obfsParam)
+				if type(op_info) == "table" then
 					if op_info.header then info.type = op_info.header end
 					if op_info.Host then info.host = op_info.Host end
 				else
@@ -891,8 +894,8 @@ local function processData(szType, content, add_mode, group, sub_cfg)
 
 		info.path = (info.path and info.path ~= "") and UrlDecode(info.path) or nil
 
-		if not info.net then info.net = "tcp" end
-		info.net = string.lower(info.net)
+		info.net = string.lower(info.net or "")
+		if info.net == "" or info.net == "none" then info.net = "tcp" end
 		if result.type == "sing-box" and info.net == "raw" then
 			info.net = "tcp"
 		elseif result.type == "Xray" and info.net == "tcp" then
@@ -938,7 +941,7 @@ local function processData(szType, content, add_mode, group, sub_cfg)
 			end
 		end
 		if info.net == 'kcp' or info.net == 'mkcp' then
-			info.net = "mkcp"
+			result.transport = "mkcp"
 			result.mkcp_guise = info.type
 			result.mkcp_seed = info.seed
 		end
@@ -1538,6 +1541,10 @@ local function processData(szType, content, add_mode, group, sub_cfg)
 		result.hysteria_down_mbps = params.downmbps or sub_hy_down_mbps
 		result.port, result.hysteria_hop = split_ports(result.port, params.mport)
 		result.tls_CertByName = params.vcn
+		if params.ech and params.ech ~= "" then
+			result.ech = "1"
+			result.ech_config = params.ech
+		end
 
 	elseif szType == 'hysteria2' or szType == 'hy2' then
 		local url = parse_node_url(content, true)
@@ -1612,6 +1619,10 @@ local function processData(szType, content, add_mode, group, sub_cfg)
 		result.tls_disable_sni = params.disable_sni
 		result.tls_CertByName = params.vcn
 		result.tls_pinSHA256 = params.pcs or params.pinsha256
+		if params.ech and params.ech ~= "" then
+			result.ech = "1"
+			result.ech_config = params.ech
+		end
 		result.tuic_alpn = params.alpn or "h3"
 		result.tuic_congestion_control = params.congestion_control or "cubic"
 		result.tuic_udp_relay_mode = params.udp_relay_mode or "native"

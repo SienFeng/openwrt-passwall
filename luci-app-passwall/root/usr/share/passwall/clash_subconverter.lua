@@ -433,6 +433,7 @@ local function encode_hysteria(node)
 	add_param(p, "upmbps", bandwidth_mbps(node.up))
 	add_param(p, "downmbps", bandwidth_mbps(node.down))
 	add_param(p, "insecure", node["skip-cert-verify"] == true)
+	add_param(p, "ech", build_ech(node))
 	add_param(p, "vcn", node["name-cert-verify"])
 	add_param(p, "pinSHA256", node.fingerprint)
 
@@ -490,6 +491,7 @@ local function encode_tuic(node)
 	if node["disable-sni"] then add_param(p, "disable_sni", true) end
 	add_param(p, "allowInsecure", node["skip-cert-verify"] == true)
 	add_param(p, "udp_relay_mode", node["udp-relay-mode"])
+	add_param(p, "ech", build_ech(node))
 	add_param(p, "pcs", node.fingerprint)
 	add_param(p, "vcn", node["name-cert-verify"])
 

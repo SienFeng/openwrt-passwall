@@ -756,6 +756,10 @@ end
 
 -- 运行整个 subscribe.lua。下载由真实的 shell 拆分参数后从 feed 取内容；配置的提交和撤销与真实流程一样，未提交的改动另外比较
 local function parse_json(text)
+	-- 与真实的 luci.jsonc 一致：没有内容时报错，以数字开头时只读到数字为止
+	assert(type(text) == "string", "string expected")
+	local number = text:match("^%d+")
+	if number then return #number < #text and tonumber(number) or nil end
 	local at = 1
 	local function skip() at = text:find("[^%s]", at) or #text + 1 end
 	local value
@@ -986,6 +990,60 @@ do
 	airports({ ["@global_subscribe[0]"] = { hysteria2_type = "sing-box" } }); subscribe(links("hysteria2://pw@h.example.com:443,8443/?sni=s.example.com#目标", "hysteria2://pw@h.example.com:443?mport=x;reboot#坏", "hysteria2://pw@h.example.com:443?mport=5000-99999#坏"))
 	eq("sing-box 只认端口范围", tostring(named("目标").hysteria2_hop), "8443-8443"); eq("端口跳跃内容不合法", named("坏"), nil)
 	airports(); subscribe(links("hysteria2://pw@h.example.com:443,5000-6000/?mport=7000-8000#目标")); eq("两种写法都有", named("目标").hysteria2_hop, "5000-6000,7000-8000")
+
+	local function fields(name, ...)
+		local node, list = named(name), {}
+		for i, key in ipairs({ ... }) do
+			local value = node and node[key]
+			list[i] = type(value) == "table" and table.concat(value, ",") or tostring(value)
+		end
+		return node and table.concat(list, " ") or "没有导入"
+	end
+	-- 小火箭格式的 VMess：vmess://Base64(加密方式:UUID@地址:端口)?参数
+	local function rocket(params, head) return "vmess://" .. (head or b64("auto:" .. UUID .. "@v.example.com:8443")) .. "?remarks=目标" .. params end
+	local TLS, HOST = "&tls=1&peer=s.example.com", api.UrlEncode('{"Host":"h.example.com"}')
+	for core, tcp in pairs({ xray = "raw", ["sing-box"] = "tcp" }) do
+		for name, t in pairs({
+			["没有 obfsParam"] = { TLS, tcp .. " nil nil 1 s.example.com" }, ["没有其他参数"] = { "", tcp .. " nil nil 0 nil" },
+			["obfs=none"] = { "&obfs=none" .. TLS, tcp .. " nil nil 1 s.example.com" }, ["obfs=none，其余为空"] = { "&obfs=none&obfsParam=&path=" .. TLS, tcp .. " nil nil 1 s.example.com" }, ["obfs 为空"] = { "&obfs=&obfsParam=" .. TLS, tcp .. " nil nil 1 s.example.com" },
+			["WebSocket"] = { "&obfs=websocket&obfsParam=h.example.com&path=/a" .. TLS, "ws h.example.com /a 1 s.example.com" }, ["WebSocket 没有 obfsParam"] = { "&obfs=websocket&path=/a" .. TLS, "ws nil /a 1 s.example.com" },
+			["obfsParam 为 JSON"] = { "&obfs=websocket&obfsParam=" .. HOST .. "&path=/a" .. TLS, "ws h.example.com /a 1 s.example.com" }, ["obfsParam 以数字开头"] = { "&obfs=websocket&obfsParam=163.example.com&path=/a" .. TLS, "ws 163.example.com /a 1 s.example.com" },
+			["路径里有 ?"] = { "&obfs=websocket&obfsParam=h.example.com&path=/a?ed=2048" .. TLS, "ws h.example.com /a?ed=2048 1 s.example.com" }, ["路径为 /?"] = { "&obfs=websocket&path=/?ed=2048" .. TLS, "ws nil /?ed=2048 1 s.example.com" },
+		}) do
+			airports({ ["@global_subscribe[0]"] = { vmess_type = core } }); subscribe(links(rocket(t[1])))
+			eq("小火箭 VMess " .. core .. "：" .. name, fields("目标", "transport", "ws_host", "ws_path", "tls", "tls_serverName"), t[2])
+		end
+		airports({ ["@global_subscribe[0]"] = { vmess_type = core } }); subscribe(links(rocket("&obfs=http&obfsParam=h.example.com&path=/a")))
+		eq("小火箭 VMess " .. core .. "：HTTP", fields("目标", "transport", "tcp_guise_http_host", "tcp_guise_http_path", "http_host", "http_path"), core == "xray" and "raw h.example.com /a nil nil" or "http nil nil h.example.com /a")
+		-- 传输方式和加密写在 type、network、security 里的是别的格式，不能去掉这些设置后导入
+		local broken = '{"ps":"目标","add":"v.example.com","port":"443","id":"' .. UUID .. '","net":"ws","path":"/?ed=2048",'
+		for name, link in pairs({ ["type 和 security"] = rocket("&type=ws&path=/a&security=tls", UUID .. "@v.example.com:443"), ["network"] = rocket("&network=ws&wsPath=/a&tls=1"), ["不完整的 JSON"] = "vmess://" .. b64(broken) }) do
+			airports({ ["@global_subscribe[0]"] = { vmess_type = core } }); subscribe(links(vmess("甲"), link))
+			eq("其他格式的 VMess " .. core .. "：" .. name, names() .. " " .. tostring(has_log("URI 格式无法解析")), "丁,丙,甲 true")
+		end
+		-- mKCP 的伪装和种子要一起导入；sing-box 不支持 mKCP，不能当成 TCP
+		for _, net in ipairs({ "kcp", "mkcp" }) do
+			airports({ ["@global_subscribe[0]"] = { vmess_type = core } }); subscribe(links(vmess("甲"), vmess("目标", { net = net, type = "srtp", seed = "x" })))
+			eq("VMess " .. core .. " " .. net, fields("目标", "transport", "mkcp_guise", "mkcp_seed"), core == "xray" and "mkcp srtp x" or "没有导入")
+		end
+	end
+
+	-- ECH 的内容里有 +，写不写成 %2B 都要保留
+	for scheme, params in pairs({ tuic = "alpn=h3&sni=s.example.com", hysteria = "auth=x&peer=s.example.com", hysteria2 = "sni=s.example.com" }) do
+		local auth = scheme == "tuic" and UUID .. ":pw@" or scheme == "hysteria2" and "pw@" or ""
+		for _, ech in ipairs({ "AEX+DQ/B", "AEX%2BDQ%2FB" }) do
+			airports(); subscribe(links(("%s://%sh.example.com:443?%s&ech=%s#目标"):format(scheme, auth, params, ech))); eq(scheme .. " 的 ech", fields("目标", "ech", "ech_config"), "1 AEX+DQ/B")
+		end
+		airports(); subscribe(links(("%s://%sh.example.com:443?%s&ech=#目标"):format(scheme, auth, params))); eq("  没有设置 ech", fields("目标", "ech", "ech_config"), "nil nil")
+		-- Clash 订阅里的同一项
+		package.loaded.lyaml = { load = parse_json }
+		local clash = { name = "目标", type = scheme, server = "h.example.com", port = "443", uuid = UUID, password = "pw", sni = "s.example.com" }
+		clash["ech-opts"] = { enable = true, config = "AEX+DQ/B" }
+		airports(); subscribe(H.encode({ proxies = { clash } })); eq("  Clash 的 ech-opts", fields("目标", "ech", "ech_config"), "1 AEX+DQ/B")
+		clash["ech-opts"] = { enable = false, config = "AEX+DQ/B" }
+		airports(); subscribe(H.encode({ proxies = { clash } })); eq("  Clash 没有启用", fields("目标", "ech", "ech_config"), "nil nil")
+		package.loaded.lyaml = nil
+	end
 
 	-- 流量信息的响应头不区分大小写；每个订阅只看自己的响应头
 	for _, name in ipairs({ "subscription-userinfo", "Subscription-Userinfo", "SUBSCRIPTION-USERINFO" }) do
