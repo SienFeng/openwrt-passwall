@@ -2028,6 +2028,10 @@ do
 	for _, transport in ipairs({ "tcp", "ws", "http", "httpupgrade", "grpc" }) do
 		eq("sing-box 服务端只选了传输方式 " .. transport, inbound({ type = "sing-box", protocol = "vmess", transport = transport }).type, "vmess")
 	end
+	-- mKCP 自己要用这个 UDP 端口，Shadowsocks 不能再监听它，否则客户端连不上
+	for _, t in ipairs({ { "mkcp", "tcp,udp", "tcp" }, { "mkcp", nil, "tcp" }, { "mkcp", "tcp", "tcp" }, { "mkcp", "udp", "udp" }, { "ws", "tcp,udp", "tcp,udp" }, { "raw", nil, "tcp,udp" } }) do
+		eq("  Shadowsocks 经 " .. t[1] .. "，选择 " .. tostring(t[2]), inbound({ type = "Xray", protocol = "shadowsocks", method = "aes-256-gcm", transport = t[1], ss_network = t[2] }).settings.network, t[3])
+	end
 	-- 有多个用户的 Shadowsocks：Xray 要求每个用户写明加密方式，2022 系列则不能写
 	local function shadowsocks(method, password)
 		person.password = password

@@ -674,7 +674,8 @@ function gen_config_server(node)
 			method = node.method,
 			password = node.ss_password,
 			users = users,
-			network = node.ss_network or "tcp,udp"
+			-- mKCP 自己要用这个 UDP 端口，不能再监听 UDP
+			network = node.transport == "mkcp" and node.ss_network ~= "udp" and "tcp" or node.ss_network or "tcp,udp"
 		}
 	elseif node.protocol == "trojan" then
 		if users then
