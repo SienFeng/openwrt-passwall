@@ -3021,9 +3021,6 @@ msgstr "外掛程式選項不完整。"
 msgid "Please replace %s to support %s transmission method."
 msgstr "請更換 %s 以支援 %s 傳輸方式。"
 
-msgid "Please replace Xray or Sing-Box to support more transmission methods in Shadowsocks."
-msgstr "請更換 Xray 或 Sing-Box，以支援 Shadowsocks 更多傳輸方式。"
-
 msgid "unsupport %s plugin."
 msgstr "不支援 %s 外掛程式。"
 

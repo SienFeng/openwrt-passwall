@@ -534,7 +534,6 @@ o:depends({ protocol = "vmess" })
 o:depends({ protocol = "vless" })
 o:depends({ protocol = "http" })
 o:depends({ protocol = "trojan" })
-o:depends({ protocol = "shadowsocks" })
 o:depends({ protocol = "anytls" })
 
 o = s:option(ListValue, "alpn", translate("ALPN"))
@@ -657,7 +656,6 @@ if singbox_tags:find("with_utls") then
 	o.default = 0
 	o:depends({ protocol = "vless", tls = true })
 	o:depends({ protocol = "vmess", tls = true })
-	o:depends({ protocol = "shadowsocks", tls = true })
 	o:depends({ protocol = "trojan", tls = true })
 	o:depends({ protocol = "anytls", tls = true })
 	o:depends({ protocol = "http", tls = true })
@@ -683,7 +681,6 @@ else o:value("grpc", "gRPC-lite")
 end
 o:depends({ protocol = "vmess" })
 o:depends({ protocol = "vless" })
-o:depends({ protocol = "shadowsocks" })
 o:depends({ protocol = "trojan" })
 
 if singbox_tags:find("with_wireguard") then
@@ -833,7 +830,7 @@ o:depends({ tcpbrutal = true })
 o = s:option(Flag, "shadowtls", "ShadowTLS")
 o.default = 0
 o:depends({ protocol = "vmess", tls = false })
-o:depends({ protocol = "shadowsocks", tls = false })
+o:depends({ protocol = "shadowsocks" })
 
 o = s:option(ListValue, "shadowtls_version", "ShadowTLS " .. translate("Version"))
 o.default = "1"

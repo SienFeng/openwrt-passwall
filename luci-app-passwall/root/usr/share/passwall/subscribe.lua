@@ -1011,7 +1011,7 @@ local function processData(szType, content, add_mode, group, sub_cfg)
 		local info = url.payload
 		local params = parse_query(url.search)
 		if url.search then
-			if params.plugin then
+			if params.plugin and params.plugin ~= "" and params.plugin ~= "none" then
 				local plugin_info = params.plugin
 				local idx_pn = plugin_info:find(";")
 				if idx_pn then
@@ -1063,20 +1063,27 @@ local function processData(szType, content, add_mode, group, sub_cfg)
 			result.method = method
 			result.ss_method = method
 			result.password = password
-			result.uot = params.uot
+			result.uot = params.uot or params.type and params.udp or nil
 			result.tcp_fast_open = params.tfo
 			result.use_finalmask = (params.fm and params.fm ~= "") and "1" or nil
 			result.finalmask = (params.fm and params.fm ~= "") and api.base64Encode(params.fm) or nil
 
-			local need_upgrade = (result.type ~= "Xray" and result.type ~= "sing-box")
-				and (params.type and params.type ~= "tcp")
-				and (params.headerType and params.headerType ~= "none")
-			if has_xray and (need_upgrade or ({ xhttp=true, kcp=true, mkcp=true })[params.type]) then
-				result.type = "Xray"
-				result.protocol = "shadowsocks"
-			elseif has_singbox and need_upgrade then
-				result.type = "sing-box"
-				result.protocol = "shadowsocks"
+			-- Shadowsocks 的传输方式、伪装、TLS 和 FinalMask 只有 Xray 支持。有插件的链接由插件处理这些内容
+			local network, guise = (params.type or ""):lower(), params.headerType or ""
+			if network == "" or network == "none" or network == "raw" then network = "tcp" end
+			if network == "kcp" then network = "mkcp" end
+			local feature = network ~= "tcp" and network
+				or (params.security == "tls" or params.security == "reality") and params.security
+				or guise ~= "" and guise ~= "none" and guise
+				or params.fm and params.fm ~= "" and "finalmask"
+			local has_plugin = result.plugin ~= nil
+			if feature and not has_plugin then
+				if has_xray then
+					result.type = "Xray"
+					result.protocol = "shadowsocks"
+				else
+					result.error_msg = api.i18n.translatef("Please replace %s to support %s transmission method.", "Xray", feature)
+				end
 			end
 
 			if result.plugin then
@@ -1126,111 +1133,78 @@ local function processData(szType, content, add_mode, group, sub_cfg)
 				end
 			end
 
-			if params.type then
-				params.type = string.lower(params.type)
-				if result.type == "sing-box" and params.type == "raw" then
-					params.type = "tcp"
-				elseif result.type == "Xray" and params.type == "tcp" then
-					params.type = "raw"
+			if result.type == "Xray" and not has_plugin and (params.type or feature) then
+				params.type = network == "tcp" and "raw" or network
+				result.transport = params.type
+				if params.type == 'ws' then
+					result.ws_host = params.host
+					result.ws_path = params.path
 				end
 				if params.type == "h2" or params.type == "http" then
-					params.type = "http"
-					result.transport = (result.type == "Xray") and "xhttp" or "http"
-				else
-					result.transport = params.type
+					result.transport = "xhttp"
+					result.xhttp_mode = "stream-one"
+					result.xhttp_host = params.host
+					result.xhttp_path = params.path
 				end
-				if result.type ~= "SS-Rust" then
-					if params.type == 'ws' then
-						result.ws_host = params.host
-						result.ws_path = params.path
+				if params.type == 'raw' then
+					result.tcp_guise = params.headerType or "none"
+					if result.tcp_guise == "http" then
+						result.tcp_guise_http_host = parse_raw_http_list(params.host)
+						result.tcp_guise_http_path = parse_raw_http_list(params.path)
 					end
-					if params.type == "http" then
-						if result.type == "sing-box" then
-							result.transport = "http"
-							result.http_host = (params.host and params.host ~= "") and { params.host } or nil
-							result.http_path = params.path
-						elseif result.type == "Xray" then
-							result.transport = "xhttp"
-							result.xhttp_mode = "stream-one"
-							result.xhttp_host = params.host
-							result.xhttp_path = params.path
-						end
-					end
-					if params.type == 'raw' or params.type == 'tcp' then
-						result.tcp_guise = params.headerType or "none"
-						if result.tcp_guise == "http" then
-							result.tcp_guise_http_host = parse_raw_http_list(params.host)
-							result.tcp_guise_http_path = parse_raw_http_list(params.path)
-						end
-					end
-					if params.type == 'kcp' or params.type == 'mkcp' then
-						if result.type ~= "Xray" then
-							result.error_msg = api.i18n.translatef("Please replace %s to support %s transmission method.", "Xray", "mkcp")
-						end
-						result.transport = "mkcp"
-						result.mkcp_guise = params.headerType or "none"
-						result.mkcp_seed = params.seed
-					end
-					if params.type == 'quic' then
-						result.quic_guise = params.headerType or "none"
-						result.quic_key = params.key
-						result.quic_security = params.quicSecurity or "none"
-					end
-					if params.type == 'grpc' then
-						if params.path then result.grpc_serviceName = params.path end
-						if params.serviceName then result.grpc_serviceName = params.serviceName end
-						result.grpc_mode = params.mode or "gun"
-					end
-					if params.type == 'httpupgrade' then
-						result.httpupgrade_host = params.host
-						result.httpupgrade_path = params.path
-					end
-					if params.type == 'xhttp' then
-						if result.type ~= "Xray" then
-							result.error_msg = api.i18n.translatef("Please replace %s to support %s transmission method.", "Xray", "xhttp")
-						end
-						result.xhttp_host = params.host
-						result.xhttp_path = params.path
-						result.xhttp_mode = params.mode or "auto"
-						result.use_xhttp_extra = (params.extra and params.extra ~= "") and "1" or nil
-						result.xhttp_extra = (params.extra and params.extra ~= "") and api.base64Encode(params.extra) or nil
-						local success, Data = pcall(jsonParse, params.extra)
-						if success and Data then
-							local address = (Data.extra and Data.extra.downloadSettings and Data.extra.downloadSettings.address)
-									or (Data.downloadSettings and Data.downloadSettings.address)
-							result.download_address = (address and address ~= "") and address:gsub("^%[", ""):gsub("%]$", "") or nil
-						end
-					end
-					result.tls = "0"
-					if params.security == "tls" or params.security == "reality" then
-						result.tls = "1"
-						result.tls_serverName = (params.sni and params.sni ~= "") and params.sni or params.host
-						result.alpn = params.alpn
-						if params.fp and params.fp ~= "" then
-							result.utls = "1"
-							result.fingerprint = params.fp
-						end
-						if params.ech and params.ech ~= "" then
-							result.ech = "1"
-							result.ech_config = params.ech
-						end
-						result.tls_pinSHA256 = params.pcs
-						result.tls_CertByName = params.vcn
-						if params.security == "reality" then
-							result.reality = "1"
-							result.reality_publicKey = params.pbk or nil
-							result.reality_shortId = params.sid or nil
-							result.reality_spiderX = params.spx or nil
-							result.use_mldsa65Verify = (params.pqv and params.pqv ~= "") and "1" or nil
-							result.reality_mldsa65Verify = params.pqv or nil
-						end
-					end
-					local insecure = params.allowinsecure or params.allowInsecure or params.insecure
-					result.tls_allowInsecure = (insecure == "1" or insecure == "0") and insecure or (sub_allowinsecure and "1" or "0")
-					result.uot = params.uot or params.udp
-				else
-					result.error_msg = api.i18n.translate("Please replace Xray or Sing-Box to support more transmission methods in Shadowsocks.")
 				end
+				if params.type == 'mkcp' then
+					result.mkcp_guise = params.headerType or "none"
+					result.mkcp_seed = params.seed
+				end
+				if params.type == 'grpc' then
+					if params.path then result.grpc_serviceName = params.path end
+					if params.serviceName then result.grpc_serviceName = params.serviceName end
+					result.grpc_mode = params.mode or "gun"
+				end
+				if params.type == 'httpupgrade' then
+					result.httpupgrade_host = params.host
+					result.httpupgrade_path = params.path
+				end
+				if params.type == 'xhttp' then
+					result.xhttp_host = params.host
+					result.xhttp_path = params.path
+					result.xhttp_mode = params.mode or "auto"
+					result.use_xhttp_extra = (params.extra and params.extra ~= "") and "1" or nil
+					result.xhttp_extra = (params.extra and params.extra ~= "") and api.base64Encode(params.extra) or nil
+					local success, Data = pcall(jsonParse, params.extra)
+					if success and Data then
+						local address = (Data.extra and Data.extra.downloadSettings and Data.extra.downloadSettings.address)
+								or (Data.downloadSettings and Data.downloadSettings.address)
+						result.download_address = (address and address ~= "") and address:gsub("^%[", ""):gsub("%]$", "") or nil
+					end
+				end
+				result.tls = "0"
+				if params.security == "tls" or params.security == "reality" then
+					result.tls = "1"
+					result.tls_serverName = (params.sni and params.sni ~= "") and params.sni or params.host
+					result.alpn = params.alpn
+					if params.fp and params.fp ~= "" then
+						result.utls = "1"
+						result.fingerprint = params.fp
+					end
+					if params.ech and params.ech ~= "" then
+						result.ech = "1"
+						result.ech_config = params.ech
+					end
+					result.tls_pinSHA256 = params.pcs
+					result.tls_CertByName = params.vcn
+					if params.security == "reality" then
+						result.reality = "1"
+						result.reality_publicKey = params.pbk or nil
+						result.reality_shortId = params.sid or nil
+						result.reality_spiderX = params.spx or nil
+						result.use_mldsa65Verify = (params.pqv and params.pqv ~= "") and "1" or nil
+						result.reality_mldsa65Verify = params.pqv or nil
+					end
+				end
+				local insecure = params.allowinsecure or params.allowInsecure or params.insecure
+				result.tls_allowInsecure = (insecure == "1" or insecure == "0") and insecure or (sub_allowinsecure and "1" or "0")
 			end
 
 			if params["shadow-tls"] then

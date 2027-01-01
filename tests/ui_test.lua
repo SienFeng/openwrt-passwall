@@ -849,6 +849,26 @@ for _, item in ipairs({ { "1_sing-box", "sing-box" }, { "2_xray", "Xray" } }) do
 	local o = page(item[1], item[2], "a").outbound_iface
 	eq(item[2] .. " 节点的出站接口可以是全部", tostring(o.rmempty) .. " " .. o.keylist[1] .. "=" .. tostring(o.vallist and o.vallist[1] or o.labels and o.labels[""]), "nil =All")
 end
+-- sing-box 的 Shadowsocks 没有 TLS 和传输方式，设置了也不起作用，所以页面不提供；ShadowTLS 和插件照常
+do
+	local tags = api.get_singbox_tags
+	api.get_singbox_tags = function() return "with_quic with_utls with_grpc" end
+	H.load({ n = node("sing-box", { protocol = "shadowsocks" }), x = node("Xray", { protocol = "shadowsocks" }), v = { [".type"] = "server", type = "sing-box", protocol = "shadowsocks" }, w = { [".type"] = "server", type = "Xray", protocol = "shadowsocks" } })
+	local function offered(file, t, id)
+		local fields, list = page(file, t, id), {}
+		for _, name in ipairs({ "tls", "reality", "transport", "shadowtls", "plugin_enabled", "mux" }) do
+			for _, d in ipairs(fields[name] and fields[name].deps or {}) do
+				if d.protocol == "shadowsocks" then list[#list + 1] = name .. (d.tls == nil and "" or " tls=" .. tostring(d.tls)) end
+			end
+		end
+		return table.concat(list, ",")
+	end
+	eq("sing-box 的 Shadowsocks 节点提供的选项", offered("1_sing-box", "sing-box", "n"), "shadowtls,plugin_enabled,mux")
+	eq("sing-box 的 Shadowsocks 服务端提供的选项", offered("../../server/type/1_sing-box", "sing-box", "v"), "mux")
+	eq("Xray 的 Shadowsocks 节点照常提供", offered("2_xray", "Xray", "x"), "tls,transport")
+	eq("Xray 的 Shadowsocks 服务端照常提供", offered("../../server/type/2_xray", "Xray", "w"), "tls,transport")
+	api.get_singbox_tags = tags
+end
 -- 服务端不能启动或被阻断时，列表和编辑页写明原因，与日志相同
 do
 	local function server(extra) local t = { [".type"] = "server", enable = "1", remarks = "A", type = "Xray", protocol = "socks" }; for k, v in pairs(extra) do t[k] = v end return t end

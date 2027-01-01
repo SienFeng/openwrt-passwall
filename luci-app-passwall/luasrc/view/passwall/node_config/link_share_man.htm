@@ -193,7 +193,7 @@ local current_node = self.section.val
 					+ (path ? "&path=" + encodeURIComponent(path) : "");
 			},
 			transportQuery: function (prefix) {
-				let type = this.get(prefix + "transport").value;
+				let type = this.get(prefix + "transport")?.value || "tcp"; // sing-box 的 Shadowsocks 没有传输方式
 				let params = "";
 				if (type === "ws") {
 					params += this.query("host", prefix + "ws_host");
@@ -347,7 +347,7 @@ local current_node = self.section.val
 			} else if (v_type === "sing-box" || v_type === "Xray") {
 				params += opt.transportQuery(dom_prefix);
 
-				if (opt.get(dom_prefix + "tls").checked) {
+				if (opt.get(dom_prefix + "tls")?.checked) {
 					var v_security = "tls";
 					if (opt.get(dom_prefix + "fingerprint") && opt.get(dom_prefix + "fingerprint").value != "") {
 						let v_fp = opt.get(dom_prefix + "fingerprint").value;
@@ -994,7 +994,7 @@ local current_node = self.section.val
 					type = "mkcp";
 				} else if (type === "h2") {
 					type = "http";
-				} else if (type === "raw" || type === "tcp") {
+				} else if (type === "raw" || type === "tcp" || type === "none") {
 					type = prefix === "xray_" ? "raw" : "tcp";
 				}
 				this.set(prefix + "transport", prefix === "xray_" && type === "http" ? "xhttp" : type);
@@ -1035,6 +1035,10 @@ local current_node = self.section.val
 				}
 			},
 			set: function (opt, val) {
+				// 没有安装能使用这种链接的程序
+				if (!dom_prefix) {
+					throw unsupportedError(link_type);
+				}
 				if (val === undefined || val === null) {
 					val = "";
 				}
@@ -1168,20 +1172,28 @@ local current_node = self.section.val
 				port = info[4];
 			}
 
-			if (queryParam.plugin) {
+			if (queryParam.plugin && queryParam.plugin !== "none") {
 				var pluginParams = urlDecode(queryParam.plugin).split(";");
 				plugin = pluginParams.shift();
 				pluginOpts = pluginParams.join(";");
 			}
 
-			const needUpgrade = ss_type !== "Xray" && ss_type !== "sing-box" &&
-					queryParam.type && queryParam.type !== "tcp" &&
-					queryParam.headerType && queryParam.headerType !== "none";
-			if (has_xray && (ss_type == "xray" || needUpgrade || queryParam.type === "xhttp")) {
+			// Shadowsocks 的传输方式、伪装、TLS 和 FinalMask 只有 Xray 支持。有插件的链接由插件处理这些内容
+			const network = (queryParam.type || "").toLowerCase();
+			const feature = !plugin && [
+				!["tcp", "raw", "none"].includes(network) && network,
+				["tls", "reality"].includes(queryParam.security) && queryParam.security,
+				queryParam.headerType !== "none" && queryParam.headerType,
+				queryParam.fm && "finalmask"
+			].find(Boolean);
+			if (feature && !has_xray) {
+				throw unsupportedError("Shadowsocks " + feature);
+			}
+			if (has_xray && (ss_type == "xray" || feature)) {
 				dom_prefix = "xray_";
 				opt.set('type', "Xray");
 				opt.set(dom_prefix + 'protocol', "shadowsocks");
-			} else if (has_singbox && (ss_type == "sing-box" || needUpgrade)) {
+			} else if (has_singbox && ss_type == "sing-box") {
 				dom_prefix = "singbox_";
 				opt.set('type', "sing-box");
 				opt.set(dom_prefix + 'protocol', "shadowsocks");
@@ -1204,7 +1216,7 @@ local current_node = self.section.val
 			opt.set(dom_prefix + 'ss_method', method || "");
 			opt.set(dom_prefix + 'tcp_fast_open', queryParam.tfo);
 
-			if (plugin && plugin != "none") {
+			if (plugin) {
 				plugin = (plugin === "simple-obfs") ? "obfs-local" : plugin;
 				opt.set(dom_prefix + 'plugin_enabled', true);
 				opt.set(dom_prefix + 'plugin', plugin || "none");
@@ -1253,7 +1265,7 @@ local current_node = self.section.val
 				opt.set('remarks', urlDecode(param));
 			}
 
-			if (Object.keys(queryParam).length > 0 && !queryParam.plugin) {
+			if (Object.keys(queryParam).length > 0 && !plugin) {
 				if (queryParam.security) {
 					if (queryParam.security == "tls") {
 						opt.set(dom_prefix + 'tls', true);
@@ -1592,8 +1604,8 @@ local current_node = self.section.val
 			var queryParam = parseQuery(m.search);
 			if ((hysteria2_type == "sing-box" && has_singbox) || (hysteria2_type == "xray" && has_xray)) {
 				var is_singbox = hysteria2_type == "sing-box" && has_singbox;
-				opt.set('type', is_singbox ? "sing-box" : "Xray");
 				dom_prefix = is_singbox ? "singbox_" : "xray_";
+				opt.set('type', is_singbox ? "sing-box" : "Xray");
 				opt.set(dom_prefix + 'protocol', "hysteria2");
 				opt.set(dom_prefix + 'hysteria2_auth_password', urlDecode(password));
 				if (queryParam["obfs-password"] || queryParam["obfs_password"]) {
@@ -1609,8 +1621,8 @@ local current_node = self.section.val
 				opt.set(dom_prefix + 'finalmask', queryParam.fm || "");
 				if (is_singbox && (queryParam.pcs || queryParam.pinSHA256)) queryParam.allowinsecure = '1';
 			} else if (has_hysteria2) {
-				opt.set('type', "Hysteria2");
 				dom_prefix = "hysteria2_"
+				opt.set('type', "Hysteria2");
 				opt.set(dom_prefix + 'auth_password', urlDecode(password));
 				if (queryParam["obfs-password"] || queryParam["obfs_password"]) {
 					opt.set(dom_prefix + 'obfs_type', queryParam.obfs || "salamander");
@@ -1949,8 +1961,11 @@ local current_node = self.section.val
 			return;
 		}
 		if (!dom_prefix) {
-			s.innerHTML = "<font color='red'><%:Invalid Share URL Format%></font>";
 			sessionStorage.removeItem("passwall:fromUrl:<%=self.value%>");
+			if (link_index > 0) {
+				throw unsupportedError(link_type);
+			}
+			s.innerHTML = "<font color='red'><%:Invalid Share URL Format%></font>";
 			return false;
 		}
 		if (opt.get(dom_prefix + 'port')) {

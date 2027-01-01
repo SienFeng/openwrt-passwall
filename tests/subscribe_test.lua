@@ -1029,24 +1029,49 @@ do
 		for scheme, link in pairs({ vless = "vless://" .. UUID .. "@h.example.com:443?security=tls&type=%s#目标", trojan = "trojan://pw@h.example.com:443?type=%s#目标", ss = ss, vmess = "" }) do
 			for _, t in ipairs({ "quic", "mkcp", "ws" }) do
 				airports({ ["@global_subscribe[0]"] = { [scheme .. "_type"] = core } }); subscribe(links(vmess("甲"), scheme == "vmess" and vmess("目标", { net = t }) or link:format(t)))
-				-- sing-box 不支持 mKCP：vless、ss 改用 Xray，其他的跳过
-				local skipped = core == "xray" and t == "quic" or core == "sing-box" and t == "mkcp" and (scheme == "trojan" or scheme == "vmess")
-				local kind = (core == "xray" or t == "mkcp") and "Xray" or "sing-box"
+				-- sing-box 不支持 mKCP：vless 改用 Xray，vmess、trojan 跳过。Shadowsocks 的传输方式只有 Xray 支持
+				local kind = (core == "xray" or t == "mkcp" or scheme == "ss") and "Xray" or "sing-box"
+				local skipped = kind == "Xray" and t == "quic" or core == "sing-box" and t == "mkcp" and (scheme == "trojan" or scheme == "vmess")
 				eq(scheme .. " " .. core .. " 传输方式 " .. t, fields("目标", "type", "transport"), skipped and "没有导入" or kind .. " " .. t)
-				eq("  其他节点和日志", names():gsub(",目标$", "") .. " " .. tostring(has_log("目标 ，原因： 字段 transport=quic 的内容无效。")), "丁,丙,甲 " .. tostring(core == "xray" and t == "quic"))
+				eq("  其他节点和日志", names():gsub(",目标$", "") .. " " .. tostring(has_log("目标 ，原因： 字段 transport=quic 的内容无效。")), "丁,丙,甲 " .. tostring(kind == "Xray" and t == "quic"))
 			end
 			-- 没有写明（配置里没有这一项）或写成 none 的就是普通 TCP
 			for _, t in ipairs({ "", "none" }) do
 				airports({ ["@global_subscribe[0]"] = { [scheme .. "_type"] = core } }); subscribe(links(vmess("甲"), scheme == "vmess" and vmess("目标", { net = t }) or link:format(t)))
-				local transport = fields("目标", "transport")
-				eq(scheme .. " " .. core .. " 传输方式为“" .. t .. "”", transport == "nil" and t == "" and tcp or transport, tcp)
+				local transport, want = fields("目标", "transport"), scheme == "ss" and "raw" or tcp
+				eq(scheme .. " " .. core .. " 传输方式为“" .. t .. "”", transport == "nil" and t == "" and want or transport, want)
 			end
 		end
 		airports({ ["@global_subscribe[0]"] = { ss_type = core } }); subscribe(links(ss:format("httpupgrade")))
 		eq("ss " .. core .. " 的 HTTPUpgrade", fields("目标", "transport", "httpupgrade_host", "httpupgrade_path"), "httpupgrade x.example.com /a")
-		if core == "sing-box" then
-			airports(); subscribe(links(vmess("甲", { net = "ws" }), ss:format("mkcp")), { missing = "xray" })
-			eq("没有安装 Xray 时 ss 的 mKCP", fields("目标", "type") .. " " .. tostring(has_log("请更换 Xray 以支持 mkcp 传输方式")), "没有导入 true")
+	end
+
+	-- Shadowsocks 的传输方式、伪装、TLS 和 FinalMask 只有 Xray 支持。选用其他程序时改用 Xray，没有安装就说明原因，不能导入成连不上的节点
+	for _, core in ipairs({ "shadowsocks-rust", "sing-box", "xray" }) do
+		local own = ({ ["shadowsocks-rust"] = "SS-Rust", ["sing-box"] = "sing-box", xray = "Xray" })[core]
+		local function ss(query, missing)
+			airports({ ["@global_subscribe[0]"] = { ss_type = core } })
+			subscribe(links(vmess("甲"), "ss://" .. b64("aes-256-gcm:pw") .. "@h.example.com:443" .. query .. "#目标"), { missing = missing })
+		end
+		for _, query in ipairs({ "", "?type=tcp", "?type=", "?type=none", "?type=RAW&headerType=none&security=none", "?headerType=none", "?fm=", "?plugin=", "?plugin=none&type=tcp" }) do
+			ss(query); eq("SS " .. core .. " 普通链接 " .. query, fields("目标", "type", "tcp_guise", "plugin"):gsub(" none", " nil"), own .. " nil nil")
+		end
+		for query, want in pairs({ ["type=WS&host=a.example.com&path=/a"] = { "ws", "nil nil a.example.com", "ws" }, ["type=tcp&headerType=http&host=a.example.com"] = { "raw", "nil http nil", "http" }, ["type=kcp&headerType=srtp"] = { "mkcp", "nil nil nil", "mkcp" },
+			["type=tcp&security=tls&sni=a.example.com"] = { "raw", "a.example.com none nil", "tls" }, ["security=tls&sni=a.example.com"] = { "raw", "a.example.com none nil", "tls" }, ["fm=%7B%7D"] = { "raw", "nil none nil", "finalmask" } }) do
+			ss("?" .. query); eq("SS " .. core .. " 改用 Xray " .. query, fields("目标", "type", "transport", "tls_serverName", "tcp_guise", "ws_host"), "Xray " .. want[1] .. " " .. want[2])
+			if core ~= "xray" then
+				ss("?" .. query, "xray"); eq("  没有安装 Xray", fields("目标", "type") .. " " .. tostring(has_log("请更换 Xray 以支持 " .. want[3] .. " 传输方式")), "没有导入 true")
+			end
+		end
+		ss("?type=tcp&udp=1"); eq("  UDP over TCP", fields("目标", "type", "uot"), own .. " 1")
+		ss("?type=h2&host=a.example.com&path=/a"); eq("  HTTP/2", fields("目标", "type", "transport", "xhttp_mode", "xhttp_host", "xhttp_path"), "Xray xhttp stream-one a.example.com /a")
+		ss("?type=kcp&headerType=srtp&seed=x"); eq("  mKCP", fields("目标", "type", "transport", "mkcp_guise", "mkcp_seed"), "Xray mkcp srtp x")
+		ss("?fm=%7B%7D"); eq("  FinalMask 的内容", fields("目标", "use_finalmask", "finalmask"), "1 " .. b64("{}"))
+		-- 有插件时传输方式由插件处理，仍用原来的程序
+		ss("?plugin=v2ray-plugin%3Bmode%3Dwebsocket%3Bhost%3Da.example.com&type=ws"); eq("SS " .. core .. " 有插件", fields("目标", "type", "plugin_enabled", "plugin"), core == "xray" and "没有导入" or own .. " 1 v2ray-plugin")
+		for _, obfs in ipairs({ "http", "tls" }) do
+			ss("?plugin=obfs-local%3Bobfs%3D" .. obfs .. "%3Bobfs-host%3Da.example.com&type=tcp")
+			eq("  有插件又写了 type=tcp，obfs=" .. obfs, fields("目标", "type", "plugin", "tcp_guise", "tls"), core == "xray" and (obfs == "http" and "Xray nil http nil" or "Xray nil nil 1") or own .. " obfs-local nil nil")
 		end
 	end
 

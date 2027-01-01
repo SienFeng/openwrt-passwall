@@ -24,7 +24,7 @@ const CHECKBOX = /_(tls|reality|ech|utls|uot|tcp_fast_open|naive_quic|snell_reus
 const source = fs.readFileSync(VIEW + "node_config/link_share_man.htm", "utf8");
 const script = source.slice(source.indexOf("//<![CDATA["), source.indexOf("//]]>"))
 	.replace(/<%=api\.to_js\(self\.section\.only_protocol == true\)%>/g, "ONLY_PROTOCOL")
-	.replace(/<%=api\.to_js\((has_\w+) or ""\)%>/g, (_, name) => JSON.stringify(name))
+	.replace(/<%=api\.to_js\((has_\w+) or ""\)%>/g, (_, name) => "CORES." + name)
 	.replace(/<%=self\.value%>/g, "node1").replace(/<%=(?:self\.option|config)%>/g, "passwall")
 	.replace(/<%=(\w+_type)%>/g, (_, name) => `\${${name}}`).replace(/"\$\{(\w+)\}"/g, "TYPES.$1")
 	.replace(/<%:(.*?)%>/g, "$1").replace(/<%=.*?%>/g, "");
@@ -44,6 +44,7 @@ function open(type, options = {}) {
 		btoa: text => Buffer.from(text, "latin1").toString("base64"),
 		atob: text => { if (!/^[A-Za-z0-9+/]*={0,2}$/.test(text) || text.length % 4 === 1) throw new Error("atob"); return Buffer.from(text, "base64").toString("latin1"); },
 		ONLY_PROTOCOL: options.only_protocol || false, alert: text => alerts.push(text),
+		CORES: Object.assign({ has_xray: "xray", has_singbox: "sing-box", has_hysteria2: "hysteria" }, options.cores),
 		TYPES: Object.assign({ ss_type: "shadowsocks-rust", trojan_type: "sing-box", vmess_type: "xray", vless_type: "xray", hysteria2_type: "sing-box", other_type: "sing-box" }, options.types),
 		sessionStorage: { setItem() {}, removeItem() {} }, pwPreview: params => preview.push(params), pwEscape: text => text.replace(/</g, "&lt;"),
 		getOption: (_, __, name) => get(name),
@@ -112,8 +113,19 @@ const CASES = [
 	["TUIC 带 ECH", `tuic://${ID}:pw@example.com:443?sni=s.example.com&ech=AEX%2BDQBB%3D%3D#u2`, { singbox_ech: true, singbox_ech_config: "AEX+DQBB==" }],
 	["SS HTTPUpgrade（Xray）", `ss://${base64("aes-256-gcm:pw")}@example.com:443?type=httpupgrade&host=h.example.com&path=%2Fa&security=tls#s4`,
 		{ type: "Xray", xray_transport: "httpupgrade", xray_httpupgrade_host: "h.example.com", xray_httpupgrade_path: "/a", xray_tls: true }, { types: { ss_type: "xray" }, missing: ["xray_plugin"] }],
-	["SS HTTPUpgrade（sing-box）", `ss://${base64("aes-256-gcm:pw")}@example.com:443?type=httpupgrade&host=h.example.com&path=%2Fa#s5`,
-		{ type: "sing-box", singbox_transport: "httpupgrade", singbox_httpupgrade_host: "h.example.com", singbox_httpupgrade_path: "/a" }, { types: { ss_type: "sing-box" }, missing: ["singbox_plugin"] }],
+	// Shadowsocks 的传输方式、伪装、TLS 和 FinalMask 只有 Xray 支持，选用其他程序时改用 Xray
+	["SS HTTPUpgrade，选用 sing-box", `ss://${base64("aes-256-gcm:pw")}@example.com:443?type=httpupgrade&host=h.example.com&path=%2Fa#s5`,
+		{ type: "Xray", xray_protocol: "shadowsocks", xray_transport: "httpupgrade", xray_httpupgrade_host: "h.example.com", xray_httpupgrade_path: "/a" }, { types: { ss_type: "sing-box" }, missing: ["xray_plugin"] }],
+	["SS WebSocket，选用 SS-Rust", `ss://${base64("aes-256-gcm:pw")}@example.com:443?type=WS&host=h.example.com&path=%2Fa#s6`, { type: "Xray", xray_transport: "ws", xray_ws_host: "h.example.com", xray_ws_path: "/a" }, { missing: ["xray_plugin"] }],
+	["SS 只写了 TLS", `ss://${base64("aes-256-gcm:pw")}@example.com:443?security=tls&sni=s.example.com#s7`, { type: "Xray", xray_transport: "raw", xray_tls: true, xray_tls_serverName: "s.example.com" }, { missing: ["xray_plugin"] }],
+	["SS HTTP 伪装", `ss://${base64("aes-256-gcm:pw")}@example.com:443?type=tcp&headerType=http&host=h.example.com#s8`, { type: "Xray", xray_transport: "raw", xray_tcp_guise: "http", xray_tcp_guise_http_host: "h.example.com" }, { missing: ["xray_plugin"] }],
+	["SS FinalMask", `ss://${base64("aes-256-gcm:pw")}@example.com:443?fm=%7B%22tcp%22%3A%5B%5D%7D#s9`, { type: "Xray", xray_use_finalmask: true, xray_finalmask: '{"tcp":[]}' }, { missing: ["xray_plugin"] }],
+	["SS 没有插件", `ss://${base64("aes-256-gcm:pw")}@example.com:443?plugin=none&type=ws&path=%2Fa#s10`, { type: "Xray", xray_transport: "ws", xray_ws_path: "/a" }, { missing: ["xray_plugin"] }],
+	["SS 普通 TCP，选用 SS-Rust", `ss://${base64("aes-256-gcm:pw")}@example.com:443?type=tcp&headerType=none&security=none#s11`, { type: "SS-Rust", ssrust_address: "example.com", ssrust_password: "pw" }, { missing: ["ssrust_transport", "ssrust_tls"] }],
+	["SS 普通 TCP，选用 sing-box", `ss://${base64("aes-256-gcm:pw")}@example.com:443?type=none&udp=1#s12`, { type: "sing-box", singbox_protocol: "shadowsocks", singbox_password: "pw", singbox_uot: true },
+		{ types: { ss_type: "sing-box" }, missing: ["singbox_plugin", "singbox_transport", "singbox_tcp_guise", "singbox_tls", "singbox_reality"] }],
+	["SS 有插件，传输方式由插件处理", `ss://${base64("aes-256-gcm:pw")}@example.com:443?plugin=v2ray-plugin%3Bmode%3Dwebsocket&type=ws#s13`, { type: "SS-Rust", ssrust_plugin: "v2ray-plugin", ssrust_plugin_opts: "mode=websocket" }],
+	["VLESS 传输方式写成 none", `vless://${ID}@example.com:443?type=none#n4`, { xray_transport: "raw", xray_tcp_guise: "none" }],
 	["WireGuard 地址列表", "wireguard://QUJD%3D@example.com:51820?publickey=UFVC=&address=10.0.0.2/32,2001:db8::2/128#w1", { singbox_wireguard_secret_key: "QUJD=", singbox_wireguard_public_key: "UFVC=", singbox_wireguard_local_address: "10.0.0.2/32,2001:db8::2/128" }]
 ];
 for (const [name, link, want, options] of CASES) {
@@ -126,16 +138,20 @@ for (const [name, link, want, options] of CASES) {
 }
 
 // 链接不完整或当前核心不支持时要有提示，并且不改动页面
-for (const [name, link, text] of [
+for (const [name, link, text, options] of [
 	["不完整的链接", "vless://abc", "Invalid Share URL Format"],
 	["没有密码", "trojan://example.com:443", "Invalid Share URL Format"],
 	["损坏的内容", "ss://%%%", "Invalid Share URL Format"],
 	["损坏的 VMess", "vmess://%%%", "Invalid Share URL Format"],
 	["不是链接", "hello", "Invalid Share URL Format"],
 	["核心不支持的协议", "snell://x@example.com:443?version=4#s", "Not a supported scheme: snell"],
-	["核心不支持的传输方式", "trojan://pw@example.com:443?type=<b>#t", "Not a supported scheme: &lt;b>"]
+	["核心不支持的传输方式", "trojan://pw@example.com:443?type=<b>#t", "Not a supported scheme: &lt;b>"],
+	["没有安装 Xray 时 SS 的传输方式", `ss://${base64("aes-256-gcm:pw")}@example.com:443?type=ws#s`, "Not a supported scheme: Shadowsocks ws", { cores: { has_xray: "" } }],
+	["没有安装 Xray 时 SS 的 TLS", `ss://${base64("aes-256-gcm:pw")}@example.com:443?security=tls#s`, "Not a supported scheme: Shadowsocks tls", { types: { ss_type: "sing-box" }, cores: { has_xray: "" } }],
+	["页面不能导入的链接", "hysteria://example.com:443?auth=x#h", "Not a supported scheme: hysteria"],
+	["没有安装对应的程序", `tuic://${ID}:pw@example.com:443#u`, "Not a supported scheme: tuic", { cores: { has_singbox: "" } }]
 ]) {
-	const page = load(link);
+	const page = load(link, options);
 	eq(name, [page.status.innerHTML.includes(text), page.controls.remarks?.value ?? ""], [true, ""]);
 }
 

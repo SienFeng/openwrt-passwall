@@ -145,7 +145,8 @@
 - 更新或清空订阅后，找不到原节点的引用会换成列表里的第一个节点。官方只在启动时装载一次节点列表，没有手动节点时，换上的是刚被删除的编号，日志写“已更换”，流量却直连。现在改动节点后重新装载，换上的节点真实存在。
 - 服务端选用的出口节点跟随订阅更新，不存在时阻断（见“串联”）。
 - 字段检查、ssd 的分组和多端口写法见“订阅”。
-- 小火箭格式的 VMess 链接没有 `obfsParam`、`obfs=none`、伪装域名以数字开头，或路径里有未编码的 `?` 时，也能正确导入。传输方式写成 `none` 时按 TCP 导入。VMess 的 `net` 写成 `kcp` 时连同伪装和种子按 mKCP 导入；sing-box 不支持 mKCP，VMess 节点跳过并写日志，SS 节点与 VLESS 一样改用 Xray。TUIC、Hysteria 链接和 Clash 节点里的 ECH 设置，以及 SS 链接里 HTTPUpgrade 的 Host 和路径一起导入。
+- 小火箭格式的 VMess 链接没有 `obfsParam`、`obfs=none`、伪装域名以数字开头，或路径里有未编码的 `?` 时，也能正确导入。传输方式写成 `none` 时按 TCP 导入。VMess 的 `net` 写成 `kcp` 时连同伪装和种子按 mKCP 导入；sing-box 不支持 mKCP，VMess 节点跳过并写日志，VLESS 节点改用 Xray。TUIC、Hysteria 链接和 Clash 节点里的 ECH 设置，以及 SS 链接里 HTTPUpgrade 的 Host 和路径一起导入。
+- Shadowsocks 的传输方式、伪装、TLS 和 FinalMask 只有 Xray 支持，sing-box 和 Shadowsocks-Rust 没有对应的设置。链接里有这些内容时改用 Xray，没有安装 Xray 就跳过并写日志，不会导入成连不上的节点。只写了 `type=tcp` 的是普通链接，各程序都能导入；带插件的链接由插件处理传输方式，仍用订阅选定的程序。
 - 更新订阅期间改选的主节点、分流规则等不再被换回原来的。服务器一直不回应时，每次下载满五分钟就放弃（先经代理再直连的，各算一次）；官方会一直占着更新锁，之后的订阅和规则更新都无法进行。
 - DNS 服务器写成域名时不再当作内网地址。官方把 `fd.example.com`、`10.example.com` 这样的域名也算作内网地址，对它们的查询会直连。
 
