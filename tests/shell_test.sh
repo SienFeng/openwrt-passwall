@@ -5,8 +5,9 @@ APP=luci-app-passwall/root/usr/share/passwall
 T=$(mktemp -d) || exit 1
 trap 'rm -rf "$T"' EXIT
 fn() { sed -n "/^$2() [({]/,/^[)}]/p" "$APP/$1"; }
-{ fn utils.sh log; fn utils.sh log_i18n; fn utils.sh node_has_front; fn utils.sh is_lost_node; fn utils.sh is_node_enabled; fn utils.sh get_chain_core; fn app.sh run_socks; fn app.sh start_global; fn app.sh start_socks; fn app.sh acl_app; fn nftables.sh dns_nftsets_need_interval; fn test.sh url_test_node; } > "$T/fn.sh"
-[ "$(grep -c '^[a-z0-9_]*() [({]' "$T/fn.sh")" = 12 ] || { echo "FAIL 缺少函数"; exit 1; }
+{ for f in log log_i18n node_has_front is_lost_node is_node_enabled get_chain_core eval_set_val has_1_65535 normalize_ports load_acl_config; do fn utils.sh $f; done; fn app.sh run_socks; fn app.sh start_global; fn app.sh start_socks; fn app.sh acl_app; fn nftables.sh dns_nftsets_need_interval; fn test.sh url_test_node; } > "$T/fn.sh"
+[ "$(grep -c '^[a-z0-9_]*() [({]' "$T/fn.sh")" = 16 ] || { echo "FAIL 缺少函数"; exit 1; }
+grep '^ACL_OPTIONS=' "$APP/utils.sh" >> "$T/fn.sh"
 
 UTIL_SINGBOX=u UTIL_XRAY=u
 config_n_get() { eval "printf '%s' \"\${$(echo "$1" | sed 's/^@\(.*\)\[0\]$/\1/')_${2}:-$3}\""; }
@@ -21,7 +22,6 @@ ln_run() { echo "plain $2" >> "$T/out"; }
 lua() { :; }
 first_type() { echo "$1"; }
 json_init() { :; }; json_add_string() { :; }; json_add_null() { :; }; json_dump() { :; }
-eval_set_val() { for i in "$@"; do eval "${i%%=*}=\"\${i#*=}\""; done; }
 . "$T/fn.sh"
 TMP_PATH=$T
 
@@ -91,17 +91,17 @@ CONFIG=passwall SOCKS_ENABLED=1 APP_PATH=$T svc_enabled=1 svc_node=lost svc_node
 uci() {
 	case "$*" in
 	*"show passwall") echo "passwall.svc=socks"; echo "passwall.acl1=acl_rule"; echo "passwall.acl2=acl_rule" ;;
-	*"show passwall.acl1") printf "passwall.acl1.%s\n" "enabled='1'" "node='$acl1_node'" "node_lost='$acl1_node_lost'" "dns_mode='$acl1_dns_mode'" "sources='192.0.2.10'" ;;
-	*"show passwall.acl2") printf "passwall.acl2.%s\n" "enabled='1'" "node='svc'" "dns_mode='dns2socks'" "sources='192.0.2.11'" ;;
+	*"show passwall.acl1") printf "passwall.acl1%s\n" "=acl_rule" ".enabled='1'" ".mode='1'" ".node='$acl1_node'" ".node_lost='$acl1_node_lost'" ".dns_mode='$acl1_dns_mode'" ".sources='192.0.2.10'" ;;
+	*"show passwall.acl2") printf "passwall.acl2%s\n" "=acl_rule" ".enabled='1'" ".mode='1'" ".node='svc'" ".dns_mode='dns2socks'" ".sources='192.0.2.11'" ;;
 	esac
 }
 printf '#!/bin/sh\n' > "$T/app.sh"; chmod +x "$T/app.sh"
 : > "$T/out"; start_socks; check "Socks 服务的节点已丢失时写日志" "yes" "$(grep -q '^LOG   - The node of Socks service \[1081\] no longer exists' "$T/out" && echo yes)"
 svc_node=a; : > "$T/out"; start_socks; check "  节点存在时不提示" "no" "$(grep -q 'no longer exists' "$T/out" || echo no)"
 # 访问控制的节点丢失时同样由核心阻断
-lua_api() { echo ip; }; get_cache_var() { :; }; has_1_65535() { return 1; }; need_shunt_rules() { return 1; }; md5sum() { cat > /dev/null; echo "k -"; }
+lua_api() { echo ip; }; get_cache_var() { :; }; need_shunt_rules() { return 1; }; md5sum() { cat > /dev/null; echo "k -"; }
 run_dns2socks() { echo "dns2socks $*" >> "$T/out"; }; run_ipt2socks() { echo "ipt2socks $*" >> "$T/out"; }
-TMP_ACL_PATH=$T/acl acl1_enabled=1 acl1_node_lost=$global_node_lost acl1_dns_mode=dns2socks acl1_dns_shunt=chinadns-ng ENABLED_ACLS=1 ENABLED_DEFAULT_ACL=0 DNS_SHUNT=dnsmasq
+TMP_ACL_PATH=$T/acl acl1_enabled=1 acl1_mode=1 acl1_node_lost=$global_node_lost acl1_dns_mode=dns2socks acl1_dns_shunt=chinadns-ng ENABLED_ACLS=1 ENABLED_DEFAULT_ACL=0 DNS_SHUNT=dnsmasq
 acl() { acl1_node=$1 acl1_dns_mode=${2:-dns2socks}; : > "$T/out"; acl_app; grep -v LOG "$T/out" | head -1; }
 check "访问控制：节点丢失时由核心阻断" "sing-box flag=lost node=lost" "$(acl lost)"
 check "  写日志" "yes" "$(grep -q '^LOG     - The node of ACL \[.*\] no longer exists' "$T/out" && echo yes)"
@@ -114,6 +114,40 @@ for m in dns2socks xray; do acl s $m > /dev/null; check "  前一项用分流节
 acl2_enabled=0
 need() { acl1_node=$1; dns_nftsets_need_interval && echo yes || echo no; }
 check "  防火墙集合按已启用处理" "yes no" "$(need lost) $(need gone)"
+
+acl1_mode=0; check "  不代理的规则不算" "no" "$(need lost)"; acl1_mode=1
+
+# 设置和节点字段中的内容不当作命令执行；DNS 地址中的 & 和 ; 要完整保留
+run="touch\${IFS}$T/hit"
+hit() { [ -e "$T/hit" ] && { command rm -f "$T/hit"; echo yes; } || echo no; }
+check "启动参数" "https://dns.example.com/q?x=1&y=2;$run|\$($run)|1|2|" "$(eval_set_val "a=https://dns.example.com/q?x=1&y=2;$run" "b=\$($run)" "c=1 d=2" "e;$run=1"; printf '%s|' "$a" "$b" "$c" "$d")"
+check "  不执行" "no" "$(hit)"
+# 没有第 4 个参数时 dash 执行 shift 会退出，busybox 不会
+{ fn utils.sh hosts_foreach; fn utils.sh get_ip_port_from | sed 's/\(__ucipriority=.*\); shift 1/\1/'; fn utils.sh lua_api; fn utils.sh is_valid_endpoint; } > "$T/data.sh"
+hosts() ( . "$T/data.sh"; REMOTE_DNS="192.0.2.1#5353,2001:db8::1#54,\$($run)"; each() { echo "$2 $3 $#;"; }; hosts_foreach REMOTE_DNS each 53 )
+check "逐个处理 DNS 服务器" "192.0.2.1 5353 3; 2001:db8::1 54 3; \$($run) 53 3; no" "$(hosts | tr '\n' ' ')$(hit)"
+check "调用 api.lua 时参数不拼进代码" "- iprange \"..os.execute('$run')..\"" "$(. "$T/data.sh"; lua() { command cat > /dev/null; echo "$*"; }; lua_api iprange "\"..os.execute('$run')..\"")"
+{ fn nftables.sh insert_nftset; fn utils.sh get_geoip; } > "$T/set.sh"
+for fw in nftables iptables; do
+	{ fn $fw.sh filter_server_port; fn $fw.sh filter_node; fn $fw.sh comment; } > "$T/filter.sh"
+	filter() ( # 地址 端口 端口跳跃
+		. "$T/data.sh"; . "$T/filter.sh"; EXCLUDE_VPSIP='^127' ipt_n=ipt ipt_m=ipt ip6t_m=ipt NFTABLE_NAME="inet passwall"
+		nft() { [ "$1" = list ] || echo "$*"; }; ipt() { [ "$1" = -n ] || echo "$*"; }
+		n_address=$1 n_port=$2 n_hysteria2_hop=$3; filter_node n TCP | head -1
+	)
+	check "$fw：节点的地址和端口" "yes yes yes" "$(filter x.example.com 443 | grep -q 'x.example.com .*443' && echo yes) $(filter 2001:db8::1 443 | grep -q '2001:db8::1 .*443' && echo yes) $(filter 192.0.2.1 443 "20000:30000, 40000" | grep -q '192.0.2.1 .*[0-9]' && echo yes)"
+	check "  写错时不加规则" "" "$(filter "x.example.com accept; flush ruleset" 443; filter "x.example.com;$run" 443; filter "\$($run)" 443; filter x.example.com "443 accept; flush ruleset"; filter x.example.com 443 "1;$run")"
+	check "  不执行" "no" "$(hit)"
+done
+
+# 规则中的 IP 和 GeoIP 代码
+check "只把 IP 地址加入集合" "add element inet passwall s { 192.0.2.1, 192.0.2.0/24, 2001:db8::/32, 192.0.2.5-192.0.2.9 } " "$( . "$T/set.sh"; NFTABLE_NAME="inet passwall"; nft() { command cat; }; printf '192.0.2.1\n192.0.2.0/24,2001:db8::/32\n192.0.2.3; flush ruleset\nface } x\r\n192.0.2.5-192.0.2.9\n' | insert_nftset s | tr -s ' \n' ' ')"
+geoip() ( . "$T/set.sh"; md5sum() { command md5sum 2>/dev/null || command md5; }; config_n_get() { echo "$T/asset/"; }; first_type() { echo "$T/geoview"; }; TMP_PATH2=$T/tmp2; get_geoip "$1" ipv4 )
+command mkdir -p "$T/asset"; echo x > "$T/asset/geoip.dat"; printf '#!/bin/sh\necho "$4" > "$8"\n' > "$T/geoview"; chmod +x "$T/geoview"
+long=$(printf '%0400d' 0); command mkdir -p "$T/tmp2/geo_output"
+check "GeoIP 代码：去掉注释和空白" "cn,us" "$(geoip "cn # 国内,us ")"
+check "  代码中有路径或很长时也能取得内容" "../../x $long" "$(geoip ../../x) $(geoip "$long")"
+check "  文件都在自己的目录中" "3" "$(ls "$T/tmp2/geo_output" | wc -l | tr -d ' ')"
 
 # 测速：带前置的 Socks 不得直连自己的服务器
 flock() { :; }; mkdir() { :; }; sleep() { :; }; busybox() { :; }; get_new_port() { echo 48900; }; check_port_exists() { echo 1; }

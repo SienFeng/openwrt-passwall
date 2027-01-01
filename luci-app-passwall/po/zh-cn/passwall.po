@@ -3179,3 +3179,9 @@ msgstr "分流规则【%s】：规则集文件 %s 不存在，因此不使用它
 
 msgid "no network interface is set"
 msgstr "没有填写网络接口"
+
+msgid "Ignored invalid port settings: %s"
+msgstr "已忽略写错的端口：%s"
+
+msgid "No mode is set for ACL [%s], so it is not proxied. Open the rule, select a mode and save it."
+msgstr "访问控制【%s】没有设置模式，按不代理处理。请打开这条规则，选择模式后保存。"

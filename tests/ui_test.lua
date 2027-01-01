@@ -347,7 +347,8 @@ do
 	list({ b = F("b", "a"), K1 = socks("1081", { node = "b" }), K2 = socks("1082", { node = "a" }), K3 = socks("1083", { node = "b", enable_autoswitch = "1", autoswitch_backup_node = { "p" } }), K4 = socks("1084", { node = "b", enable_autoswitch = "1", autoswitch_backup_node = { "a" } }),
 		c = F("c", "K1"), d = F("d", "K2"), e = F("e", "K3"), f = F("f", "K4") }, "a", "Socks Config [1081],Socks Config [1084],b,c,f", "Socks 服务")
 	-- 其他用到节点的地方
-	list({ ["@global[0]"] = { [".type"] = "global", node = "b" }, b = F("b", "a"), A1 = { [".type"] = "acl_rule", enabled = "1", remarks = "电视", node = "b" }, A2 = { [".type"] = "acl_rule", enabled = "1", remarks = "手机", node = "b", use_global_config = "1" },
+	list({ ["@global[0]"] = { [".type"] = "global", node = "b" }, b = F("b", "a"), A1 = { [".type"] = "acl_rule", enabled = "1", mode = "1", remarks = "电视", node = "b" }, A2 = { [".type"] = "acl_rule", enabled = "1", mode = "1", remarks = "手机", node = "b", use_global_config = "1" },
+		A3 = { [".type"] = "acl_rule", enabled = "1", mode = "0", remarks = "平板", node = "b" }, A4 = { [".type"] = "acl_rule", enabled = "1", remarks = "打印机", node = "b" },
 		g1 = { [".type"] = "subscribe_list", remark = "机场1", chain_proxy = "1", preproxy_node = "b" }, g2 = { [".type"] = "subscribe_list", remark = "机场2", chain_proxy = "2", to_node = "a" }, g3 = { [".type"] = "subscribe_list", remark = "机场3", preproxy_node = "a" },
 		V1 = { [".type"] = "server", enable = "1", remarks = "V", outbound_node = "a" } }, "a", "Proxy Node,ACLs: 电视,Node Subscribe: 机场1,Node Subscribe: 机场2,Server: V,b", "主节点、访问控制、订阅组和服务端")
 end
@@ -387,12 +388,13 @@ do
 	used("主节点已丢失", "true", nil, nil, { node = "x", node_lost = lost })
 	used("主节点不存在，原来没有链式设置", "false", nil, nil, { node = "x" })
 	used("记录已过时", "false", V(), nil, { node_lost = lost })
-	local function acl(extra) local t = { [".type"] = "acl_rule", enabled = "1", node = "f" }; for k, v in pairs(extra or {}) do t[k] = v end return { A1 = t } end
+	local function acl(extra) local t = { [".type"] = "acl_rule", enabled = "1", mode = "1", node = "f" }; for k, v in pairs(extra or {}) do t[k] = v end return { A1 = t } end
 	used("访问控制的节点设有前置", "true", V(), acl(), { acl_enable = "1" })
 	used("访问控制的节点已丢失", "true", V(), acl({ node = "x", node_lost = lost }), { acl_enable = "1" })
 	used("访问控制没有启用", "false", V(), acl(), { acl_enable = "0" })
 	used("访问控制的这一项没有启用", "false", V(), acl({ enabled = "0" }), { acl_enable = "1" })
 	used("访问控制使用全局配置", "false", V(), acl({ use_global_config = "1" }), { acl_enable = "1" })
+	used("访问控制的这一项不代理", "false", V(), acl({ mode = "0" }), { acl_enable = "1" })
 	used("分流和分组互相指向也能结束", "false", S({ R1 = "g" }), { g = G({ "n" }, { fallback_node = "g" }) })
 end
 

@@ -61,9 +61,10 @@ dst() {
 	echo "-m set $2 --match-set $1 dst"
 }
 
+# 规则会由 shell 再解析一次，注释中的空白和特殊字符要换掉；超过 255 字节时规则加载失败，不加注释
 comment() {
-	local name=$(echo $1 | sed 's/ /_/g')
-	echo "-m comment --comment "${name}""
+	local name=$(printf '%s' "$1" | tr ' \t\r\n"\\`$;&|<>(){}[]*?!#~'"'" '_')
+	[ -n "$name" ] && { [ ${#name} -le 63 ] || [ "$(printf '%s' "$name" | wc -c)" -le 255 ]; } && printf '%s\n' "-m comment --comment ${name}"
 }
 
 #解决端口超过15个ipt无效，支持单端口、端口范围
@@ -72,7 +73,7 @@ add_port_rules() {
 	local port_list="$2"
 	local target="$3"
 	echo "$port_list" | grep -vq '[0-9]' && return
-	port_list=$(echo "$port_list" | tr -d ' ' | sed 's/-/:/g' | tr ',' '\n' | awk '!a[$0]++' | grep -v '^$')
+	port_list=$(echo "$port_list" | tr -d ' ' | sed 's/-/:/g' | tr ',' '\n' | awk '!a[$0]++' | grep -E '^[0-9]+(:[0-9]+)?$')
 	[ -z "$port_list" ] && return
 	if echo "$port_list" | grep -q '^1:65535$'; then
 		eval "$ipt_cmd $target"
@@ -194,10 +195,11 @@ load_acl() {
 	{ [ "$ENABLED_ACLS" = "1" ] || { [ "$ENABLED_DEFAULT_ACL" = "1" ] && [ "$CLIENT_PROXY" = "1" ]; }; } && log_i18n 1 "Access Control:"
 	[ "$ENABLED_ACLS" = 1 ] && {
 		acl_app
-		for sid in $(ls -F ${TMP_ACL_PATH} | grep '/$' | awk -F '/' '{print $1}' | grep -v 'default'); do
-			eval "$(uci -q show "${CONFIG}.${sid}" | cut -d'.' -sf 3-)"
+		# 按页面上的顺序匹配，目录由 acl_app 为已启用的规则创建
+		for sid in $(uci -X show ${CONFIG} | grep "=acl_rule" | cut -d '.' -sf 2 | cut -d '=' -sf 1); do
+			[ -d "${TMP_ACL_PATH}/${sid}" ] || continue
+			load_acl_config "$sid"
 
-			mode=${mode:-0}
 			tcp_no_redir_ports=${tcp_no_redir_ports:-default}
 			udp_no_redir_ports=${udp_no_redir_ports:-default}
 			use_global_config=${use_global_config:-0}
@@ -401,8 +403,8 @@ load_acl() {
 								}
 							done
 							if [ -n "$GEOIP_CODE" ]; then
-								get_geoip $GEOIP_CODE ipv4 | sed -e "s/^/add $shunt_set_name &/g" -e "s/$/ timeout 0/g" | ipset -! -R
-								get_geoip $GEOIP_CODE ipv6 | sed -e "s/^/add $shunt6_set_name &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+								get_geoip "$GEOIP_CODE" ipv4 | sed -e "s/^/add $shunt_set_name &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+								get_geoip "$GEOIP_CODE" ipv6 | sed -e "s/^/add $shunt6_set_name &/g" -e "s/$/ timeout 0/g" | ipset -! -R
 							fi
 						}
 					}
@@ -559,8 +561,8 @@ load_acl() {
 				$ipt_m -A PSW $(comment "$remarks") ${_ipt_source} -p udp -j RETURN
 				unset ipt_tmp ipt_j _ipt_source msg msg2 _ipv4
 			done
-			unset enabled sid remarks sources use_global_config use_direct_list use_proxy_list use_block_list use_gfw_list chn_list tcp_proxy_mode udp_proxy_mode dns_redirect_port tcp_no_redir_ports udp_no_redir_ports tcp_proxy_drop_ports udp_proxy_drop_ports tcp_redir_ports udp_redir_ports node interface
-			unset tcp_port udp_port node_remark _acl_list use_shunt_node dns_redirect use_fakedns
+			unset $ACL_OPTIONS sid
+			unset tcp_port udp_port node_remark _acl_list use_shunt_node dns_redirect dns_redirect_port use_fakedns
 		done
 	}
 
@@ -788,6 +790,7 @@ filter_server_port() {
 	local ipt_tmp="$ipt_n" _ipt_cmd _ver multi_ports p ports
 	[ "$stream" = "udp" ] && _is_tproxy="TPROXY"
 	[ -n "$_is_tproxy" ] && ipt_tmp="$ipt_m"
+	is_valid_endpoint "$address" "$port" || return 1
 	for _ver in 4 6; do
 		[ "$_ver" = "4" ] && _ipt_cmd="$ipt_tmp"
 		[ "$_ver" = "6" ] && _ipt_cmd="$ip6t_m"
@@ -967,8 +970,8 @@ add_firewall_rule() {
 		[ "$USE_GEOVIEW" = "1" ] && {
 			local GEOIP_CODE=$(cat $USER_RULES_PATH/direct_ip | tr -s "\r\n" "\n" | sed -e "/^$/d" | grep -E "^geoip:" | grep -v "^geoip:private" | sed -E 's/^geoip:(.*)/\1/' | sed ':a;N;$!ba;s/\n/,/g')
 			if [ -n "$GEOIP_CODE" ]; then
-				get_geoip $GEOIP_CODE ipv4 | sed -e "s/^/add $IPSET_WHITE &/g" -e "s/$/ timeout 0/g" | ipset -! -R
-				get_geoip $GEOIP_CODE ipv6 | sed -e "s/^/add $IPSET_WHITE6 &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+				get_geoip "$GEOIP_CODE" ipv4 | sed -e "s/^/add $IPSET_WHITE &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+				get_geoip "$GEOIP_CODE" ipv6 | sed -e "s/^/add $IPSET_WHITE6 &/g" -e "s/$/ timeout 0/g" | ipset -! -R
 				log_i18n 2 "[%s] Parsed and added direct list GeoIP entries to %s." "$?" "IPSET"
 			fi
 		}
@@ -981,8 +984,8 @@ add_firewall_rule() {
 		[ "$USE_GEOVIEW" = "1" ] && {
 			local GEOIP_CODE=$(cat $USER_RULES_PATH/proxy_ip | tr -s "\r\n" "\n" | sed -e "/^$/d" | grep -E "^geoip:" | grep -v "^geoip:private" | sed -E 's/^geoip:(.*)/\1/' | sed ':a;N;$!ba;s/\n/,/g')
 			if [ -n "$GEOIP_CODE" ]; then
-				get_geoip $GEOIP_CODE ipv4 | sed -e "s/^/add $IPSET_BLACK &/g" -e "s/$/ timeout 0/g" | ipset -! -R
-				get_geoip $GEOIP_CODE ipv6 | sed -e "s/^/add $IPSET_BLACK6 &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+				get_geoip "$GEOIP_CODE" ipv4 | sed -e "s/^/add $IPSET_BLACK &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+				get_geoip "$GEOIP_CODE" ipv6 | sed -e "s/^/add $IPSET_BLACK6 &/g" -e "s/$/ timeout 0/g" | ipset -! -R
 				log_i18n 2 "[%s] Parsed and added proxy list GeoIP entries to %s." "$?" "IPSET"
 			fi
 		}
@@ -995,8 +998,8 @@ add_firewall_rule() {
 		[ "$USE_GEOVIEW" = "1" ] && {
 			local GEOIP_CODE=$(cat $USER_RULES_PATH/block_ip | tr -s "\r\n" "\n" | sed -e "/^$/d" | grep -E "^geoip:" | grep -v "^geoip:private" | sed -E 's/^geoip:(.*)/\1/' | sed ':a;N;$!ba;s/\n/,/g')
 			if [ -n "$GEOIP_CODE" ]; then
-				get_geoip $GEOIP_CODE ipv4 | sed -e "s/^/add $IPSET_BLOCK &/g" -e "s/$/ timeout 0/g" | ipset -! -R
-				get_geoip $GEOIP_CODE ipv6 | sed -e "s/^/add $IPSET_BLOCK6 &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+				get_geoip "$GEOIP_CODE" ipv4 | sed -e "s/^/add $IPSET_BLOCK &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+				get_geoip "$GEOIP_CODE" ipv6 | sed -e "s/^/add $IPSET_BLOCK6 &/g" -e "s/$/ timeout 0/g" | ipset -! -R
 				log_i18n 2 "[%s] Parsed and added block list GeoIP entries to %s." "$?" "IPSET"
 			fi
 		}
@@ -1018,8 +1021,8 @@ add_firewall_rule() {
 			}
 		done
 		if [ -n "$GEOIP_CODE" ]; then
-			get_geoip $GEOIP_CODE ipv4 | sed -e "s/^/add $IPSET_SHUNT &/g" -e "s/$/ timeout 0/g" | ipset -! -R
-			get_geoip $GEOIP_CODE ipv6 | sed -e "s/^/add $IPSET_SHUNT6 &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+			get_geoip "$GEOIP_CODE" ipv4 | sed -e "s/^/add $IPSET_SHUNT &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+			get_geoip "$GEOIP_CODE" ipv6 | sed -e "s/^/add $IPSET_SHUNT6 &/g" -e "s/$/ timeout 0/g" | ipset -! -R
 			log_i18n 2 "[%s] Parsed and added shunt node GeoIP entries to %s." "$?" "IPSET"
 		fi
 	}

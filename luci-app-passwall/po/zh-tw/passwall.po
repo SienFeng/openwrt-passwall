@@ -3212,3 +3212,9 @@ msgstr "分流規則【%s】：規則集檔案 %s 不存在，因此不使用它
 
 msgid "no network interface is set"
 msgstr "沒有填寫網路介面"
+
+msgid "Ignored invalid port settings: %s"
+msgstr "已忽略寫錯的連接埠：%s"
+
+msgid "No mode is set for ACL [%s], so it is not proxied. Open the rule, select a mode and save it."
+msgstr "存取控制【%s】沒有設定模式，按不代理處理。請打開這條規則，選擇模式後儲存。"

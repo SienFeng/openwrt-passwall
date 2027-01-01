@@ -2474,6 +2474,11 @@ local function get_batch_of(section)
 	end
 end
 
+-- 访问控制的这一项是否使用自己的节点；没有写明模式时不代理，与 app.sh 一致
+local function is_acl_active(section)
+	return section.enabled == "1" and (section.mode or "0") ~= "0" and section.use_global_config ~= "1"
+end
+
 -- 删除 selected（以 id 为键的集合）中的节点后，列出链路会因此缺少一跳而被阻断的设置，供删除前提示；原来就被阻断的不算。
 -- 从被删的节点出发，沿前置、落地、分组成员和 Socks 服务反过来一轮轮查找，直到没有新的结果
 function get_blocked_by(selected)
@@ -2526,7 +2531,7 @@ function get_blocked_by(selected)
 	local function add(label, name) names[#names + 1] = i18n.translate(label) .. (name and ": " .. name or "") end
 	if is_target_lost(uci_get_c("@global[0]", "node")) then add("Proxy Node") end
 	uci_foreach_c("acl_rule", function(s)
-		if s.enabled == "1" and s.use_global_config ~= "1" and is_target_lost(s.node) then add("ACLs", s.remarks or s[".name"]) end
+		if is_acl_active(s) and is_target_lost(s.node) then add("ACLs", s.remarks or s[".name"]) end
 	end)
 	uci_foreach_c("subscribe_list", function(s)
 		if s.chain_proxy == "1" and is_hop_lost(s.preproxy_node) or s.chain_proxy == "2" and selected[s.to_node] then add("Node Subscribe", s.remark) end
@@ -2594,7 +2599,7 @@ function is_chain_used()
 	if uci_get_c("@global[0]", "enabled") == "1" then sections[#sections + 1] = uci_get_c("@global[0]") end
 	if uci_get_c("@global[0]", "acl_enable") == "1" then
 		uci_foreach_c("acl_rule", function(s)
-			if s.enabled == "1" and s.use_global_config ~= "1" then sections[#sections + 1] = s end
+			if is_acl_active(s) then sections[#sections + 1] = s end
 		end)
 	end
 	return has_chain(sections)
