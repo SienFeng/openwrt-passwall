@@ -170,6 +170,7 @@ end -- [[ URLTest End ]]
 
 if load_iface_options then -- [[ 自定义接口 Start ]]
 	o = s:option(Value, "iface", translate("Interface"))
+	o.rmempty = false
 	o:depends({ protocol = "_iface" })
 	for _, d in ipairs(netdev_list) do
 		o:value(d.name, d.label)

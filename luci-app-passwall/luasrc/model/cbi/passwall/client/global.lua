@@ -855,11 +855,12 @@ function s2.create(e, t)
 end
 function s2.remove(e, t)
 	local map = e.map
-	-- 服务的节点设有链式代理时，用到它的设置和删除节点时一样保留并阻断，避免悄悄换成别的出口
+	-- 服务用到链式节点时（包括经分流、分组和自动切换间接用到的），用到它的设置和删除节点时一样保留并阻断，避免悄悄换成别的出口。
+	-- 把服务用作前置的本来就会因此阻断，只记下名称供页面显示
 	local service = map:get(t) or {}
-	local chained = api.get_lost_node(service, "node") or service.node and api.is_chained(map:get(service.node) or {})
-	local function keep_reference(id, option)
-		if chained then
+	local chained = api.has_chain({ { node = t } })
+	local function keep_reference(id, option, is_front)
+		if chained or is_front then
 			api.save_lost_node(id, option, { [".name"] = t, remarks = translate("Socks Config") .. " [" .. tostring(service.port) .. "]" },
 				function(...) map:set(...) end)
 		end
@@ -893,9 +894,10 @@ function s2.remove(e, t)
 	map:foreach("nodes", function(s)
 		if s.protocol == "_shunt" then
 			for option, value in pairs(s) do
-				if value == t then keep_reference(s[".name"], option) end
+				if value == t then keep_reference(s[".name"], option, option:find("_proxy_tag$")) end
 			end
 		end
+		if s.chain_proxy == "1" and s.preproxy_node == t then keep_reference(s[".name"], "preproxy_node", true) end
 		remove_from_list(s, "urltest_node")
 		remove_from_list(s, "balancing_node")
 		if s.fallback_node == t then

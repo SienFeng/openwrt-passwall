@@ -614,6 +614,8 @@ function gen_config_server(node)
 				if node.protocol == "shadowsocks" or node.protocol == "trojan" then
 					u.email = user.username
 					u.password = user.password
+					-- 有多个用户时 Xray 要求每个用户写明加密方式，2022 系列则不能写
+					if node.protocol == "shadowsocks" and not (node.method or ""):find("^2022") then u.method = node.method end
 				end
 				if node.protocol == "vmess" then
 					u.email = user.username
@@ -809,9 +811,7 @@ function gen_config_server(node)
 				streamSettings = {
 					method = node.transport,
 					security = "none",
-					masqueSettings = (node.protocol == "masque") and {
-						path = (node.masque_path and node.masque_path ~= "") and node.masque_path or nil
-					} or nil,
+					masqueSettings = (node.protocol == "masque" and (node.masque_path or "") ~= "") and { path = node.masque_path } or nil,
 					tlsSettings = ("1" == node.tls) and {
 						disableSystemRoot = false,
 						certificates = {
@@ -851,7 +851,7 @@ function gen_config_server(node)
 					} or nil,
 					wsSettings = (node.transport == "ws") and {
 						host = node.ws_host or nil,
-						path = node.ws_path
+						path = node.ws_path or "/"
 					} or nil,
 					grpcSettings = (node.transport == "grpc" and node.grpc_serviceName) and {
 						serviceName = node.grpc_serviceName

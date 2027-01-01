@@ -44,19 +44,23 @@ local function hy2(id, extra) return with({ type = "Hysteria2", protocol = "udp"
 local function shunt(extra) return with({ type = TYPE[core], protocol = "_shunt", remarks = "s", default_node = "_direct" }, extra) end
 local function rule(domain) return { [".type"] = "shunt_rules", remarks = domain, domain_list = "domain:" .. domain } end
 
+-- 导出生成的配置，由真实核心检查
+local function dump(core, json)
+	if not dump_dir or json:find('"path":"/etc/', 1, true) then return end -- 引用了路由器上的文件时，这里没有这个文件可用
+	dumped = dumped + 1
+	-- 旧版本的配置要用对应版本的核心检查，文件名中写明版本
+	local version = core == "sing-box" and api.get_app_version(core):match("^1%.13")
+	local f = assert(io.open(("%s/%s%s-%02d.json"):format(dump_dir, core, version and version .. "_" or "", dumped), "w"))
+	f:write(json)
+	f:close()
+end
+
 local function gen(sections, node, extra)
 	-- 值为 false 的节点表示不存在
 	for id, s in pairs(sections) do if not s then sections[id] = nil end end
 	H.load(sections)
 	local conf, json = H.gen(core, node, extra)
-	if dump_dir and conf and not json:find('"path":"/etc/', 1, true) then -- 引用了路由器上的文件时，这里没有这个文件可用
-		dumped = dumped + 1
-		-- 旧版本的配置要用对应版本的核心检查，文件名中写明版本
-		local version = core == "sing-box" and api.get_app_version(core):match("^1%.13")
-		local f = assert(io.open(("%s/%s%s-%02d.json"):format(dump_dir, core, version and version .. "_" or "", dumped), "w"))
-		f:write(json)
-		f:close()
-	end
+	if conf then dump(core, json) end
 	-- 任何配置都不允许出现重复的出站标签或悬空引用
 	local seen, dup, dangling = {}, nil, nil
 	for _, list in ipairs({ conf.outbounds, conf.endpoints or {} }) do
@@ -1917,11 +1921,88 @@ for name, server in pairs({ ["Xray Socks"] = { type = "Xray", protocol = "socks"
 	eq(name .. " 服务端的用户都不存在：不启动", find_call(run_servers({ ["@global[0]"] = ENABLED, srv = first }), bin), nil)
 	eq("  没有选择用户时照常启动", find_call(run_servers({ ["@global[0]"] = ENABLED, srv = with(with({}, first), { users = {} }) }), bin) ~= nil, true)
 end
+-- 在页面上删除用户：选用他的服务端不能变成不需要密码。执行页面真实的删除代码，再执行真实的启动脚本
+local function is_started(calls)
+	for _, cmd in ipairs(calls) do if cmd:find("^/tmp/etc/passwall_server/bin/") then return "启动" end end
+	return "不启动"
+end
+do
+	local file = assert(io.open("luci-app-passwall/luasrc/model/cbi/passwall/server/index.lua"))
+	local code = file:read("*a"); file:close()
+	code = "local s_user = { sectiontype = 'user' }\n" .. assert(code:match("\n(s_user%.remove = function.-\nend)\n")) .. "\nreturn s_user"
+	local m = { foreach = function(_, t, f) api.uci_foreach_s(t, f) end, set = function(_, ...) return api.uci_set_s(...) end, del = function(_, ...) return api.uci_del_s(...) end }
+	function m:get(id, option) return option and api.uci_get_s(id, option) or not option and api.uci_get_s(id) or nil end
+	package.loaded["luci.dispatcher"] = { build_url = function() return "" end }
+	local s_user = setfenv(assert(loadstring(code)), setmetatable({ m = m, api = api, luci = { http = { redirect = function() end } } }, { __index = _G }))()
+	local two = with(with({}, person), { username = "you" })
+	-- 返回删除 u1 之后选用的用户，以及是否启动
+	local function remove(server, others)
+		H.load(with({ ["@global[0]"] = ENABLED, srv = with({ [".type"] = "server", enable = "1", remarks = "A", port = "8443" }, server), u1 = person }, others))
+		s_user:remove("u1")
+		local srv = api.uci_get_s("srv")
+		return tostring(type(srv.users) == "table" and table.concat(srv.users, ",") or srv.user) .. " " .. is_started(run_servers({ ["@global[0]"] = ENABLED, srv = srv, u2 = api.uci_get_s("u2") }))
+	end
+	for name, server in pairs({
+		["Socks"] = { type = "Socks", auth = "1" }, ["SS-Rust"] = { type = "SS-Rust", method = "aes-256-gcm" }, ["SSR"] = { type = "SSR", method = "aes-256-cfb", protocol = "origin" },
+	}) do eq("删除用户：" .. name .. " 服务端", remove(with({ user = "u1" }, server)), "u1 不启动") end
+	for name, server in pairs({
+		["Xray Socks"] = { type = "Xray", protocol = "socks" }, ["Xray HTTP"] = { type = "Xray", protocol = "http" }, ["Xray VMess"] = { type = "Xray", protocol = "vmess" }, ["sing-box Mixed"] = { type = "sing-box", protocol = "mixed" },
+		["sing-box Naive"] = { type = "sing-box", protocol = "naive" }, ["Hysteria2"] = { type = "Hysteria2", hysteria2_auth_password = "old" },
+	}) do
+		eq("删除唯一的用户：" .. name .. " 服务端", remove(with({ users = { "u1" } }, server)), "u1 不启动")
+		eq("  还有其他用户", remove(with({ users = { "u1", "u2" } }, server), { u2 = with({ uuid = UUID }, two) }), "u2 启动")
+		eq("  其余的用户早已不存在", remove(with({ users = { "u1", "gone" } }, server)), "u1,gone 不启动")
+	end
+	eq("删除用户：没有用到他的服务端", remove({ type = "Xray", protocol = "socks", users = { "u2" } }, { u2 = two }) .. "," .. remove({ type = "Xray", protocol = "socks" }), "u2 启动,nil 启动")
+end
+-- 旧版本删除用户时已把 user 清空：SS-Rust 和 SSR 不能改用空密码；不加密的方式本来就不用密码
+local parse = api.jsonc.parse
+api.jsonc.parse = function() return {} end
+for name, case in pairs({
+	["SS-Rust 的用户已清空"] = { { type = "SS-Rust", method = "aes-256-gcm", user = "" }, "不启动" }, ["SS-Rust 没有选择用户"] = { { type = "SS-Rust", method = "2022-blake3-aes-128-gcm" }, "不启动" },
+	["SS-Rust 的用户没有密码"] = { { type = "SS-Rust", method = "aes-256-gcm", user = "u2" }, "不启动" }, ["SSR 的用户已清空"] = { { type = "SSR", method = "chacha20", user = "" }, "不启动" },
+	["SS-Rust 不加密"] = { { type = "SS-Rust", method = "none" }, "启动" }, ["SS-Rust 的用户正常"] = { { type = "SS-Rust", method = "aes-256-gcm", user = "u1" }, "启动" },
+	["SSR 的用户正常"] = { { type = "SSR", method = "chacha20", user = "u1" }, "启动" }, ["SS-Rust 自定义配置"] = { { type = "SS-Rust", custom = "1", config_str = "e30=" }, "启动" },
+	["没有密码的用户不算"] = { { type = "Xray", protocol = "http", users = { "u2" } }, "不启动" }, ["VMess 的用户只有 UUID"] = { { type = "Xray", protocol = "vmess", users = { "u3" } }, "启动" },
+	["转发不用用户"] = { { type = "Xray", protocol = "tunnel", users = { "gone" } }, "启动" }, ["没有启用认证时不看用户"] = { { type = "Socks", auth = "0", users = { "gone" }, user = "gone" }, "启动" },
+}) do
+	eq("服务端的用户：" .. name, is_started(run_servers({ ["@global[0]"] = ENABLED, srv = with({ [".type"] = "server", enable = "1", remarks = "A", port = "8443" }, case[1]), u1 = person, u2 = { [".type"] = "user", username = "me" }, u3 = { [".type"] = "user", username = "me", uuid = UUID } })), case[2])
+end
+api.jsonc.parse = parse
 -- sing-box 转发服务端：同时转发 TCP 和 UDP 时不能写 network，否则 sing-box 拒绝启动
 for value, want in pairs({ ["tcp,udp"] = "没有", tcp = '"tcp"', udp = '"udp"' }) do
 	H.load({})
 	local conf = require("luci.passwall.util_sing-box").gen_config_server({ [".name"] = "srv", type = "sing-box", protocol = "direct", port = "8443", d_protocol = value, d_address = "192.0.2.9", d_port = "53" })
 	eq("sing-box 转发协议 " .. value, H.encode(conf.inbounds[1].network or "没有"):gsub('^"没有"$', "没有"), want)
+end
+-- 只填必填项的服务端也要能启动：空表会写成数组，核心不接受。这里的各个配置同样导出，由真实核心检查
+do
+	local function inbound(server)
+		H.load({ u1 = with({ uuid = UUID }, person) })
+		local conf = require("luci.passwall.util_" .. (server.type == "Xray" and "xray" or "sing-box")).gen_config_server(with({ [".name"] = "srv", port = "8443", users = { "u1" } }, server))
+		dump(server.type == "Xray" and "xray" or "sing-box", H.encode(conf))
+		return conf.inbounds[1]
+	end
+	local function masque(path) return inbound({ type = "Xray", protocol = "masque", masque_path = path, masque_address = { "192.0.2.1/24" } }) end
+	eq("Xray MASQUE 服务端没有填写路径", masque("").streamSettings.masqueSettings, nil)
+	eq("  填写了路径", H.encode(masque("/x").streamSettings.masqueSettings), '{"path":"/x"}')
+	for _, transport in ipairs({ "raw", "mkcp", "ws", "grpc", "httpupgrade", "xhttp" }) do
+		local stream = inbound({ type = "Xray", protocol = "vmess", transport = transport, tcp_guise = "none", mkcp_guise = "none" }).streamSettings
+		eq("Xray 服务端只选了传输方式 " .. transport, stream.method .. " " .. (H.encode(stream):match('"%w+Settings":%[%]') or "没有空表"), transport .. " 没有空表")
+	end
+	eq("  WebSocket 没有填写路径时使用默认值", H.encode(inbound({ type = "Xray", protocol = "vmess", transport = "ws" }).streamSettings.wsSettings), '{"path":"/"}')
+	for _, transport in ipairs({ "tcp", "ws", "http", "httpupgrade", "grpc" }) do
+		eq("sing-box 服务端只选了传输方式 " .. transport, inbound({ type = "sing-box", protocol = "vmess", transport = transport }).type, "vmess")
+	end
+	-- 有多个用户的 Shadowsocks：Xray 要求每个用户写明加密方式，2022 系列则不能写
+	local function shadowsocks(method, password)
+		person.password = password
+		return H.encode(inbound({ type = "Xray", protocol = "shadowsocks", transport = "raw", tcp_guise = "none", method = method, ss_password = password }).settings.users[1].method or "没有")
+	end
+	local password = person.password
+	eq("Xray Shadowsocks 服务端的用户", shadowsocks("aes-256-gcm", "p") .. shadowsocks("chacha20-poly1305", "p"), '"aes-256-gcm""chacha20-poly1305"')
+	eq("  2022 系列", shadowsocks("2022-blake3-aes-128-gcm", "AAAAAAAAAAAAAAAAAAAAAA=="), '"没有"')
+	person.password = password
 end
 -- Hysteria2 服务端：旧版本只有一个密码，没有用户。继续使用原来的密码，客户端不用改
 local function hy2_auth(server) H.load({ u1 = person }); return H.encode(require("luci.passwall.util_hysteria2").gen_config_server(with(server, { port = "8443" })).auth or "没有") end

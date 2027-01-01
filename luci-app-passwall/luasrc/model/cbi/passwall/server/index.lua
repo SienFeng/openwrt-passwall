@@ -47,6 +47,19 @@ end
 
 e = s_server:option(DummyValue, "remarks", translate("Remarks"))
 e.width = "15%"
+e.rawhtml = true
+e.cfgvalue = function(t, n)
+	local server = m:get(n) or {}
+	local remarks = server.remarks or n
+	local html = api.pcdata(remarks)
+	if server.enable ~= "1" then return html end
+	-- 与日志里写的原因相同
+	local message, reason = "Server [%s] is not started: %s", api.get_server_user_error(server)
+	if not reason and (server.type == "Xray" or server.type == "sing-box") and server.custom ~= "1" then
+		message, reason = "Server [%s] is blocked: %s", api.get_server_blocked(server)
+	end
+	return reason and html .. '<br><font color="red">' .. api.pcdata(api.i18n.translatef(message, remarks, reason)) .. "</font>" or html
+end
 
 e = s_server:option(DummyValue, "type", translate("Type"))
 e.width = "20%"
@@ -109,21 +122,18 @@ end
 s_user.remove = function(self, section)
 	local o = m:get(section) or {}
 	if o[".type"] == self.sectiontype then
-		m:foreach("server", function(o)
-			if o.user and section == o.user then
-				m:set(o[".name"], "user", "")
-			end
-			local changed = false
-			local users = o.users or {}
-			for i = #users, 1, -1 do
-				if section == users[i] then
-					table.remove(users, i)
-					changed = true
+		-- 服务端没有用户时，有些协议会变成不需要密码。所以只在还有其他用户时移除，否则保留，这样的服务端不再启动，页面上写明原因
+		m:foreach("server", function(server)
+			local remaining, is_left, is_changed = {}, false, false
+			for _, id in ipairs(server.users or {}) do
+				if id == section then
+					is_changed = true
+				else
+					remaining[#remaining + 1] = id
+					is_left = is_left or (m:get(id) or {})[".type"] == self.sectiontype
 				end
 			end
-			if changed then
-				m:set(o[".name"], "users", users)
-			end
+			if is_changed and is_left then m:set(server[".name"], "users", remaining) end
 		end)
 		m:del(section)
 		luci.http.redirect(api.url("server"))

@@ -3378,8 +3378,8 @@ msgstr "分流規則【%s】的節點只有 IPv6 位址，無法連線 IPv4 遠�
 msgid "Server [%s] is not started: %s"
 msgstr "伺服器端【%s】沒有啟動：%s"
 
-msgid "the selected user no longer exists or has no username or password"
-msgstr "選用的使用者已不存在，或沒有填寫使用者名稱、密碼"
+msgid "no user is selected, or the selected user no longer exists or has no username or password"
+msgstr "沒有選擇使用者，或選用的使用者已不存在、沒有填寫使用者名稱或密碼"
 
 msgid "Shunt rule [%s]: the rule set file %s does not exist, so this rule matches all traffic that may belong to it."
 msgstr "分流規則【%s】：規則集檔案 %s 不存在，因此可能屬於它的全部流量都按這條規則處理。"
@@ -3401,3 +3401,6 @@ msgstr "%s 防火牆規則不完整，可能是載入期間系統防火牆重新
 
 msgid "Failed to load all %s firewall rules."
 msgstr "%s 防火牆規則沒有全部載入。"
+
+msgid "Socks, HTTP and Mixed servers can be used without a password when no user is selected."
+msgstr "沒有選擇使用者時，Socks、HTTP 和 Mixed 伺服器端不需要密碼就能使用。"

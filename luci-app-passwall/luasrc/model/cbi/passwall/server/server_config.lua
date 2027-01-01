@@ -15,7 +15,8 @@ m:appendTemplate("/cbi/nodes_listvalue_com")
 
 user_list = {}
 m:foreach("user", function(s)
-	user_list[#user_list + 1] = s
+	-- 新建后还没有保存的用户没有用户名和密码，不能选用
+	if (s.username or "") ~= "" then user_list[#user_list + 1] = s end
 end)
 
 local s = m:section(NamedSection, arg[1], "server", translate("Server Config"))
@@ -58,9 +59,14 @@ if preview and not api.is_exist(type_option.keylist, s.val.type) then
 	return
 end
 
+local server = m:get(arg[1])
+local user_error = s.val.type == server.type and api.get_server_user_error(server)
 local protocol
 for _, field in pairs(s.fields) do
 	if field.config_option == "protocol" then protocol = field end
+	if user_error and (field.config_option == "user" or field.config_option == "users") then
+		field.description = '<font color="red">' .. api.pcdata(api.i18n.translatef("Server [%s] is not started: %s", server.remarks or arg[1], user_error)) .. "</font><br>" .. (field.description or "")
+	end
 end
 if preview and protocol and s.val.type ~= m:get(arg[1], "type") then
 	protocol.cfgvalue = function() return nil end

@@ -1939,10 +1939,14 @@ function set_default_cbi()
 			end
 			return #deps == 0
 		end
-		-- 隐藏的选项不会提交，LuCI 会把其中已有值的必填项当成漏填，整页都无法保存，所以隐藏时按选填处理
+		-- 隐藏的选项不会提交，LuCI 会把其中已有值的必填项当成漏填，整页都无法保存，所以隐藏时按选填处理。
+		-- 新版 LuCI 的下拉输入框没有值时也不提交，从来没有填过的必填项会被当成没有改动而放行，所以显示时要报漏填
 		function AbstractValue.parse(self, section, novld)
 			local rmempty = self.rmempty
-			self.rmempty = rmempty or (self:formvalue(section) == nil and not is_shown(self, section))
+			if not rmempty and not self.optional and self:formvalue(section) == nil then
+				self.rmempty = not is_shown(self, section)
+				if not self.rmempty and not novld and self:cfgvalue(section) == nil then self:add_error(section, "missing") end
+			end
 			default_parse(self, section, novld)
 			self.rmempty = rmempty
 		end
@@ -2566,6 +2570,39 @@ end
 -- 节点自己带有前置或落地，换成没有这些设置的节点会让流量少经过一跳
 function is_chained(node)
 	return chain.front_id(node) ~= nil or has_landing(node)
+end
+
+-- 服务端选用的用户中可以使用的：仍然存在，并且填写了认证要用的内容。没有密码的用户会让核心接受空的用户名和密码
+local USER_KEYS = { vmess = "uuid", vless = "uuid", wireguard = "wireguard_public_key" }
+function get_server_users(server)
+	local is_core = server.type == "Xray" or server.type == "sing-box"
+	local key, ids = is_core and USER_KEYS[server.protocol] or "password", {}
+	local users = server.user
+	if is_core or server.type == "Hysteria2" then users = server.users end
+	for _, id in ipairs(type(users) == "table" and users or { users }) do
+		local user = id ~= "" and uci_get_s(id)
+		if type(user) == "table" and user[".type"] == "user" and (user[key] or "") ~= "" and (server.type ~= "Socks" or (user.username or "") ~= "") then ids[#ids + 1] = id end
+	end
+	return ids
+end
+
+-- 服务端要按用户认证，却没有可以使用的用户时返回原因。有些协议会因此变成不需要密码，
+-- 所以 server_app.lua 不启动这样的服务端，服务端页面也显示同样的原因
+function get_server_user_error(server)
+	local is_needed
+	if server.type == "Socks" then
+		is_needed = server.auth == "1"
+	elseif server.custom == "1" then
+		is_needed = false
+	elseif server.type == "SS-Rust" or server.type == "SSR" then
+		-- 没有密码时会使用空密码；SS-Rust 不加密的方式本来就不用密码
+		is_needed = server.type == "SSR" or server.method ~= "none" and server.method ~= "plain"
+	else
+		-- 没有选择用户就是不需要认证，由用户决定；转发流量的协议不用用户
+		is_needed = #(server.users or "") > 0 and not (server.type ~= "Hysteria2" and (server.protocol == "tunnel" or server.protocol == "direct"))
+	end
+	if not is_needed or #get_server_users(server) > 0 then return nil end
+	return i18n.translate("no user is selected, or the selected user no longer exists or has no username or password")
 end
 
 -- 服务端可以选用一个节点作出口，但不支持它再经过其他节点：节点已不存在或得不到完整链路时返回原因，生成配置时据此阻断

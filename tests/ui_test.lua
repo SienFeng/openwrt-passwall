@@ -431,9 +431,9 @@ do
 		R1 = { [".type"] = "shunt_rules", remarks = evil }, K1 = socks(evil, { node = "n", http_port = evil, enable_autoswitch = "1" }),
 		A1 = { [".type"] = "acl_rule", remarks = evil, sources = "00:00:5E:00:53:01 " .. evil, node = "s" },
 		sub1 = { [".type"] = "subscribe_list", remark = evil, rem_traffic = evil, expired_date = evil },
-		V1 = { [".type"] = "server", type = "Xray", protocol = evil, remarks = evil },
+		V1 = { [".type"] = "server", enable = "1", type = "Xray", protocol = evil, remarks = evil, outbound_node = "gone" },
 	})
-	for _, item in ipairs({ { "global", "@global[0]", 7 }, { "acl", nil, 1 }, { "acl_config", "A1", 3 }, { "socks_config", "K1", 1 }, { "node_subscribe", nil, 5 }, { "node_subscribe_config", "sub1", 0 }, { "../server/index", nil, 1 } }) do
+	for _, item in ipairs({ { "global", "@global[0]", 7 }, { "acl", nil, 1 }, { "acl_config", "A1", 3 }, { "socks_config", "K1", 1 }, { "node_subscribe", nil, 5 }, { "node_subscribe_config", "sub1", 0 }, { "../server/index", nil, 2 } }) do
 		local file, count, sections = item[1], 0, whole_page(item[1], item[2])
 		for name, fields in pairs(sections) do
 			local ids = { fields == sections.rules and 1 or name }
@@ -626,6 +626,29 @@ do
 	lost.n, lost.K1.node_lost = nil, api.jsonc.stringify({ [".name"] = "n", remarks = "旧节点" })
 	remove(lost)
 	eq("Socks 服务的节点原来就已丢失", blocked("@global[0]", "node") .. "," .. blocked("A1", "node") .. "," .. blocked("s", "R1"), "true,true,true")
+	-- 链式节点经分流、分组、后备和自动切换间接用到时，同样不能换成别的出口
+	for name, change in pairs({
+		["分流规则"] = function(c) c.K1.node = "s2"; c.s2 = node("Xray", { protocol = "_shunt", R1 = "b", default_node = "a" }) end,
+		["分流规则的前置"] = function(c) c.K1.node = "s2"; c.s2 = node("Xray", { protocol = "_shunt", R1 = "a", R1_proxy_tag = "p", default_node = "a" }) end,
+		["分组"] = function(c) c.K1.node = "g"; c.g = node("Xray", { protocol = "_balancing", balancing_node = { "a", "b" } }) end,
+		["分组的后备"] = function(c) c.K1.node = "g"; c.g = node("Xray", { protocol = "_balancing", balancing_node = { "a" }, fallback_node = "b" }) end,
+		["自动切换的备用节点"] = function(c) c.K1.enable_autoswitch, c.K1.autoswitch_backup_node = "1", { "b" } end,
+		["另一个 Socks 服务"] = function(c) c.K1.node = "s2"; c.K2 = socks("1082", { node = "b" }); c.s2 = node("Xray", { protocol = "_shunt", default_node = "K2" }) end,
+	}) do
+		local c = config({ protocol = "vmess" })
+		c.b = node("Xray", { protocol = "vmess", chain_proxy = "1", preproxy_node = "p" })
+		change(c)
+		remove(c)
+		eq("Socks 服务间接用到链式节点：" .. name, blocked("@global[0]", "node") .. "," .. blocked("A1", "node") .. "," .. blocked("s", "R1") .. "," .. blocked("s", "default_node"), "true,true,true,true")
+	end
+	-- 用作前置的服务总会因此阻断，保留名称才能在页面上看出是哪一个
+	local front = config({ protocol = "vmess" })
+	front.a.chain_proxy, front.a.preproxy_node, front.s.R2_proxy_tag = "1", "K1", "K1"
+	front.p.preproxy_node = "K1"
+	remove(front)
+	local names = {}
+	for i, item in ipairs({ { "a", "preproxy_node" }, { "s", "R2_proxy_tag" }, { "s", "R1" }, { "p", "preproxy_node" } }) do names[i] = (api.get_lost_node(api.uci_get_c(item[1]), item[2]) or {}).remarks or "没有" end
+	eq("删除用作前置的 Socks 服务", table.concat(names, "|"), "Socks Config [1081]|Socks Config [1081]|没有|没有")
 end
 
 -- 已保存、但不在候选里的值，例如当前核心不支持、组件已卸载：如实显示，保存其他设置时保留；没有保存过的照样不能选
@@ -698,6 +721,37 @@ for file, item in pairs({ ["0_socks"] = { "Socks", "auth" }, ["3_ss-rust"] = { "
 	end
 	eq(item[1] .. " 服务端没有选择用户", table.concat(names, ","), "请选择,默认,默认")
 end
+-- 没有填写网卡的节点和服务端运行时会阻断，所以显示时必填（隐藏时的处理见下面“必填项”）；
+-- 节点的“出站接口”留空是官方提供的“全部”，即不绑定网卡，照样可以不填
+for _, item in ipairs({ { "1_sing-box", "sing-box" }, { "2_xray", "Xray" } }) do
+	H.load({ n = node(item[2], { protocol = "_iface" }), a = node(item[2], { protocol = "vmess", chain_proxy = "3" }), v = { [".type"] = "server", type = item[2], outbound_node = "_iface" } })
+	eq(item[2] .. " 网卡节点必须填写网卡", page(item[1], item[2], "n").iface.rmempty, false)
+	eq(item[2] .. " 服务端自定义网卡必须填写网卡", page("../../server/type/" .. item[1], item[2], "v").outbound_node_iface.rmempty, false)
+	local o = page(item[1], item[2], "a").outbound_iface
+	eq(item[2] .. " 节点的出站接口可以是全部", tostring(o.rmempty) .. " " .. o.keylist[1] .. "=" .. tostring(o.vallist and o.vallist[1] or o.labels and o.labels[""]), "nil =All")
+end
+-- 服务端不能启动或被阻断时，列表和编辑页写明原因，与日志相同
+do
+	local function server(extra) local t = { [".type"] = "server", enable = "1", remarks = "A", type = "Xray", protocol = "socks" }; for k, v in pairs(extra) do t[k] = v end return t end
+	H.load({
+		u1 = { [".type"] = "user", username = "me", password = "p" }, u2 = { [".type"] = "user" }, a = node("Xray", { protocol = "vmess" }), b = node("Xray", { protocol = "vmess", chain_proxy = "1", preproxy_node = "a" }),
+		v1 = server({ users = { "gone" } }), v2 = server({ users = { "u1" } }), v3 = server({ users = { "u1", "gone" } }), v4 = server({ type = "Socks", auth = "1", user = "gone" }), v5 = server({ type = "SS-Rust", method = "aes-256-gcm", user = "" }),
+		v6 = server({ users = { "gone" }, enable = "0" }), v7 = server({ outbound_node = "gone" }), v8 = server({ outbound_node = "b" }), v9 = server({ outbound_node = "_iface" }), v10 = server({ outbound_node = "a" }), v11 = server({ users = { "gone" }, outbound_node = "gone" }),
+	})
+	local remarks = whole_page("../server/index").server.remarks
+	local function message(id) return remarks:cfgvalue(id):gsub("^A", ""):gsub("^<br><font color=\"red\">(.*)</font>$", "%1") .. "" end
+	local missing = "Server [A] is not started: no user is selected, or the selected user no longer exists or has no username or password"
+	eq("服务端列表：用户已删除", message("v1"), missing)
+	eq("  Socks 类型", message("v4"), missing)
+	eq("  旧版本已清空用户的 SS-Rust", message("v5"), missing)
+	eq("  同时还有其他问题时先说明不能启动", message("v11"), missing)
+	eq("  用户正常、只有一部分已删除、没有启用时不提示", message("v2") .. message("v3") .. message("v6"), "")
+	eq("  出口节点已删除", message("v7"), "Server [A] is blocked: the outbound node no longer exists")
+	eq("  出口节点设有前置", message("v8"), "Server [A] is blocked: the outbound node has a preproxy or landing node, which the server does not support")
+	eq("  没有填写网卡", message("v9"), "Server [A] is blocked: no network interface is set")
+	eq("  出口节点正常", message("v10"), "")
+	eq("  没有填写完整的用户不能使用", table.concat(api.get_server_users(server({ users = { "u1", "u2", "gone" } })), ","), "u1")
+end
 
 -- 必填项按显示条件隐藏后不会提交：要能保存，并删掉原来的值；显示着却没有填的仍然不让保存
 do
@@ -708,16 +762,18 @@ do
 		local value = self:formvalue(section)
 		if value and #value > 0 then saved = value elseif self.rmempty or self.optional then saved = "删除" elseif saved ~= value then missing = true end
 	end
+	function cbi.AbstractValue:add_error(_, kind) missing = kind == "missing" end
 	local parse = api.jsonc.parse
 	package.loaded["luci.cbi"], package.loaded["luci.http"] = cbi, { formvalue = function(name) return form[name] end, getenv = function() end }
 	api.util.class = function(base) return setmetatable({}, { __index = base }) end
 	set_default_cbi()
-	local function save(name, deps, values, want)
-		form, saved, missing = values, "旧值", nil
+	local function save(name, deps, values, want, option)
+		option = option or {}
+		form, saved, missing = values, not option.new and "旧值" or nil, nil
 		api.jsonc.parse = function() return deps end
-		local o = setmetatable({ rmempty = false, formvalue = function() return form.x end, deplist2json = function() end }, { __index = cbi.AbstractValue })
-		o:parse("s")
-		eq("必填项：" .. name, (missing and "拒绝" or saved) .. "," .. tostring(o.rmempty), want .. ",false")
+		local o = setmetatable({ rmempty = false, optional = option.optional, formvalue = function() return form.x end, cfgvalue = function() return saved end, deplist2json = function() end }, { __index = cbi.AbstractValue })
+		o:parse("s", option.novld)
+		eq("必填项：" .. name, (missing and "拒绝" or saved or "没有值") .. "," .. tostring(o.rmempty), want .. ",false")
 	end
 	save("条件不满足", { { a = "1" } }, {}, "删除")
 	save("开关关闭", { { a = true } }, {}, "删除")
@@ -730,6 +786,12 @@ do
 	save("显示着填了空值", { { a = "1" } }, { a = "1", x = "" }, "拒绝")
 	save("没有显示条件", {}, {}, "拒绝")
 	save("正常填写", { { a = "1" } }, { a = "1", x = "新值" }, "新值")
+	-- 新版 LuCI 的下拉输入框没有值时不提交，从来没有填过的也要拒绝
+	save("从来没有填过，也没有提交", { { a = "1" } }, { a = "1" }, "拒绝", { new = true })
+	save("从来没有填过，提交了空值", { { a = "1" } }, { a = "1", x = "" }, "拒绝", { new = true })
+	save("从来没有填过，但没有显示", { { a = "1" } }, { a = "2" }, "删除", { new = true })
+	save("从来没有填过，但标为可选", { { a = "1" } }, { a = "1" }, "删除", { new = true, optional = true })
+	save("保存后重新读取时不再检查", { { a = "1" } }, { a = "1" }, "没有值", { new = true, novld = true })
 	api.jsonc.parse, api.util.class = parse, nil
 end
 

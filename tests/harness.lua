@@ -127,7 +127,7 @@ local mods = {
 	["luci.i18n"] = { default = "en", setlanguage = function() end, translate = translate, translatef = function(text, ...) return translate(text):format(...) end },
 }
 for name, m in pairs(mods) do package.preload[name] = function() return m end end
-for _, name in ipairs({ "api", "chain", "node_check", "util_xray", "util_sing-box", "util_hysteria2", "util_naiveproxy" }) do
+for _, name in ipairs({ "api", "chain", "node_check", "util_xray", "util_sing-box", "util_hysteria2", "util_naiveproxy", "util_shadowsocks" }) do
 	local f = loadfile(SRC .. name .. ".lua")
 	if f then package.preload["luci.passwall." .. name] = f end
 end

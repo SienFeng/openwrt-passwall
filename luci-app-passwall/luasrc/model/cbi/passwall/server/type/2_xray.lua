@@ -70,7 +70,7 @@ o = s:option(Value, "port", translate("Listen Port"))
 o.datatype = "port"
 o:depends({ custom = false })
 
-o = s:option(MultiValue, "users", translate("User"))
+o = s:option(MultiValue, "users", translate("User"), translate("Socks, HTTP and Mixed servers can be used without a password when no user is selected."))
 o.cast = "table"
 for i, v in ipairs(user_list) do
 	o:value(v[".name"], v.username)
@@ -600,6 +600,7 @@ o:depends({ outbound_node = "_socks"})
 o:depends({ outbound_node = "_http"})
 
 o = s:option(Value, "outbound_node_iface", translate("Interface"))
+o.rmempty = false
 o:depends({ outbound_node = "_iface"})
 local netdev_list = api.get_network_devices()
 for _, d in ipairs(netdev_list) do

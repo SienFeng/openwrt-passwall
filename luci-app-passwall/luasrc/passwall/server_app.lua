@@ -61,7 +61,6 @@ end
 
 local function start()
 	stop_processes()
-	local USER_MISSING = api.i18n.translate("the selected user no longer exists or has no username or password")
 	local enabled = tonumber(api.uci_get_s("global", "enable") or api.uci_get_s("@global[0]", "enable") or 0)
 	if enabled == nil or enabled == 0 then
 		return
@@ -91,23 +90,14 @@ local function start()
 			local config_file = CONFIG_PATH .. "/" .. id .. ".json"
 			local udp_forward = 1
 			local type = server.type or ""
-			-- 选用的用户都不存在时不能启动，否则有些协议会变成不需要密码
-			if server.custom ~= "1" and #(server.users or {}) > 0 then
-				local found = false
-				for _, user in ipairs(server.users) do found = found or api.uci_get_s(user) ~= nil end
-				if not found then error(USER_MISSING, 0) end
-			end
+			local user_error = api.get_server_user_error(server)
+			if user_error then error(user_error, 0) end
+			if server.users then server.users = api.get_server_users(server) end
 			if type == "Socks" then
 				local auth = ""
 				if server.auth and server.auth == "1" then
-					local user = nil
-					if server.user then
-						user = api.uci_get_s(server.user)
-					end
-					local username = user and user.username or ""
-					local password = user and user.password or ""
-					if username == "" or password == "" then error(USER_MISSING, 0) end
-					auth = string.format("-u %s -P %s", api.util.shellquote(username), api.util.shellquote(password))
+					local user = api.uci_get_s(server.user)
+					auth = string.format("-u %s -P %s", api.util.shellquote(user.username), api.util.shellquote(user.password))
 				end
 				bin = ln_run("/usr/bin/microsocks", "microsocks_" .. id, string.format("-i :: -p %d %s", port, auth), log_path)
 			elseif type == "SSR" then
