@@ -85,7 +85,7 @@ end
 
 local function host_format(host)
 	if not host then return "" end
-	local str = host:match("%[(.-)%]") or host
+	local str = host:match("^%[(.*)%]$") or host
 	if api.datatypes.ip6addr(str) then
 		return "[" .. str .. "]"
 	end
@@ -433,6 +433,7 @@ local function encode_hysteria(node)
 	add_param(p, "upmbps", bandwidth_mbps(node.up))
 	add_param(p, "downmbps", bandwidth_mbps(node.down))
 	add_param(p, "insecure", node["skip-cert-verify"] == true)
+	add_param(p, "ech", build_ech(node))
 	add_param(p, "vcn", node["name-cert-verify"])
 	add_param(p, "pinSHA256", node.fingerprint)
 
@@ -490,6 +491,7 @@ local function encode_tuic(node)
 	if node["disable-sni"] then add_param(p, "disable_sni", true) end
 	add_param(p, "allowInsecure", node["skip-cert-verify"] == true)
 	add_param(p, "udp_relay_mode", node["udp-relay-mode"])
+	add_param(p, "ech", build_ech(node))
 	add_param(p, "pcs", node.fingerprint)
 	add_param(p, "vcn", node["name-cert-verify"])
 
@@ -840,7 +842,10 @@ function parseClashNode(raw, remark, auto_dns)
 end
 
 function parse_clash_sub_info(headers)
-	local userinfo = headers:match("[Ss]ubscription%-userinfo:%s*([^\r\n]+)")
+	local userinfo
+	for name, value in ("\n" .. headers):gmatch("\n([%w%-]+):%s*([^\r\n]*)") do
+		if name:lower() == "subscription-userinfo" then userinfo = userinfo or value end
+	end
 	if not userinfo then return nil end
 
 	local upload = tonumber(userinfo:match("upload=(%d+)")) or 0

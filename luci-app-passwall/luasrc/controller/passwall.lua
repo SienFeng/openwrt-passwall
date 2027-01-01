@@ -644,27 +644,38 @@ function copy_node()
 end
 
 function clear_all_nodes()
+	if not luci.dispatcher.test_post_security() then return end
+	local group_names = api.get_group_names()
+	-- 用到链式代理的主节点和访问控制保留引用并阻断，否则重新启用后流量会直连；其他的清除。要在删除节点和 Socks 服务之前判断
+	for _, section_type in ipairs({ "global", "acl_rule" }) do
+		uci_foreach(section_type, function(t)
+			local node = t.node and uci_get(t.node)
+			if not api.has_chain({ t }) then
+				uci_del(t[".name"], "node")
+			elseif node then
+				api.save_lost_node(t[".name"], "node", node, nil, group_names)
+			end
+		end)
+	end
+	uci_foreach("subscribe_list", function(t)
+		uci_del(t[".name"], "md5")
+		-- 订阅组的链式设置保留：清掉后重新订阅的节点会悄悄少经过一跳，保留则由生成配置时阻断并提示
+		for _, option in ipairs({ "preproxy_node", "to_node" }) do
+			local node = t[option] and uci_get(t[option])
+			if node then api.save_lost_node(t[".name"], option, node, nil, group_names) end
+		end
+	end)
+	api.save_lost_outbounds(function() return true end, group_names)
+
 	uci_set('@global[0]', "enabled", "0")
 	uci_set('@global[0]', "socks_enabled", "0")
 	uci_set('@global_haproxy[0]', "balancing_enable", "0")
-	uci_del('@global[0]', "node")
 	uci_foreach("socks", function(t)
 		uci_del(t[".name"])
 		uci_set(t[".name"], "autoswitch_backup_node", {})
 	end)
 	uci_foreach("haproxy_config", function(t)
 		uci_del(t[".name"])
-	end)
-	uci_foreach("acl_rule", function(t)
-		uci_del(t[".name"], "node")
-	end)
-	uci_foreach("subscribe_list", function(t)
-		uci_del(t[".name"], "md5")
-		-- 订阅组的链式设置保留：清掉后重新订阅的节点会悄悄少经过一跳，保留则由生成配置时阻断并提示
-		for _, option in ipairs({ "preproxy_node", "to_node" }) do
-			local node = t[option] and uci_get(t[option])
-			if node then api.save_lost_node(t[".name"], option, node) end
-		end
 	end)
 	uci_foreach("nodes", function(node)
 		uci_del(node['.name'])
@@ -683,6 +694,7 @@ function chain_dependents()
 end
 
 function delete_select_nodes()
+	if not luci.dispatcher.test_post_security() then return end
 	local ids = http.formvalue("ids") or ""
 	local redirect = http.formvalue("redirect")
 	local selected = {}
@@ -711,13 +723,23 @@ function delete_select_nodes()
 		end
 	end
 
+	-- 以下要在改动之前取得：各组的备注，链路中的各跳，以及被引用的节点里哪些用到链式代理（包括经分流、分组和 Socks 服务间接用到）
+	local group_names, hops, chained = api.get_group_names(), api.get_hops(), {}
+	for _, section_type in ipairs({ "global", "socks", "acl_rule", "nodes" }) do
+		uci_foreach(section_type, function(t)
+			for option, id in pairs(t) do
+				if selected[id] and chained[id] == nil and option ~= ".name" then chained[id] = api.has_chain({ { node = id } }) end
+			end
+		end)
+	end
+
 	-- 链路上的引用保留：清掉会让流量直连或链路悄悄变短，保留则由生成配置时阻断并提示；
 	-- 另外记下被删的节点，重新订阅后可以找回。返回是否需要保留
 	local function keep_reference(t, option)
-		local node = uci_get(t[option]) or {}
+		local id = t[option]
 		if option ~= "preproxy_node" and option ~= "to_node" and not option:find("_proxy_tag$")
-			and not api.get_rule_front(t, option) and not api.is_chained(node) then return false end
-		api.save_lost_node(t[".name"], option, node)
+			and not api.get_rule_front(t, option) and not chained[id] and not hops[t[".name"]] then return false end
+		api.save_lost_node(t[".name"], option, uci_get(id) or {}, nil, group_names)
 		return true
 	end
 
@@ -786,6 +808,7 @@ function delete_select_nodes()
 			uci_del(t[".name"], "md5")
 		end
 	end)
+	api.save_lost_outbounds(function(id) return selected[id] end, group_names)
 	for _, id in ipairs(nodes_to_delete) do
 		uci_del(id)
 	end

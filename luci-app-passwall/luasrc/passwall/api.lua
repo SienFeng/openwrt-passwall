@@ -605,24 +605,30 @@ function is_special_node(e)
 	return is_normal_node(e) == false
 end
 
+-- 去掉包着整个地址的方括号。luci.ip 只读取前 93 个字符，更长的内容不会检查，因此直接排除
+local function strip_brackets(val)
+	val = val:match("^%[(.*)%]$") or val
+	return #val <= 93 and val or ""
+end
+
 function is_ip(val)
-	val = trim(val):lower()
-	local str = val:match("%[(.-)%]") or val
-	return datatypes.ipaddr(str) or false
+	return datatypes.ipaddr(strip_brackets(trim(val):lower())) or false
 end
 
 function is_ipv6(val)
-	val = trim(val):lower()
-	local str = val:match("%[(.-)%]") or val
-	return datatypes.ip6addr(str) or false
+	return datatypes.ip6addr(strip_brackets(trim(val):lower())) or false
 end
 
 function is_local_ip(ip)
 	ip = trim(ip):lower()
 	ip = ip:gsub("^[%w%d]+://", "")   -- 去掉协议头
-		:gsub("/.*$", "")          -- 去掉路径
-	ip = ip:match("^%[(.-)%]") or ip:match("^([^:]+):%d+$") or ip -- 去掉IPv6方括号和端口
-	if not is_ip(ip) then return false end -- 域名也可能以 10.、fd 等开头
+		:gsub("[/,].*$", "")       -- 去掉路径和逗号后面的解析结果
+	ip = ip:match("^%[(.-)%]") or ip   -- 去掉IPv6方括号和后面的端口
+	if not is_ip(ip) then
+		ip = ip:gsub("[:#]%d+$", "")  -- 去掉端口
+	end
+	-- 域名也可能以 10. 或 fd 开头，当成本地地址会让远程 DNS 不走代理
+	if not is_ip(ip) then return false end
 	return ip:match("^127%.") or ip:match("^10%.") or
 		ip:match("^172%.1[6-9]%.") or ip:match("^172%.2[0-9]%.") or
 		ip:match("^172%.3[0-1]%.") or ip:match("^192%.168%.") or
@@ -630,8 +636,8 @@ function is_local_ip(ip)
 end
 
 function is_ipv6addrport(val)
-	local address, port = val:match("%[(.-)%]:([0-9]+)$")
-	if address and datatypes.ip6addr(address) and datatypes.port(port) then
+	local address, port = val:match("^%[(.-)%]:([0-9]+)$")
+	if address and datatypes.ip6addr(strip_brackets(address)) and datatypes.port(port) then
 		return true
 	end
 	return false
@@ -639,7 +645,7 @@ end
 
 function get_ipv6_only(val)
 	local result = ""
-	local inner = val:match("%[(.-)%]") or val
+	local inner = strip_brackets(val)
 	if datatypes.ip6addr(inner) then
 		result = inner
 	end
@@ -2444,56 +2450,126 @@ function get_rule_front(node, target_option)
 	return front
 end
 
--- 节点匹配字段及权重：同级候选仅比较身份、分流和协议特征。
--- 匹配字段的权重累加，关键字段权重应大于所有辅助字段权重之和。
-MATCH_FIELDS = {
-	-- 用户及认证信息
-	uuid = 3, username = 3, password = 3, hysteria_auth_password = 3, hysteria2_auth_password = 3,
-	snell_psk = 3, wireguard_public_key = 3, reality_publicKey = 3, masque_warp_public_key = 3,
-	-- 路径及服务名称
-	ws_path = 3, http_path = 3, xhttp_path = 3, httpupgrade_path = 3,
-	tcp_guise_http_path = 3, grpc_serviceName = 3, masque_path = 3,
-	-- 请求域名及 SNI
-	ws_host = 3, http_host = 3, xhttp_host = 3, httpupgrade_host = 3,
-	tcp_guise_http_host = 3, tls_serverName = 3,
-	-- 协议及传输方式，仅作辅助
-	protocol = 1, transport = 1
+-- 地址、端口相同的节点靠账户、路径、域名等区分
+local IDENTITY_KEYS = {
+	"protocol", "transport", "uuid", "username", "password", "hysteria_auth_password", "hysteria2_auth_password", "snell_psk", "shadowtls_password",
+	"wireguard_public_key", "wireguard_secret_key", "masque_warp_public_key", "masque_warp_private_key", "reality_publicKey", "reality_shortId",
+	"ws_path", "http_path", "xhttp_path", "httpupgrade_path", "tcp_guise_http_path", "grpc_serviceName", "masque_path",
+	"ws_host", "http_host", "xhttp_host", "httpupgrade_host", "tcp_guise_http_host", "tls_serverName", "shadowtls_serverName",
+	"plugin_opts", "protocol_param", "obfs_param"
 }
 
--- 返回这些字段的校验值。已删除节点的记录里只留校验值，不留下账户信息
-function get_match_digests(node)
-	local digests = {}
-	for key in pairs(MATCH_FIELDS) do
+local function checksum(text)
+	local sum = 0
+	for i = 1, #text do sum = (sum * 131 + text:byte(i)) % 2147483647 end
+	return sum
+end
+
+-- 以上字段合在一起的校验值。已删除节点的记录里不留下账户信息，只留这一个值：不能还原出内容，不知道其余字段时也不能用来核对密码
+function get_node_digest(node)
+	local fields = {}
+	for i, key in ipairs(IDENTITY_KEYS) do
 		local value = node[key] or ""
-		if type(value) == "table" then value = table.concat(value, "\0") end
-		if value ~= "" then
-			local digest = 0
-			for i = 1, #value do digest = (digest * 131 + value:byte(i)) % 2147483647 end
-			digests[key] = tostring(digest)
-		end
+		fields[i] = type(value) == "table" and table.concat(value, "\0") or value
 	end
-	return digests
+	return tostring(checksum(table.concat(fields, "\n")))
+end
+
+local function get_name_digest(name)
+	return ("%06x"):format(checksum(name or "") % 16777216)
+end
+
+local function get_place(node)
+	return table.concat({ node.remarks or "", node.type or "", (node.address or ""):lower(), node.port or "" }, "\n")
+end
+
+-- 各组现有节点的备注，键为小写的组名。节点被删除后，要靠它判断重新订阅到的是不是同一个节点，因此要在删除之前取得
+function get_group_names()
+	local groups = {}
+	uci_foreach_c("nodes", function(s)
+		local key, name = (s.group or ""):lower(), s.remarks or ""
+		local group = groups[key] or { digests = {}, count = {} }
+		groups[key] = group
+		if not group.count[name] then group.digests[#group.digests + 1] = get_name_digest(name) end
+		for _, v in ipairs({ name, get_place(s) }) do group.count[v] = (group.count[v] or 0) + 1 end
+	end)
+	return groups
+end
+
+local function get_group(node, group_names)
+	return node.type and group_names and group_names[(node.group or ""):lower()]
+end
+
+-- 已删除节点的记录；node 本身是记录时，补上同组后来出现的重名。group_names 见 get_group_names。
+-- digest：账户等的校验值；names：丢失时同组各个备注的校验值，为 * 时只按原来的备注找回；twins：同组有重名的节点，为 node 时连类型、地址和端口都相同
+local LOST_KEYS = { ".name", ".type", "add_mode", "type", "remarks", "address", "port", "group", "chain_proxy", "preproxy_node", "to_node", "chain_proxy_sub" }
+function get_lost_record(node, group_names)
+	local record = { digest = node.digest, names = node.names, twins = node.twins }
+	for _, key in ipairs(LOST_KEYS) do record[key] = node[key] end
+	if node[".type"] == "socks" and not node.is_record then record.remarks = i18n.translate("Socks Config") .. " [" .. tostring(node.port) .. "]" end
+	if node.type and not node.is_record then record.digest = get_node_digest(node) end
+	local group = get_group(node, group_names)
+	if group and (group.count[get_place(node)] or 0) > 1 then
+		record.twins = "node"
+	elseif group and (group.count[node.remarks or ""] or 0) > 1 then
+		record.twins = record.twins or "name"
+	end
+	return record
+end
+
+-- 同组是否有过备注为 name 的节点；node 是现有的节点，或已删除节点的记录
+function is_known_name(node, name, group_names)
+	local group = get_group(node, group_names)
+	if group and group.count[name] or node.names == "*" then return true end
+	return (node.names or ""):find(get_name_digest(name), 1, true) ~= nil
 end
 
 -- 前置节点、落地节点，以及链路上的目标节点（设了规则级前置，或自己带有前置、落地）被删除时，引用要保留：
 -- 清掉会让流量直连或链路变短，保留则由生成配置时阻断。
--- 订阅节点每次更新都会换编号，因此另外记下原节点，重新订阅后按记录找回
-local LOST_KEYS = { ".name", ".type", "add_mode", "type", "remarks", "address", "port", "group", "chain_proxy", "preproxy_node", "to_node", "chain_proxy_sub" }
-function save_lost_node(id, option, node, set)
-	local record = { digests = node.digests or get_match_digests(node) }
-	for _, key in ipairs(LOST_KEYS) do record[key] = node[key] end
+-- 订阅节点每次更新都会换编号，因此另外记下原节点，重新订阅后按记录找回。
+-- by_name：以后只按原来的备注找回
+function save_lost_node(id, option, node, set, group_names, by_name)
+	local record, group = get_lost_record(node, group_names), get_group(node, group_names)
+	if by_name then
+		record.names = "*"
+	elseif group and not record.names then
+		-- 每处引用都有一份记录，节点很多的分组不记各个备注
+		record.names = #group.digests <= 512 and table.concat(group.digests, ",") or "*"
+	end
 	(set or uci_set_c)(id, option .. "_lost", jsonc.stringify(record))
+end
+
+-- 节点在页面上删除之前调用，记下服务端选用的出口节点。服务端在另一个配置文件里，有改动时在这里保存。is_deleted(id)：节点是否要删除
+function save_lost_outbounds(is_deleted, group_names)
+	local changed = false
+	uci_foreach_s("server", function(s)
+		local node = is_deleted(s.outbound_node) and get_chain_section(s.outbound_node)
+		if node then
+			save_lost_node(s[".name"], "outbound_node", node, uci_set_s, group_names)
+			changed = true
+		end
+	end)
+	if changed then uci_save_s(true) end
 end
 
 -- 返回 option 引用的已删除节点的记录；引用后来改过时，旧记录不再适用
 function get_lost_node(section, option)
 	local record = section[option .. "_lost"] and jsonc.parse(section[option .. "_lost"])
-	return record and record[".name"] == section[option] and record or nil
+	if type(record) ~= "table" or record[".name"] ~= section[option] then return nil end
+	record.is_record = true
+	return record
 end
 
 -- 订阅组改名时，节点的分组、按组批量添加的设置和已删除节点的记录跟着改名
 function rename_group(map, old, new)
 	old = old:lower()
+	-- 记录属于这个组时，返回改名后的记录
+	local function rename_record(value)
+		local record = value and jsonc.parse(value)
+		if type(record) ~= "table" or (record.group or ""):lower() ~= old then return nil end
+		record.group = new
+		return jsonc.stringify(record)
+	end
 	for _, section_type in ipairs({ "global", "socks", "acl_rule", "subscribe_list", "nodes" }) do
 		map:foreach(section_type, function(s)
 			local id = s[".name"]
@@ -2504,15 +2580,17 @@ function rename_group(map, old, new)
 					for g in value:gmatch("%S+") do groups[#groups + 1] = UrlDecode(g):lower() == old and UrlEncode(new) or g end
 					map:set(id, option, table.concat(groups, " "))
 				elseif option:find("_lost$") then
-					local record = jsonc.parse(value)
-					if record and (record.group or ""):lower() == old then
-						record.group = new
-						map:set(id, option, jsonc.stringify(record))
-					end
+					local record = rename_record(value)
+					if record then map:set(id, option, record) end
 				end
 			end
 		end)
 	end
+	-- 服务端的记录在另一个配置文件里，有改动时随本页一起保存
+	local records = {}
+	uci_foreach_s("server", function(s) records[s[".name"]] = rename_record(s.outbound_node_lost) end)
+	if next(records) then map:chain(s_config) end
+	for id, record in pairs(records) do map.uci:set(s_config, id, "outbound_node_lost", record) end
 end
 
 local function get_unlisted_label(field, section, value)
@@ -2677,6 +2755,35 @@ local function is_acl_active(section)
 	return section.enabled == "1" and (section.mode or "0") ~= "0" and section.use_global_config ~= "1"
 end
 
+-- 链路中的各跳：用作前置、落地的，接有落地节点的分组，以及流量经过它们时会用到的。返回以 id 为键的集合。
+-- 其中的 Socks 服务和分组所用的节点不见时，不能照平时换成别的节点，否则链路会经过用户没有选择的节点
+function get_hops()
+	local hops, ids = {}, {}
+	local function add(id)
+		if id and id ~= "" and not hops[id] then hops[id], ids[#ids + 1] = true, id end
+	end
+	uci_foreach_c("nodes", function(s)
+		if s.protocol == "_shunt" then
+			local options = get_shunt_rules(s)
+			options[#options + 1] = "default_node"
+			for _, option in ipairs(options) do add(get_rule_front(s, option)) end
+		else
+			add(chain.front_id(s))
+			if has_landing(s) and (s.protocol or ""):find("^_") then add(s[".name"]) end
+		end
+	end)
+	uci_foreach_c("subscribe_list", function(s)
+		if s.chain_proxy == "1" then add(s.preproxy_node) end
+	end)
+	-- 按组批量添加的都是普通节点，不必查找
+	local function alternatives(section) return get_alternatives(section, function() return {} end) end
+	for _, id in ipairs(ids) do
+		local s = get_chain_section(id)
+		for _, next_id in ipairs(s and chain.next_ids(s, alternatives) or {}) do add(next_id) end
+	end
+	return hops
+end
+
 -- 删除 selected（以 id 为键的集合）中的节点后，列出链路会因此缺少一跳而被阻断的设置，供删除前提示；原来就被阻断的不算。
 -- 从被删的节点出发，沿前置、落地、分组成员和 Socks 服务反过来一轮轮查找，直到没有新的结果
 function get_blocked_by(selected)
@@ -2697,8 +2804,16 @@ function get_blocked_by(selected)
 	local as_hop, as_target = {}, {}
 	local function is_hop_lost(id) return selected[id] or as_hop[id] end
 	local function is_landing_lost(id) return sections[id] and has_landing(sections[id]) and selected[sections[id].to_node] end
-	-- 没有链式设置的目标被删除后不会阻断，照官方行为换成别的节点或不再设置
-	local function is_target_lost(id) return as_target[id] or selected[id] and sections[id] and is_chained(sections[id]) end
+	-- owner_id：使用目标的 Socks 服务或分流节点。没有用到链式设置的目标被删除后不会阻断，照官方行为换成别的节点或不再设置；
+	-- owner_id 是链路中的一跳时例外
+	local hops, chained = get_hops(), {}
+	local function is_target_lost(id, owner_id)
+		if as_target[id] then return true end
+		if not selected[id] or not sections[id] then return false end
+		if hops[owner_id] then return true end
+		if chained[id] == nil then chained[id] = has_chain({ { node = id } }) end
+		return chained[id]
+	end
 	local function is_all_lost(id)
 		for _, member_id in ipairs(alternatives[id]) do
 			if not selected[member_id] and not as_target[member_id] then return false end
@@ -2714,7 +2829,7 @@ function get_blocked_by(selected)
 		for _, id in ipairs(ids) do
 			local s = sections[id]
 			if s[".type"] == "socks" then
-				local lost = is_target_lost(s.node) and (#alternatives[id] == 0 or is_all_lost(id))
+				local lost = is_target_lost(s.node, id) and (#alternatives[id] == 0 or is_all_lost(id))
 				mark(as_hop, id, lost)
 				mark(as_target, id, lost)
 			elseif not selected[id] and s.protocol ~= "_shunt" then
@@ -2747,7 +2862,7 @@ function get_blocked_by(selected)
 			for _, option in ipairs(options) do
 				local target_id, front_id = s[option], get_rule_front(s, option)
 				-- 规则级前置替换目标自己的前置，目标被删除时也会阻断
-				local lost = not front_id and is_target_lost(target_id) or front_id and (is_hop_lost(front_id) or selected[target_id] or is_landing_lost(target_id))
+				local lost = not front_id and is_target_lost(target_id, id) or front_id and (is_hop_lost(front_id) or selected[target_id] or is_landing_lost(target_id))
 				if lost and not get_rule_blocked(s, option) then
 					names[#names + 1] = i18n.translate("Shunt Rule") .. " [" .. (s.remarks or id) .. "]: " .. (option == "default_node" and i18n.translate("Default") or uci_get_c(option, "remarks") or option)
 				end

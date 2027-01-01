@@ -3404,3 +3404,21 @@ msgstr "%s 防火牆規則沒有全部載入。"
 
 msgid "Socks, HTTP and Mixed servers can be used without a password when no user is selected."
 msgstr "沒有選擇使用者時，Socks、HTTP 和 Mixed 伺服器端不需要密碼就能使用。"
+
+msgid "Invalid value of %s."
+msgstr "欄位 %s 的內容無效。"
+
+msgid "The plugin %s is not in the list of common plugins. Add the node manually if you need it."
+msgstr "%s 不是常見的外掛程式，需要使用時請手動新增節點。"
+
+msgid "Subscription [%s] does not exist, skipped."
+msgstr "訂閱 [%s] 不存在，已略過。"
+
+msgid "The changes have been undone."
+msgstr "本次的變更已全部復原。"
+
+msgid "[%s] The original node is part of a proxy chain and the same node was not found. Removed."
+msgstr "【%s】原節點是鏈路中的一跳，沒有找到同一個節點，已移除。"
+
+msgid "Subscription: [%s] Its settings were changed during the download, so it was not updated this time. Please update it again."
+msgstr "訂閱：【%s】的設定在下載期間改過，這次沒有更新，請重新訂閱。"

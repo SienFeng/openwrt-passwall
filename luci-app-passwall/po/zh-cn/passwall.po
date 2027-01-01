@@ -3371,3 +3371,21 @@ msgstr "%s 防火墙规则没有全部加载。"
 
 msgid "Socks, HTTP and Mixed servers can be used without a password when no user is selected."
 msgstr "没有选择用户时，Socks、HTTP 和 Mixed 服务端不需要密码就能使用。"
+
+msgid "Invalid value of %s."
+msgstr "字段 %s 的内容无效。"
+
+msgid "The plugin %s is not in the list of common plugins. Add the node manually if you need it."
+msgstr "插件 %s 不是常见的插件，需要使用时请手动添加节点。"
+
+msgid "Subscription [%s] does not exist, skipped."
+msgstr "订阅 [%s] 不存在，已跳过。"
+
+msgid "The changes have been undone."
+msgstr "本次的改动已全部撤销。"
+
+msgid "[%s] The original node is part of a proxy chain and the same node was not found. Removed."
+msgstr "【%s】原节点是链路中的一跳，没有找到同一个节点，已移除。"
+
+msgid "Subscription: [%s] Its settings were changed during the download, so it was not updated this time. Please update it again."
+msgstr "订阅:【%s】的设置在下载期间改过，这次没有更新，请重新订阅。"
