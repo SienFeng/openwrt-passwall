@@ -652,18 +652,29 @@ do
 		for _, id in ipairs(list) do if api.uci_get_c(id, "remarks"):match("%d+") == api.uci_get_c(id, "uuid"):match("%d+") then count = count + 1 end end
 		eq("八百个节点全部改名", #members .. " " .. #list .. " " .. count, "800 800 800")
 	end
-	-- 每次更新备注都变：记录不会越来越长，备注相同的仍能找回，备注换过的不再确定
-	load({ N("目标", "1") })
-	local longest = 0
-	for i = 1, 60 do
-		local list = {}
-		for n = 1, 80 do list[n] = N(("节点%d 第%d次"):format(n, i), tostring(n + 1)) end
-		update("g", unpack(list))
-		longest = math.max(longest, #api.uci_get_c("m", "preproxy_node_lost"))
-	end
-	eq("记录的长度", longest < 3500, true)
-	update("g", N("新名", "1")); eq("  备注换过", heads(), all_heads("丢失"))
-	update("g", N("目标", "1")); eq("  备注相同", heads(), all_heads("目标@same:1/k"))
+	-- 更新后已经没有原节点，别的节点账户又相同：以后新出现的节点占用它的地址和端口，不能当成它改了备注
+	load(ports); update("g", ports[2], ports[3]); update("g", ports[2], ports[3], N("丙", "1"))
+	eq("下架以后新节点占用原来的端口", heads(), all_heads("丢失"))
+	update("g", ports[2], ports[3], N("目标", "8")); eq("  原来的节点重新出现", heads(), all_heads("目标@same:8/k"))
+	load(ports); update("g", ports[2], ports[3], N("丙", "5")); delete("丙"); clear("g"); update("g", ports[2], N("丙", "1"))
+	eq("  其间清空过订阅", heads(), all_heads("丢失"))
+	-- 账户只属于这个节点时，改了备注也能确定
+	load(users); update("g", users[2], users[3]); update("g", users[2], users[3], N("新名", "1", "k1"))
+	eq("下架以后换了备注重新出现", heads(), all_heads("新名@same:1/k1"))
+	-- 清空以后只更新别的订阅，不影响以后按改过的备注找回
+	load(ports); clear("g"); update("h", N("目标", "1", "k", nil, { group = "h" })); update("g", ports[2], ports[3], N("新名", "1"))
+	eq("清空以后先更新了别的订阅", heads(), all_heads("新名@same:1/k"))
+	-- 每处引用都有一份记录：更新多少次都不变长，节点很多的分组也不会太长
+	load({ N("目标", "1", "k1"), N("甲", "1", "k2") })
+	local length = {}
+	for i = 1, 30 do update("g", N("甲 第" .. i .. "次", "1", "k2")); length[i] = #api.uci_get_c("m", "preproxy_node_lost") end
+	eq("记录不会越来越长", length[30], length[1])
+	local many = {}
+	for i = 1, 600 do many[i] = N("节点" .. i, tostring(i)) end
+	load({ N("目标", "1000") }); update("g", N("目标", "1000"), unpack(many)); clear("g")
+	eq("  节点很多的分组", #api.uci_get_c("m", "preproxy_node_lost") < 500, true)
+	update("g", N("新名", "1000")); eq("  备注换过", heads(), all_heads("丢失"))
+	update("g", N("目标", "1000")); eq("  备注相同", heads(), all_heads("目标@same:1000/k"))
 
 	-- 订阅组设了前置时，各处引用都这样处理
 	local chain = { [".type"] = "subscribe_list", remark = "g", chain_proxy = "1", preproxy_node = "p" }

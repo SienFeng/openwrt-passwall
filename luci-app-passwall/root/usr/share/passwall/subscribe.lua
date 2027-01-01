@@ -178,6 +178,19 @@ local server_changed = false
 -- group_names：删除节点之前各组的备注，用来判断重新订阅到的是不是同一个节点。
 -- hops：链路中的各跳。其中的 Socks 服务、分流和分组所用的节点也在链路上，只能换成能确定是同一个的节点
 local group_names, hops
+-- 这次更新的订阅组，键为小写的组名。值先为 true，用到时换成更新后各节点的账户等的校验值
+local updated = {}
+-- 更新后的订阅里没有 node，却有账户等与它相同的节点：以后占用它的地址和端口的可能是另一个节点
+local function is_replaceable(node)
+	local key = (node.group or ""):lower()
+	if updated[key] == true then
+		updated[key] = {}
+		for _, e in ipairs(nodes_table) do
+			if (e.group or ""):lower() == key then updated[key][api.get_node_digest(e)] = true end
+		end
+	end
+	return updated[key] and updated[key][node.is_record and node.digest or api.get_node_digest(node)]
+end
 
 -- 获取各项动态配置的当前服务器，可以用 get 和 set， get必须要获取到节点表
 local CONFIG = {}
@@ -194,7 +207,8 @@ local function load_references()
 	-- 找不到替代时保留引用，由生成配置时阻断，避免流量直连、链路悄悄变短或换成别的节点。
 	-- is_hop：链路中的分组的成员、后备，以及 Socks 服务自动切换的后备，找不到时移除
 	local function save_lost_node(config, id, option, set)
-		api.save_lost_node(id, option, config.currentNode, set or uci_set, group_names)
+		local node = config.currentNode
+		api.save_lost_node(id, option, node, set or uci_set, group_names, is_replaceable(node))
 		log(1, api.i18n.translatef("[%s] The original node no longer exists. The setting is kept and chains using it are blocked. It is restored automatically once a subscription contains the original node again, or you can select another node.", config.remarks))
 	end
 
@@ -2478,6 +2492,7 @@ local function update_node(manual)
 	for _, v in ipairs(nodeResult) do
 		group[v["remark"]:lower()] = true
 	end
+	if manual == 0 then updated = group end
 
 	-- 全部新节点先在内存里组装好，再开始改动配置
 	local old_nodes, matched, created = {}, {}, {}
