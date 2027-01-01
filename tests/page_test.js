@@ -198,6 +198,24 @@ eq("下面放得下时放在控件下面", place(high, { left: 100, top: 100, wi
 eq("下面放不下时放到控件上面", place(high, { left: 100, top: 800, width: 200 }, few).bottom, 798);
 eq("候选很多时最高只到上限", place(high, { left: 100, top: 100, width: 200 }, many).height, 550);
 
+// 表格中的节点选择框：主题的最小宽度（如 Argon 的 7rem）不能当作宽度上限，否则看不到节点名称
+function table_limit(theme) {
+	const source = fs.readFileSync(SRC + "/view/passwall/cbi/nodes_listvalue_com.htm", "utf8").match(/\n\tfunction lv_adaptiveStyle\(cbid\) \{[\s\S]*?\n\t\}\n/)[0];
+	const styleNode = { setAttribute() {} };
+	const select = { getElementsByTagName: () => [{}] }, main = { closest: () => ({}) };
+	const env = {
+		CSS: { escape: text => text }, lv_style2Css: () => "", lv_getColorSchema: () => "dark", lv_lighter: () => "", lv_darker: () => "",
+		lv_getNodeSelectorColors: () => ({}),
+		window: { getComputedStyle: () => Object.assign({ width: "auto", minWidth: "0px", maxWidth: "none" }, theme) },
+		document: { getElementById: id => id === "x" ? select : id === "x.main" ? main : {}, createElement: () => styleNode, head: { querySelector: () => null, appendChild() {} } },
+	};
+	vm.createContext(env);
+	vm.runInContext(source + 'lv_adaptiveStyle("x");', env);
+	return styleNode.textContent.match(/max-width: (.*?);/)[1];
+}
+eq("主题只有最小宽度时，不用它限制选择框", table_limit({ width: "100%", minWidth: "112px" }), "min(100%, max(420px, 112px))");
+eq("主题指定了固定宽度或最大宽度时照用", [table_limit({ width: "300px", minWidth: "112px" }), table_limit({ minWidth: "112px", maxWidth: "260px" })], ["300px", "min(100%, 260px)"]);
+
 // 分流页：目标不能接前置时不再提供前置，已有的前置照常显示并提示会断开，绝不清掉；阻断的原因只说明已保存的设置
 function shunt_page(rows, no_front_ids) {
 	const elements = {}, ready = [];

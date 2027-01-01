@@ -371,7 +371,8 @@
 				let limit = resolvedMaxW;
 				if (!hasExplicitMaxW) {
 					if (hasExplicitW && !isPercentW) limit = styleSelect.width;
-					else if (hasExplicitMinW) limit = styleSelect.minWidth;
+					// 主题的最小宽度不是上限，只用它作上限会看不到节点名称；420px 可避免宽屏下选择框过长。
+					else if (hasExplicitMinW) limit = `min(100%, max(420px, ${styleSelect.minWidth}))`;
 				}
 				mainRules.push(`max-width: ${limit};`);
 				widthRules.push("width: 100%; min-width: 0; max-width: 100%;");
