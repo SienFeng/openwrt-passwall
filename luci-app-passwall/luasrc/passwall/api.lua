@@ -2473,7 +2473,6 @@ function rename_group(map, old, new)
 	end
 end
 
-
 local function get_unlisted_label(field, section, value)
 	if not field.group then
 		return i18n.translatef("%s (not available)", field.encoded and UrlDecode(value) or value)

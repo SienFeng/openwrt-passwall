@@ -66,27 +66,12 @@ local current_node = self.section.val
 		return orig;
 	}
 
-	function b64encsafe(str) {
-		return btoa(str).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, '')
-	}
-
-	function b64decsafe(str) {
-		const orig = str;
-		try {
-			str = str.replace(/-/g, "+").replace(/_/g, "/");
-			const pad = (4 - str.length % 4) % 4;
-			if (pad) str += "=".repeat(pad);
-			return atob(str);
-		} catch (e) {
-			return orig;
-		}
-	}
 
 	function dictvalue(d, key) {
 		var v = d[key];
 		if (typeof (v) === 'undefined' || v === '')
 			return '';
-		return b64decsafe(v);
+		return b64decutf8safe(v);
 	}
 
 	function is_json(str) {
@@ -311,7 +296,7 @@ local current_node = self.section.val
 			var v_method = opt.get(dom_prefix + "method") || opt.get(dom_prefix + "ss_method");
 			var v_password = opt.get(dom_prefix + "password");
 
-			url = b64encsafe(v_method.value + ":" + v_password.value) + "@" +
+			url = b64encutf8safe(v_method.value + ":" + v_password.value) + "@" +
 				_address + ":" +
 				v_port.value + "/?";
 
@@ -331,7 +316,7 @@ local current_node = self.section.val
 							else obj[k] = v;
 						}
 					}
-					return b64encsafe(JSON.stringify(obj));
+					return b64encutf8safe(JSON.stringify(obj));
 				} catch (e) {
 					return "";
 				}
@@ -407,7 +392,7 @@ local current_node = self.section.val
 			}
 
 			if (shadow_tls) {
-				url = b64encsafe(v_method.value + ":" + v_password.value + "@" +
+				url = b64encutf8safe(v_method.value + ":" + v_password.value + "@" +
 					_address + ":" +
 					v_port.value) + "?";
 			} else {
@@ -431,11 +416,11 @@ local current_node = self.section.val
 				v_protocol.value + ":" +
 				v_method.value + ":" +
 				v_obfs.value + ":" +
-				b64encsafe(v_password.value) +
-				"/?obfsparam=" + b64encsafe(v_obfs_param.value) +
-				"&protoparam=" + b64encsafe(v_protocol_param.value) +
+				b64encutf8safe(v_password.value) +
+				"/?obfsparam=" + b64encutf8safe(v_obfs_param.value) +
+				"&protoparam=" + b64encutf8safe(v_protocol_param.value) +
 				"&remarks=" + b64encutf8safe(v_alias.value);
-			url = b64encsafe(ssr_str);
+			url = b64encutf8safe(ssr_str);
 		} else if ((v_type === "sing-box" || v_type === "Xray") && opt.get(dom_prefix + "protocol").value === "vmess") {
 			protocol = "vmess";
 			var info = {};
@@ -1101,7 +1086,7 @@ local current_node = self.section.val
 		if (link_type === "ssr") {
 			dom_prefix = "ssr_"
 			//var b64c = link_split[1].match(/([A-Za-z0-9_-]+)/);
-			var sstr = b64decsafe((link_split[1] || "").replace(/#.*/, "").trim());
+			var sstr = b64decutf8safe((link_split[1] || "").replace(/#.*/, "").trim());
 			var ploc = sstr.indexOf("/?");
 			var url0 = "", param = "";
 			if (ploc > 0) {
@@ -1129,7 +1114,7 @@ local current_node = self.section.val
 			opt.set(dom_prefix + 'protocol', ssm[3]);
 			opt.set(dom_prefix + 'method', ssm[4]);
 			opt.set(dom_prefix + 'obfs', ssm[5]);
-			opt.set(dom_prefix + 'password', b64decsafe(ssm[6]));
+			opt.set(dom_prefix + 'password', b64decutf8safe(ssm[6]));
 			opt.set(dom_prefix + 'obfs_param', dictvalue(pdict, 'obfsparam'));
 			opt.set(dom_prefix + 'protocol_param', dictvalue(pdict, 'protoparam'));
 			var rem = pdict['remarks'];
@@ -1158,7 +1143,7 @@ local current_node = self.section.val
 			var sipIndex = url0.lastIndexOf("@");
 			if (sipIndex !== -1) {
 				// SIP002 base64(method:pass)@host:port
-				var userInfo = b64decsafe(urlDecode(url0.substr(0, sipIndex)));
+				var userInfo = b64decutf8safe(urlDecode(url0.substr(0, sipIndex)));
 				var serverInfo = url0.substr(sipIndex + 1).match(/^(\[[^\]]*\]|[^:\/]*)(?::(\d+))?/);
 				server = serverInfo[1];
 				port = serverInfo[2];
@@ -1171,7 +1156,7 @@ local current_node = self.section.val
 				}
 			} else {
 				// base64(method:pass@host:port)
-				var sstr = b64decsafe(urlDecode(url0));
+				var sstr = b64decutf8safe(urlDecode(url0));
 				var info = sstr.match(/^([^:]+):(.+)@(\[[^\]]+\]|[^:@]+):(\d+)\/?$/);
 				if (!info) {
 					s.innerHTML = "<font color='red'><%:Invalid Share URL Format%></font>";
@@ -1316,7 +1301,7 @@ local current_node = self.section.val
 					//解析SS Shadow-TLS 专用参数
 					const parseShadowTLSParams = function(base64Str, outObj) {
 						try {
-							let obj = JSON.parse(b64decsafe(base64Str));
+							let obj = JSON.parse(b64decutf8safe(base64Str));
 							if (outObj && typeof outObj === "object") {
 								for (let k in obj) outObj[k] = obj[k];
 							}
@@ -1422,7 +1407,7 @@ local current_node = self.section.val
 			}
 		}
 		if (link_type === "vmess") {
-			var sstr = b64DecodeUnicode((link_split[1] || "").replace(/#.*/, "").trim());
+			var sstr = b64decutf8safe((link_split[1] || "").replace(/#.*/, "").trim());
 			if (vmess_type == "sing-box" && has_singbox) {
 				dom_prefix = "singbox_";
 				opt.set('type', "sing-box");
@@ -1441,7 +1426,7 @@ local current_node = self.section.val
 				sstr = sstr.replace("/?", "?");
 				const ploc = sstr.indexOf("?");
 				let url0 = sstr.substr(0, ploc);
-				const m = new URL("https://" + b64decsafe(url0));
+				const m = new URL("https://" + b64decutf8safe(url0));
 				if (m.username !== "") {
 					ssm.security = m.username;
 					ssm.id = m.password || m.username;
