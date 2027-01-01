@@ -163,13 +163,6 @@ do
 	eq("清单里没有多余的接口", table.concat(unknown, ","), "")
 end
 
--- 这两个接口由订阅部分修改，合并后自动开始检查
-for _, name in ipairs({ "clear_all_nodes", "delete_select_nodes" }) do
-	if not source:find("function " .. name .. "%(%)%s+if not luci%.dispatcher%.test_post_security%(%)") then
-		post[name] = nil
-		print("跳过 " .. name .. "：还没有要求 POST 和 token")
-	end
-end
 
 -- 请求方式和 token
 for name, args in pairs(post) do

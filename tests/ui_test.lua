@@ -719,6 +719,11 @@ do
 		remove(c)
 		eq("Socks 服务间接用到链式节点：" .. name, blocked("@global[0]", "node") .. "," .. blocked("A1", "node") .. "," .. blocked("s", "R1") .. "," .. blocked("s", "default_node"), "true,true,true,true")
 	end
+	-- 分流节点经另一个 Socks 服务用作前置：它是链路中的一跳，规则的目标不能换成默认出口
+	local hop = config({ protocol = "vmess" })
+	hop.K2, hop.x = socks("1082", { node = "s" }), node("Xray", { protocol = "vmess", chain_proxy = "1", preproxy_node = "K2" })
+	remove(hop)
+	eq("Socks 服务是链路中的分流节点的目标", blocked("s", "R1") .. "," .. blocked("s", "default_node") .. "," .. tostring(api.get_rule_blocked(api.uci_get_c("s"), "R2")), "true,true,nil")
 	-- 用作前置的服务总会因此阻断，保留名称才能在页面上看出是哪一个
 	local front = config({ protocol = "vmess" })
 	front.a.chain_proxy, front.a.preproxy_node, front.s.R2_proxy_tag = "1", "K1", "K1"

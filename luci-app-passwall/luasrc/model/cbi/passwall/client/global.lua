@@ -856,14 +856,13 @@ function s2.create(e, t)
 end
 function s2.remove(e, t)
 	local map = e.map
-	-- 服务用到链式节点时（包括经分流、分组和自动切换间接用到的），用到它的设置和删除节点时一样保留并阻断，避免悄悄换成别的出口。
-	-- 把服务用作前置的本来就会因此阻断，只记下名称供页面显示
-	local service = map:get(t) or {}
+	-- 服务用到链式节点时（包括经分流、分组和自动切换间接用到的），用到它的设置和删除节点时一样保留并阻断，避免悄悄换成别的出口；
+	-- 链路中的分流节点所用的服务也一样。把服务用作前置的本来就会因此阻断，只记下名称供页面显示
+	local service, hops = map:get(t) or { [".name"] = t }, api.get_hops()
 	local chained = api.has_chain({ { node = t } })
 	local function keep_reference(id, option, is_front)
-		if chained or is_front then
-			api.save_lost_node(id, option, { [".name"] = t, remarks = translate("Socks Config") .. " [" .. tostring(service.port) .. "]" },
-				function(...) map:set(...) end)
+		if chained or is_front or hops[id] then
+			api.save_lost_node(id, option, service, function(...) map:set(...) end)
 		end
 		return chained
 	end

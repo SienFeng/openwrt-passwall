@@ -911,7 +911,7 @@ start_socks() {
 				local bind="0.0.0.0"
 				[ "$bind_local" = "1" ] && bind="127.0.0.1"
 				local port=$(config_n_get $id port)
-				is_lost_node "$id" "$node" && log_i18n 1 "The node of Socks service [%s] no longer exists. It used chained proxies, so the service is not started. Update the subscription to get the original node back, or select another node." "$port"
+				is_lost_node "$id" "$node" && log_i18n 1 "The node of Socks service [%s] no longer exists. It was part of a proxy chain, so the service is not started. Update the subscription to get the original node back, or select another node." "$port"
 				local config_file="${id}.json"
 				local log_file="${id}.log"
 				local log=$(config_n_get $id log 1)

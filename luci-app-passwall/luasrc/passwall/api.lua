@@ -2649,7 +2649,7 @@ end
 function get_rule_blocked(node, target_option)
 	local target, front = get_chain_section(node[target_option]), get_rule_front(node, target_option)
 	if not target then
-		return front and i18n.translate("it has a preproxy node, but the target node no longer exists") or get_lost_node(node, target_option) and i18n.translate("the target node no longer exists, and it used chained proxies") or nil
+		return front and i18n.translate("it has a preproxy node, but the target node no longer exists") or get_lost_node(node, target_option) and i18n.translate("the target node no longer exists, and it was part of a proxy chain") or nil
 	end
 	if front and target.protocol and target.protocol:find("^_") then return i18n.translate("it has a preproxy node, but the target is a group or network interface node, which cannot be used after other nodes") end
 	-- Socks 服务在路由器自己的端口上，前置节点连接不到

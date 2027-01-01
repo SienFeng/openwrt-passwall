@@ -112,8 +112,8 @@ msgstr "没有可用的 Sing-Box 或 Xray，无法启动！"
 msgid "The global node no longer exists. It used chained proxies, so traffic is blocked. Update the subscription to get the original node back, or select another node."
 msgstr "全局节点已不存在，它原来设有链式代理，已阻断。请重新订阅到原节点，或选择其他节点。"
 
-msgid "The node of Socks service [%s] no longer exists. It used chained proxies, so the service is not started. Update the subscription to get the original node back, or select another node."
-msgstr "Socks 服务[%s]的节点已不存在，它原来设有链式代理，没有启动。请重新订阅到原节点，或选择其他节点。"
+msgid "The node of Socks service [%s] no longer exists. It was part of a proxy chain, so the service is not started. Update the subscription to get the original node back, or select another node."
+msgstr "Socks 服务[%s]的节点已不存在，它原来是链路的一部分，没有启动。请重新订阅到原节点，或选择其他节点。"
 
 msgid "The node of ACL [%s] no longer exists. It used chained proxies, so traffic is blocked. Update the subscription to get the original node back, or select another node."
 msgstr "访问控制【%s】的节点已不存在，它原来设有链式代理，已阻断。请重新订阅到原节点，或选择其他节点。"
@@ -154,8 +154,8 @@ msgstr "分流规则【%s】%s，已阻断"
 msgid "it has a preproxy node, but the target node no longer exists"
 msgstr "设置了前置，但目标节点已不存在"
 
-msgid "the target node no longer exists, and it used chained proxies"
-msgstr "的目标节点已不存在，它原来设有链式代理"
+msgid "the target node no longer exists, and it was part of a proxy chain"
+msgstr "的目标节点已不存在，它原来是链路的一部分"
 
 msgid "it has a preproxy node, but the target is a group or network interface node, which cannot be used after other nodes"
 msgstr "设置了前置，但目标是分组或网卡节点，不能接在其他节点之后"
