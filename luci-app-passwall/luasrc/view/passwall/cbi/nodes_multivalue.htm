@@ -53,14 +53,6 @@ for _, item in ipairs(values) do
 	end
 end
 
-local function idSafe(id)
-	return (id
-		:gsub("^%s+", "")
-		:gsub("%s+$", "")
-		:gsub("%s+", "-")
-		:gsub("[%z\1-\31\127]", "")
-	)
-end
 %>
 
 <div id="<%=cbid%>" class="cbi-input-select mv-container" style="display:inline-block;">
@@ -76,11 +68,12 @@ end
 	<!-- 主容器 -->
 	<div class="mv_list_container" id="<%=cbid%>.panel">
 		<ul class="cbi-multi mv_node_list" id="<%=cbid%>.node_list">
-			<% for _, gname in ipairs(group_order) do local items = groups[gname] %>
-			<li class="group-block" data-group="<%=idSafe(gname)%>">
+			<% -- 分组用序号标识：组名可以含空格、引号等字符
+			for i, gname in ipairs(group_order) do local items = groups[gname] %>
+			<li class="group-block" data-group="<%=i%>">
 				<!-- 组标题 -->
 				<div class="group-title">
-					<span id="arrow-<%=self.option%>-<%=idSafe(gname)%>" class="mv-arrow-right"></span>
+					<span id="arrow-<%=self.option%>-<%=i%>" class="mv-arrow-right"></span>
 					<b style="margin-left:8px;"><%=pcdata(gname)%></b>
 					<%
 						local g_selected = 0
@@ -90,14 +83,14 @@ end
 							end
 						end
 					%>
-					<span id="group-count-<%=self.option%>-<%=idSafe(gname)%>" style="margin-left:8px;">
+					<span id="group-count-<%=self.option%>-<%=i%>" style="margin-left:8px;">
 						(<%=g_selected%>/<%=#items%>)
 					</span>
 				</div>
 				<!-- 组内容 -->
-				<ul id="group-<%=self.option%>-<%=idSafe(gname)%>" class="group-items" style="display:none;"
-					data-items='<%=json.stringify(items)%>'
-					data-selected='<%=json.stringify(selected)%>'>
+				<ul id="group-<%=self.option%>-<%=i%>" class="group-items" style="display:none;"
+					data-items="<%=pcdata(json.stringify(items))%>"
+					data-selected="<%=pcdata(json.stringify(selected))%>">
 				</ul>
 			</li>
 			<% end %>

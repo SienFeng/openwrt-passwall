@@ -398,13 +398,6 @@
 		}
 	}
 
-	function v_idSafe(id) {
-		return id
-			.trim()
-			.replace(/\s+/g, "-")
-			.replace(/[\x00-\x1F\x7F]/g, "");
-	}
-
 	// 高亮当前选中的项
 	function v_highlightSelectedItem(listContainer, hiddenInput) {
 		const allItems = listContainer.querySelectorAll("li[data-key]");
@@ -508,7 +501,6 @@
 
 	// 切换单个组（点击组标题）
 	function v_toggleGroup(listContainer, cbid, g) {
-		g = v_idSafe(g);
 		const group = listContainer.querySelector(".v-group[data-group='" + g + "']");
 		if (!group) return;
 		const ul = group.querySelector(".v-group-list");
@@ -637,7 +629,7 @@
 			const target = e.target;
 			if (panel.style.display !== "none") {
 				if (!panel.contains(target) && !display.contains(target)) {
-					v_closePanel(cbid, panel, listContainer, hiddenInput, searchInput, display, customInput);
+					v_closePanel(cbid, panel, listContainer, hiddenInput, searchInput, customInput);
 				}
 			}
 		}
@@ -683,7 +675,7 @@
 		if (!inputValue) {
 			return;
 		}
-		const existingItems = listContainer.querySelectorAll('li[data-key="' + inputValue + '"]');
+		const existingItems = listContainer.querySelectorAll(`li[data-key="${CSS.escape(inputValue)}"]`);
 		if (existingItems.length <= 0) {
 			let newLi = document.createElement('li');
 			newLi.setAttribute('data-key', inputValue);
@@ -736,7 +728,7 @@
 				const liStyle = index === 0 ? 'text-align:center;' : '';
 				const spanStyle = index === 0 ? 'margin-left:0px;' : 'margin-left:12px;';
 				html += `
-					<li data-key="${item.key}"
+					<li data-key="${v_escape_html(item.key)}"
 						data-node-name="${v_escape_html(item.label.toLowerCase())}"
 						class="list-item" style="${liStyle}">
 						<span class="v-item-label" style="${spanStyle}">
@@ -755,19 +747,19 @@
 			if (!Array.isArray(items)) return;
 
 			html += `
-			<div class="v-group" data-group="${v_idSafe(gname)}" style="margin-bottom:8px;">
-				<div class="v-group-title" data-group-name="${v_idSafe(gname)}">
-					<span class="v-arrow-right" id="arrow-${cbid}-${v_idSafe(gname)}"></span>
+			<div class="v-group" data-group="${index}" style="margin-bottom:8px;">
+				<div class="v-group-title">
+					<span class="v-arrow-right" id="arrow-${cbid}-${index}"></span>
 					<b style="margin-left:6px;">${v_escape_html(gname)}</b>
-					<span id="group-count-${cbid}-${v_idSafe(gname)}"
+					<span id="group-count-${cbid}-${index}"
 						style="margin-left:8px;">(0/${items.length})</span>
 				</div>
-				<ul id="group-${cbid}-${v_idSafe(gname)}" class="v-group-list" style="display:none">
+				<ul id="group-${cbid}-${index}" class="v-group-list" style="display:none">
 			`;
 
 			items.forEach(item => {
 				html += `
-				<li data-key="${item.key}"
+				<li data-key="${v_escape_html(item.key)}"
 					data-node-name="${v_escape_html(item.label.toLowerCase())}"
 					class="v-group-item">
 					<span class="v-item-label" title="${v_escape_html(item.label)}">
@@ -795,7 +787,7 @@
 			while(li && li !== listContainer && !li.hasAttribute('data-key')) li = li.parentNode;
 			if(!li || li === listContainer) return;
 			const key = li.getAttribute('data-key') || "";
-			const text = li.querySelector(".v-item-label")?.textContent || li.textContent || key;
+			const text = (li.querySelector(".v-item-label")?.textContent || li.textContent || key).trim();
 
 			const changed = key !== hiddenInput.value;
 			if (changed) {

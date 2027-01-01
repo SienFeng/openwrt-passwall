@@ -205,8 +205,8 @@ local function whole_page(file, id, preview)
 	local function section(_, _, name)
 		local fields = {}
 		local s = { section = name, fields = fields, tab = function() end, tab_names = {} }
-		function s.option(_, _, option)
-			local o = { keylist = {}, labels = {}, deps = {}, option = option, section = s }
+		function s.option(_, _, option, title, description)
+			local o = { keylist = {}, labels = {}, deps = {}, option = option, section = s, title = title, description = description }
 			function o:value(k, v) self.keylist[#self.keylist + 1] = k; self.labels[k] = v or k end
 			function o:depends(d) self.deps[#self.deps + 1] = d end
 			function o:formvalue() end
@@ -218,8 +218,8 @@ local function whole_page(file, id, preview)
 		sections[name] = fields
 		return s
 	end
-	local env = { arg = { id }, translate = function(x) return x end, translatef = function(x) return x end, luci = { http = { redirect = function() end, formvalue = http.formvalue } }, loadfile = load_page }
-	for _, name in ipairs({ "NamedSection", "TypedSection", "Flag", "Value", "ListValue", "DynamicList", "MultiValue", "DummyValue", "HideValue", "TextValue", "Table" }) do env[name] = { write = function() end } end
+	local env = { arg = { id }, translate = function(x) return x end, translatef = function(x, ...) return x:format(...) end, luci = { http = { redirect = function() end, formvalue = http.formvalue } }, loadfile = load_page }
+	for _, name in ipairs({ "NamedSection", "TypedSection", "Flag", "Value", "ListValue", "DynamicList", "MultiValue", "DummyValue", "HideValue", "TextValue", "Table" }) do env[name] = { write = function() end, cfgvalue = function(o, sid) return api.uci_get_c(sid, o.option) end } end
 	env.Map = function() return { api = api, get = function(_, sid, option) return api.uci_get_c(sid, option) end, foreach = function(_, t, fn) api.uci_foreach_c(t, fn) end,
 		set = function(_, ...) api.uci_set_c(...) end, template_path = function(_, p) return p end, appendTemplate = function(_, _, data) return data or {} end, section = section } end
 	setfenv(assert(real_loadfile(CLIENT .. file .. ".lua")), setmetatable(env, { __index = _G }))()
@@ -253,6 +253,45 @@ local field = whole_page("global").socks.node
 eq("已删除的节点不会成为默认值", field.keylist[1] .. " " .. tostring((table.concat(field.group, ",") .. ","):find("^,") or table.concat(field.group, ","):find(",,", 1, true)), "a nil")
 
 for _, name in ipairs({ "acl_config", "socks_config", "node_subscribe_config" }) do eq(name .. " 要编辑的部分已不存在时不报错", pcall(whole_page, name, "gone"), true) end
+
+-- 直接当作 HTML 显示的内容：节点名来自订阅，流量信息来自机场，设备名由局域网设备上报，都可能带有标签和引号
+do
+	local evil = [[x"><img src=x onerror='a()'>]]
+	local function decode(s) return (s:gsub("&#(%d+);", function(n) return string.char(n) end)) end
+	local pcdata, get_cache_var, mac_hints = api.util.pcdata, api.get_cache_var, api.sys.net.mac_hints
+	api.util.pcdata = function(s) return (tostring(s):gsub("[&<>\"']", function(c) return "&#" .. c:byte() .. ";" end)) end
+	api.get_cache_var = function() return "n" end
+	api.sys.net.mac_hints = function(f) f("00:00:5E:00:53:01", evil) end
+	H.load({
+		["@global[0]"] = { [".type"] = "global", node = "s" }, ["@global_forwarding[0]"] = conf.fw,
+		n = node("Xray", { protocol = "vmess", remarks = evil, group = evil }), s = { type = "Xray", protocol = "_shunt", remarks = evil, R1 = "n" },
+		R1 = { [".type"] = "shunt_rules", remarks = evil }, K1 = socks(evil, { node = "n", http_port = evil, enable_autoswitch = "1" }),
+		A1 = { [".type"] = "acl_rule", remarks = evil, sources = "00:00:5E:00:53:01 " .. evil, node = "s" },
+		sub1 = { [".type"] = "subscribe_list", remark = evil, rem_traffic = evil, expired_date = evil },
+		V1 = { [".type"] = "server", type = "Xray", protocol = evil, remarks = evil },
+	})
+	for _, item in ipairs({ { "global", "@global[0]", 7 }, { "acl", nil, 1 }, { "acl_config", "A1", 3 }, { "socks_config", "K1", 1 }, { "node_subscribe", nil, 5 }, { "node_subscribe_config", "sub1", 0 }, { "../server/index", nil, 1 } }) do
+		local file, count, sections = item[1], 0, whole_page(item[1], item[2])
+		for name, fields in pairs(sections) do
+			local ids = { fields == sections.rules and 1 or name }
+			api.uci_foreach_c(name, function(t) ids[#ids + 1] = t[".name"] end)
+			for option, o in pairs(fields) do
+				local html = { o.title or "", o.description or "" }
+				for _, id in ipairs(o.rawhtml and ids or {}) do
+					html[#html + 1] = tostring(o:cfgvalue(id))
+					count = count + 1
+				end
+				html = table.concat(html)
+				local leaked = html:find("<img", 1, true) or html:find('x"', 1, true)
+				-- 浏览器先还原实体再执行事件里的代码，名称不能写在这里
+				for event in html:gmatch('%son%l+="(.-)"') do leaked = leaked or decode(event):find("<img", 1, true) end
+				eq(file .. " 的 " .. option .. " 已转义", leaked and html, nil)
+			end
+		end
+		eq(file .. " 检查到当作 HTML 显示的内容", count >= item[3], true)
+	end
+	api.util.pcdata, api.get_cache_var, api.sys.net.mac_hints = pcdata, get_cache_var, mac_hints
+end
 
 -- 在主页和访问控制里选中分流节点时先预览：显示它的规则，规则里已删除的节点照样列出；预览不改动配置
 do

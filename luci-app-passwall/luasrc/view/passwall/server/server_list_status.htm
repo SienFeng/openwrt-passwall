@@ -15,6 +15,7 @@ local sectiontype = self.sectiontype
 				id: id
 			},
 			function(x, result) {
+				if (!result) return;
 				_servers_status[result.index].setAttribute("style","font-weight:bold;");
 				_servers_status[result.index].setAttribute("color",result.status ? "green":"red");
 				_servers_status[result.index].innerHTML = (result.status ? '✓' : 'X');

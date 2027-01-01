@@ -6,8 +6,6 @@
 --	Copyright: copyright(c)2025–2027
 --	Description: Passwall(2) UI template
 
-local json = require "luci.jsonc"
-
 -- 读取值（keylist/vallist/group）
 local values = {}
 for i, key in pairs(self.keylist) do
@@ -61,7 +59,7 @@ local dropdown_data = {
 %>
 <script>
 window.dl_dropdown_data = window.dl_dropdown_data || {};
-window.dl_dropdown_data["<%=cbid%>"] = <%=json.stringify(dropdown_data)%>;
+window.dl_dropdown_data["<%=cbid%>"] = <%=self.map.api.to_js(dropdown_data)%>;
 </script>
 
 <div id="<%=cbid%>.main" class="dl-dropdown-container">

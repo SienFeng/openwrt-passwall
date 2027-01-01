@@ -50,7 +50,6 @@ e.width = "15%"
 
 e = s_server:option(DummyValue, "type", translate("Type"))
 e.width = "20%"
-e.rawhtml = true
 e.cfgvalue = function(t, n)
 	local str = ""
 	local type = m:get(n, "type") or ""

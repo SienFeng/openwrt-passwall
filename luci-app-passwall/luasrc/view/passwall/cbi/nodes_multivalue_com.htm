@@ -308,16 +308,8 @@
 		}
 	}
 
-	function mv_idSafe(id) {
-		return id
-			.trim()
-			.replace(/\s+/g, "-")
-			.replace(/[\x00-\x1F\x7F]/g, "");
-	}
-
 	// 折叠组
 	function mv_toggleGroup(opt, nodeList, searchInput, g) {
-		g = mv_idSafe(g);
 		const ul = document.getElementById("group-" + opt + "-" + g);
 		const arrow = document.getElementById("arrow-" + opt + "-" + g);
 		if (!ul) return;
@@ -435,8 +427,6 @@
 		if (!root) return;
 		// 遍历所有组
 		root.querySelectorAll(".group-items").forEach(function(ul) {
-			// 组名
-			const gname = ul.id.replace("group-" + opt + "-", "");
 			// 解析 Lua 注入的数据
 			const items    = JSON.parse(ul.dataset.items || "[]");
 			const selected = JSON.parse(ul.dataset.selected || "{}");

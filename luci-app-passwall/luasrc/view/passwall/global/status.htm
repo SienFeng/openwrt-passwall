@@ -298,6 +298,7 @@ https://github.com/pure-css/pure/blob/master/LICENSE.md
 						url : url
 					},
 					function(x, rv) {
+						rv = rv || {};
 						if (rv.ping_type && rv.ping_type == "curl") {
 							var use_time = rv.use_time;
 							if (use_time < 1000) {

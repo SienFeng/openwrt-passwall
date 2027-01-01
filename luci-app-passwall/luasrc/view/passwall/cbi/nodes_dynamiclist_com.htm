@@ -412,13 +412,6 @@
 		}
 	}
 
-	function dl_idSafe(id) {
-		return id
-			.trim()
-			.replace(/\s+/g, "-")
-			.replace(/[\x00-\x1F\x7F]/g, "");
-	}
-
 	// 更新组内选中计数
 	function dl_updateGroupCounts(cbid, listContainer, searchInput) {
 		const groups = listContainer.querySelectorAll(".dl-group");
@@ -493,7 +486,6 @@
 
 	// 切换单个组（点击组标题）
 	function dl_toggleGroup(listContainer, cbid, g) {
-		g = dl_idSafe(g);
 		const group = listContainer.querySelector(".dl-group[data-group='" + g + "']");
 		if (!group) return;
 		const ul = group.querySelector(".dl-group-list");
@@ -622,12 +614,12 @@
 	function dl_add_item(cbid, key, label) {
 		const container = document.getElementById(cbid + ".selected");
 		const hidden = document.getElementById(cbid + ".hidden");
-		if (container.querySelector(`[data-key="${key}"]`)) return;
+		if (container.querySelector(`[data-key="${CSS.escape(key)}"]`)) return;
 		const item = document.createElement("div");
 		item.className = "cbi-input-value cbi-input-select dl-dropdown-display dl-selected-item";
 		item.setAttribute("data-key", key);
 		item.innerHTML = `
-			<span class="dl-selected-label" style="cursor:grab;" title="${label}">${label}</span>
+			<span class="dl-selected-label" style="cursor:grab;" title="${dl_escape_html(label)}">${dl_escape_html(label)}</span>
 			<span class="dl-remove">×</span>
 		`;
 		item.querySelector(".dl-remove").onclick = function(){
@@ -675,7 +667,7 @@
 
 			data.ungrouped.forEach(item => {
 				html += `
-					<li data-key="${item.key}"
+					<li data-key="${dl_escape_html(item.key)}"
 						data-node-name="${dl_escape_html(item.label.toLowerCase())}"
 						class="list-item">
 						<span class="dl-item-label" style="margin-left:12px;">
@@ -688,23 +680,23 @@
 		}
 
 		// 分组项
-		data.group_order.forEach(gname => {
+		data.group_order.forEach((gname, index) => {
 			const items = data.groups[gname];
 
 			html += `
-			<div class="dl-group" data-group="${dl_idSafe(gname)}" style="margin-bottom:8px;">
-				<div class="dl-group-title" data-group-name="${dl_idSafe(gname)}">
-					<span class="dl-arrow-right" id="arrow-${cbid}-${dl_idSafe(gname)}"></span>
+			<div class="dl-group" data-group="${index}" style="margin-bottom:8px;">
+				<div class="dl-group-title">
+					<span class="dl-arrow-right" id="arrow-${cbid}-${index}"></span>
 					<b style="margin-left:6px;">${dl_escape_html(gname)}</b>
-					<span id="group-count-${cbid}-${dl_idSafe(gname)}"
+					<span id="group-count-${cbid}-${index}"
 						style="margin-left:8px;">(${items.length})</span>
 				</div>
-				<ul id="group-${cbid}-${dl_idSafe(gname)}" class="dl-group-list" style="display:none">
+				<ul id="group-${cbid}-${index}" class="dl-group-list" style="display:none">
 			`;
 
 			items.forEach(item => {
 				html += `
-				<li data-key="${item.key}"
+				<li data-key="${dl_escape_html(item.key)}"
 					data-node-name="${dl_escape_html(item.label.toLowerCase())}"
 					class="dl-group-item">
 					<span class="dl-item-label" title="${dl_escape_html(item.label)}">
@@ -731,7 +723,7 @@
 			while(li && li !== listContainer && !li.hasAttribute('data-key')) li = li.parentNode;
 			if(!li || li === listContainer) return;
 			const key = li.getAttribute('data-key') || "";
-			const text = li.querySelector(".dl-item-label")?.textContent || li.textContent || key;
+			const text = (li.querySelector(".dl-item-label")?.textContent || li.textContent || key).trim();
 			//改值
 			dl_add_item(cbid, key, text);
 			labelSpan.innerText = "<%=translate("-- Please choose --")%>";

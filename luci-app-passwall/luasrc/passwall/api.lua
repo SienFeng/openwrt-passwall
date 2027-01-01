@@ -433,6 +433,11 @@ function curl_auto(url, file, args)
 	return curl_logic(url, file, args)
 end
 
+-- 写进网页脚本的数据。名称里的 </script> 或 <!-- 会让后面的脚本失效，所以 < 用转义写法
+function to_js(data)
+	return (jsonc.stringify(data):gsub("<", "\\u003c"))
+end
+
 function url(...)
 	local url = string.format("admin/services/%s", appname)
 	local args = { ... }

@@ -56,6 +56,17 @@ function get_current_url() {
 	return window.location.origin + window.location.pathname;
 }
 
+// 节点名、分组名等写进 HTML 前都要转义，订阅里的名称可能带有标签和引号
+function pwEscape(value) {
+	return String(value == null ? "" : value).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
+}
+
+// 用 data 填写页面模板里的 {{名称}}，内容会转义；以 _html 结尾的已经是 HTML，原样写入。
+// 一次替换完，名称里带有 {{id}} 这样的文字也不会再被替换。
+function pwFill(id, data) {
+	return document.getElementById(id).innerHTML.replace(/\{\{(\w+)\}\}/g, (all, name) => name.endsWith("_html") ? data[name] : pwEscape(data[name]));
+}
+
 // 会改动设置、删除文件或执行动作的接口只接受带 token 的 POST，pwToken 由页面给出。
 // 旧版 LuCI 没有静态的 XHR.post()，实例的回调也没有解析好的 JSON，所以不用它。
 function pwPost(url, params, callback) {

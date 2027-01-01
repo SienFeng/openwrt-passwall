@@ -137,6 +137,7 @@ local sid = "@global[0]"
 					id: id
 				},
 				function(x, result) {
+					if (!result) return;
 					const socks = _status[i].querySelector('._socks');
 					const http = _status[i].querySelector('._http');
 					if (socks) {
@@ -316,7 +317,7 @@ local sid = "@global[0]"
 				if (!list) return;
 				const hasDns = Array.from(list.querySelectorAll('.item > input[type="hidden"]'))
 					.some(input => input.value.trim() !== "");
-				const text = hasDns ? <%=api.jsonc.stringify(translate("-- Please choose --"))%> : "<%:Auto%>";
+				const text = hasDns ? <%=api.to_js(translate("-- Please choose --"))%> : "<%:Auto%>";
 				const placeholder = list.querySelector(".add-item .cbi-dropdown > ul > li[placeholder]");
 				// 只修改空选项的提示文字，不添加 DNS 条目，也不改变正在输入的内容。
 				if (placeholder && placeholder.textContent !== text) {

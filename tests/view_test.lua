@@ -1,0 +1,186 @@
+-- 用法：在仓库根目录执行 lua5.1 tests/view_test.lua
+-- 节点名、分组名和备注来自订阅，可能带有引号、标签等字符。检查它们写进网页时都已转义，已选中的值也不会因此丢失
+package.path = "tests/?.lua;" .. package.path
+package.preload["luci.dispatcher"] = function() return { build_url = function(...) return "/" .. table.concat({ ... }, "/") end } end
+local H = require "harness"
+local api = require "luci.passwall.api"
+local VIEW = (os.getenv("PASSWALL_SRC") or "luci-app-passwall/luasrc") .. "/view/passwall/"
+local failed, total = 0, 0
+local function eq(name, got, want)
+	total = total + 1
+	if got ~= want then failed = failed + 1; print(("FAIL %s\n  got:  %s\n  want: %s"):format(name, tostring(got), tostring(want))) end
+end
+local function read(path)
+	local f = assert(io.open(path, "rb"))
+	local text = f:read("*a")
+	f:close()
+	return text
+end
+
+-- 与 LuCI 相同的转义
+local function pcdata(s) return (tostring(s):gsub("[&<>\"']", function(c) return "&#" .. c:byte() .. ";" end)) end
+local function decode(s) return (s:gsub("&#(%d+);", function(n) return string.char(n) end)) end
+api.util.pcdata = pcdata
+api.sys.exec = function() return "/usr/bin/core" end
+
+-- 把模板拆成文字和 <% %> 代码块，再按 LuCI 的规则转换成 Lua 代码执行，返回生成的网页
+local function compile(text)
+	local out, pos, strip = {}, 1, false
+	while true do
+		local from, to, body = text:find("<%%(.-)%%>", pos)
+		local s = text:sub(pos, (from or 0) - 1)
+		if strip then s = s:gsub("^%s+", "") end
+		if body and body:sub(1, 1) == "-" then s, body = s:gsub("%s+$", ""), body:sub(2) end
+		out[#out + 1] = ("write(%q)"):format(s)
+		if not from then return table.concat(out, "\n") end
+		strip = body:sub(-1) == "-"
+		if strip then body = body:sub(1, -2) end
+		local kind, rest = body:sub(1, 1), body:sub(2)
+		if kind == "=" then
+			out[#out + 1] = "write(tostring(" .. rest .. ' or ""))'
+		elseif kind == ":" then
+			out[#out + 1] = ("write(pcdata(translate(%q)))"):format(rest)
+		elseif kind ~= "+" and kind ~= "#" then
+			out[#out + 1] = body
+		end
+		pos = to + 1
+	end
+end
+local function render(file, env)
+	local out = {}
+	env.write = function(s) out[#out + 1] = s end
+	env.pcdata, env.resource, env.token = pcdata, "/luci-static/resources", "TOKEN"
+	env.translate = function(text) return text end
+	env.translatef = function(text, ...) return text:format(...) end
+	setfenv(assert(loadstring(compile(read(VIEW .. file)), "=" .. file)), setmetatable(env, { __index = _G }))()
+	return table.concat(out)
+end
+
+-- 依次是引号、脚本结束标记、标签、注释开头、页面模板的占位符和反斜杠
+local EVIL = [[O'Neil "x" </script><img src=x onerror=a()><!--<script>{{id}}\u12 &amp; ${b}]]
+local function escaped(name, html) eq(name .. "：名称没有原样写进网页", html:match(".?.?.?.?.?.?.?.?.?.?<img.?.?.?.?.?"), nil) end
+
+-- [[ 节点选择器 ]]
+local items = { { "n1", EVIL, "A B" }, { "n2", "second", "A-B" }, { "n3", "third", EVIL }, { "n4", "fourth", "" } }
+local function field(value, extra)
+	local self = { config = "passwall", option = "node", keylist = {}, vallist = {}, group = {}, map = { api = api, config = "passwall" }, cfgvalue = function() return value end }
+	for i, item in ipairs(items) do self.keylist[i], self.vallist[i], self.group[i] = item[1], item[2], item[3] end
+	for k, v in pairs(extra or {}) do self[k] = v end
+	return { self = self, section = "s1", cbid = "cbid.passwall.s1.node" }
+end
+local function attribute_values(html, attribute)
+	local values = {}
+	for _, value in html:gmatch("%s" .. attribute:gsub("%-", "%%-") .. "=([\"'])(.-)%1") do values[#values + 1] = decode(value) end
+	return values
+end
+
+-- 候选和已选中的节点放在标签属性里，由页面脚本读出来；读不出来的分组会丢掉已选中的成员
+local html = render("cbi/nodes_multivalue.htm", field({ "n1", "n3", "n4" }))
+local lists, selected, groups = attribute_values(html, "data-items"), attribute_values(html, "data-selected"), attribute_values(html, "data-group")
+for i, item in ipairs(items) do
+	eq("多选框第 " .. i .. " 组的候选完整", lists[i], H.encode({ { key = item[1], label = item[2], group = item[3] } }))
+	eq("多选框第 " .. i .. " 组的已选节点完整", selected[i], H.encode({ n1 = true, n3 = true, n4 = true }))
+	eq("多选框第 " .. i .. " 组的标识不含组名", groups[i], tostring(i))
+end
+eq("多选框的分组数量", #groups, #items)
+escaped("多选框", html)
+
+for file, variable in pairs({ nodes_listvalue = "lv", nodes_value = "v", nodes_dynamiclist = "dl" }) do
+	html = render("cbi/" .. file .. ".htm", field(file == "nodes_dynamiclist" and { "n1" } or "n1"))
+	escaped(file, html)
+	local script = html:match("<script>(.-)</script>")
+	local data = script:match(variable .. "_dropdown_data%[.-%] = (.-);\n") or ""
+	eq(file .. " 脚本里的数据完整", data:sub(-1), "}")
+	eq(file .. " 脚本里的名称还原后不变", (script:gsub("\\u003c", "<")):find(H.encode(EVIL), 1, true) ~= nil, true)
+	-- 保存的值也可能是手动输入的地址
+	escaped(file .. " 保存的值", render("cbi/" .. file .. ".htm", field((EVIL:gsub("%s", "")))))
+end
+
+-- [[ 其他由服务端写进网页的名称和设置 ]]
+H.load({
+	["@global[0]"] = { [".type"] = "global", node = "s" },
+	["@global_haproxy[0]"] = { [".type"] = "global_haproxy", balancing_enable = "1", console_port = EVIL },
+	["@global_other[0]"] = { [".type"] = "global_other", auto_detection_time = EVIL, show_node_info = EVIL },
+	s = { type = "Xray", protocol = "_shunt", remarks = "S" },
+	R1 = { [".type"] = "shunt_rules", remarks = EVIL },
+})
+local map = { api = api, config = "passwall",
+	get = function(_, id, option) return api.uci_get_c(id, option) end,
+	foreach = function(_, t, fn) api.uci_foreach_c(t, fn) end }
+for _, js_luci in ipairs({ false, true }) do
+	api.is_js_luci = function() return js_luci end
+	html = render("node_list/node_list.htm", { self = { map = map } })
+	escaped("节点列表", html)
+	eq("节点列表有设为规则节点的按钮", html:find('value="' .. pcdata(EVIL) .. '"', 1, true) ~= nil, true)
+	escaped("分流规则列表", render("rule/shunt_rule_list.htm", { self = { map = map } }))
+end
+escaped("负载均衡状态", render("haproxy/status.htm", { self = { map = map } }))
+eq("页面脚本的数据里没有标签", api.to_js({ EVIL }):find("<", 1, true), nil)
+
+-- [[ 逐个检查全部模板 ]]
+-- 可以原样写进网页的内容：由程序生成的编号、组件名和数量。其余的都要用 pcdata 或 api.to_js 转义
+local safe = {}
+for expression in ([[cbid|section|sid|config|appname|resource|token|section_id|section_type|sectiontype|tab_name|node_id|section_tag|title_tag|node|i|k|prefix
+	|g_selected|#items|selected_count|total_count|self.option|self.config|self.index|self.size|self.value|self.normal_ids|api.appname|map.redirect|v.name|v[".name"]
+	|self.cfgid or section|self.config.."-"..section.."-"..self.option|verify_option:cbid(verify_option.section.section)
+	|ss_type|trojan_type|vmess_type|vless_type|hysteria2_type|other_type]]):gmatch("[^|]+") do
+	safe[expression:match("^%s*(.-)%s*$")] = true
+end
+local escapes = { "pcdata", "api%.util%.pcdata", "api%.to_js", "map%.api%.to_js", "self%.map%.api%.to_js", "api%.url", "map%.api%.url", "translatef?", "attr", "ifattr" }
+local function is_safe(expression)
+	if safe[expression] then return true end
+	for _, name in ipairs(escapes) do
+		if expression:match("^" .. name .. "%b()$") then return true end
+	end
+	-- 由转义过的部分拼成
+	local left, right = expression:match("^(.-)%s*%.%.%s*(.*)$")
+	return left ~= nil and is_safe(left) and is_safe(right)
+end
+local files = io.popen("find " .. VIEW .. " -name '*.htm' | LC_ALL=C sort")
+local count = 0
+for path in files:lines() do
+	local file, text = path:sub(#VIEW + 1):gsub("^/+", ""), read(path)
+	count = count + 1
+	local unsafe = {}
+	for expression in text:gmatch("<%%%-?=(.-)%-?%%>") do
+		expression = expression:match("^%s*(.-)%s*$")
+		if not is_safe(expression) then unsafe[#unsafe + 1] = expression end
+	end
+	eq(file .. " 写进网页的内容都已转义", table.concat(unsafe, "  "), "")
+	eq(file .. " 不使用浏览器传来的网址", text:find("REQUEST_URI", 1, true), nil)
+	eq(file .. " 不执行返回的内容", text:find("eval(", 1, true), nil)
+	-- 页面模板在事件属性里只能用编号：浏览器先还原实体再执行，转义过的名称仍会变成代码
+	for event in text:gmatch('%son%l+="([^"]*{{[^"]*)"') do
+		eq(file .. " 事件属性里只有编号：" .. event, (event:gsub("{{id}}", "")):find("{{", 1, true), nil)
+	end
+end
+files:close()
+eq("检查到全部模板", count > 40, true)
+
+-- 页面脚本拼接 HTML 时，名称、地址等都要经过转义函数
+local parts = { escaped = true, id = true, table_html = true, ["group_nodes[group].length"] = true, ["group_shunt_rules[group].length"] = true }
+for _, file in ipairs({ "node_list/node_list.htm", "rule/shunt_rule_list.htm" }) do
+	local checked, text = 0, read(VIEW .. file)
+	for line in (text:match("function get_remarks_name.*") or text:match("function loadNodeList.*")):gmatch("[^\n]+") do
+		line = line:gsub("pwEscape%b()", "escaped")
+		for expression in line:gmatch("[\"']%s*%+%s*([^\"'+]-)%s*%+%s*%f[\"']") do
+			if line:find("<", 1, true) or line:find('="', 1, true) then
+				checked = checked + 1
+				eq(file .. " 拼接的内容已转义：" .. expression, parts[expression], true)
+			end
+		end
+	end
+	eq(file .. " 检查到拼接网页的代码", checked > 2, true)
+end
+for _, file in ipairs({ "nodes_listvalue_com", "nodes_value_com", "nodes_dynamiclist_com" }) do
+	local text = read(VIEW .. "cbi/" .. file .. ".htm")
+	-- 生成候选列表和已选项的模板字符串
+	for markup in text:gmatch("`([^`]*<%a[^`]*)`") do
+		for expression in markup:gmatch("%${(.-)}") do
+			eq(file .. " 拼接的内容已转义：" .. expression, expression:match("^%l+_escape_html%b()$") ~= nil or ({ cbid = 1, index = 1, ["items.length"] = 1, liStyle = 1, spanStyle = 1 })[expression] == 1, true)
+		end
+	end
+end
+
+print(("view_test: %d 项，失败 %d"):format(total, failed))
+os.exit(failed == 0 and 0 or 1)

@@ -20,9 +20,9 @@ local current_node = self.section.val
 -%>
 <script src="<%=resource%>/view/<%=api.appname%>/qrcode.min.js"></script>
 <script type="text/javascript">//<![CDATA[
-	let has_singbox = "<%=has_singbox%>"
-	let has_xray = "<%=has_xray%>"
-	let has_hysteria2 = "<%=has_hysteria2%>"
+	let has_singbox = <%=api.to_js(has_singbox or "")%>
+	let has_xray = <%=api.to_js(has_xray or "")%>
+	let has_hysteria2 = <%=api.to_js(has_hysteria2 or "")%>
 	let ss_type = "<%=ss_type%>"
 	let trojan_type = "<%=trojan_type%>"
 	let vmess_type = "<%=vmess_type%>"

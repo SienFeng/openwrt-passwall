@@ -10,7 +10,7 @@ end
 	//<![CDATA[
 	(() => {
 		// 只传节点 ID，避免备注等内容在 JS 字符串中被二次转义。
-		const shuntIds = <%=self.map.api.jsonc.stringify(shunt_ids)%>;
+		const shuntIds = <%=self.map.api.to_js(shunt_ids)%>;
 		const nodeId = "<%=verify_option:cbid(verify_option.section.section)%>";
 		// 使用捕获阶段监听，兼容 CBI 因依赖关系移除或重新创建选择框。
 		document.addEventListener("change", (e) => {

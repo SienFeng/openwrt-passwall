@@ -184,7 +184,7 @@ o.cfgvalue = function(self, section)
 	if shunt_rules[section].id == ".default" then
 		return string.format('<font style="color: red">%s</font>', shunt_rules[section].remarks)
 	else
-		return string.format('<a href="%s" target="_blank">%s</a>', api.url("shunt_rules", shunt_rules[section].id), shunt_rules[section].remarks)
+		return string.format('<a href="%s" target="_blank">%s</a>', api.url("shunt_rules", shunt_rules[section].id), api.util.pcdata(shunt_rules[section].remarks))
 	end
 end
 
@@ -263,4 +263,4 @@ for _, rule in ipairs(shunt_rules) do
 	if id then normal_ids[id] = true end
 	if front then api.add_deleted_node(proxy_tag_node, saved, rule._proxy_tag_option) end
 end
-shunt_template.normal_ids = api.jsonc.stringify(normal_ids)
+shunt_template.normal_ids = api.to_js(normal_ids)

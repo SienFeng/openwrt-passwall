@@ -83,6 +83,7 @@ local api = map.api
 		textarea.textContent = "";
 		fetch('<%= api.url("geo_view") %>?action=' + action + '&value=' + encodeURIComponent(value))
 			.then(response => response.text())
+			.catch(() => "<%:Network Error%>")
 			.then(data => {
 				textarea.textContent = data;
 				lookup_btn.disabled = false;

@@ -920,7 +920,7 @@ o.cfgvalue = function(_, n)
 	if current_node then
 		local node = m:get(current_node)
 		if node then
-			return (api.get_node_remarks(node) or ""):gsub("(：)%[", "%1<br>[")
+			return (api.util.pcdata(api.get_node_remarks(node)):gsub("(：)%[", "%1<br>["))
 		end
 	end
 end
@@ -928,8 +928,8 @@ end
 o = s2:option(DummyValue, "port_status", translate("Port Status"))
 o.rawhtml = true
 o.cfgvalue = function(t, n)
-	local socks = m:get(n, "port") or "0"
-	local http = m:get(n, "http_port") or "0"
+	local socks = api.util.pcdata(m:get(n, "port") or "0")
+	local http = api.util.pcdata(m:get(n, "http_port") or "0")
 	return string.format([[
 	<div class="_socks_status" socks_id="%s">
 		<span class="_socks"></span> SOCKS: %s

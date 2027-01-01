@@ -102,14 +102,14 @@ local dropdown_data = {
 %>
 <script>
 (function() {
-	const appname = <%=json.stringify(api.appname)%>;
+	const appname = <%=api.to_js(api.appname)%>;
 	window.lv_groups_pool = window.lv_groups_pool || Object.create(null);
 	const pool = window.lv_groups_pool[appname] || (window.lv_groups_pool[appname] = Object.create(null));
 <% if next(new_groups) then %>
-	Object.assign(pool, <%=json.stringify(new_groups)%>);
+	Object.assign(pool, <%=api.to_js(new_groups)%>);
 <% end %>
 	window.lv_dropdown_data = window.lv_dropdown_data || {};
-	window.lv_dropdown_data[<%=json.stringify(cbid)%>] = <%=json.stringify(dropdown_data)%>;
+	window.lv_dropdown_data[<%=api.to_js(cbid)%>] = <%=api.to_js(dropdown_data)%>;
 })();
 </script>
 
@@ -117,7 +117,7 @@ local dropdown_data = {
 	<!-- 隐藏 select（保存实际配置值） -->
 	<div style="display:none !important;">
 		<select id="<%=cbid%>" name="<%=cbid%>" class="cbi-input-select" data-update="change" style="display:none !important;">
-			<option value="<%=current_key%>" selected="selected">placeholder</option>
+			<option value="<%=pcdata(current_key)%>" selected="selected">placeholder</option>
 		</select>
 	</div>
 	<!-- 模拟 ListValue 控件外观 -->

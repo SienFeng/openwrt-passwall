@@ -181,14 +181,14 @@ table td, .table .td {
 		}
 	}
 
-	function row_top(btn, group) {
+	function row_top(btn) {
 		const row = btn.closest("tr");
 		if (!row) return;
 		const parent = row.parentNode;
 		let firstDataRow = parent.querySelector("tr:not(.cbi-section-table-titles)");
 		if (firstDataRow && firstDataRow !== row) {
 			parent.insertBefore(row, firstDataRow);
-			set_order(group);
+			set_order(row.closest("table").dataset.group);
 		}
 	}
 
@@ -232,7 +232,7 @@ table td, .table .td {
 	// List drag and rearrange
 	function initSortableForTable(table) {
 		if (!table) return null;
-		let group = table.id.replace("cbi-<%=appname%>-shunt_rules-", "").replace("-table", "")
+		let group = table.dataset.group;
 		var root = table.querySelector('tbody') || table;
 		if (root._sortable_initialized) return root._sortable_instance;
 		root._sortable_initialized = true;
@@ -283,23 +283,18 @@ table td, .table .td {
 		}
 	}
 
-	function escape_html(s) {
-		return s.replace(/[&<>"']/g, c => ({
-			"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
-		}[c]));
-	}
 </script>
 
 
 <script type="text/template" id="shunt_rules-table-template">
 	<<%=section_tag%> class="cbi-section cbi-tblsection" id="cbi-<%=appname%>-shunt_rules-{{group}}-fieldset">
-		<table class="table cbi-section-table" id="cbi-<%=appname%>-shunt_rules-{{group}}-table" style="">
+		<table class="table cbi-section-table" id="cbi-<%=appname%>-shunt_rules-{{group}}-table" data-group="{{group}}">
 			<tr class="tr cbi-section-table-titles anonymous">
 				<th class="th cbi-section-table-cell" style="width:30%">ID</th>
 				<th class="th cbi-section-table-cell" style="width:30%"><%:Remarks%></th>
 				<th class="th cbi-section-table-cell cbi-section-actions"></th>
 			</tr>
-			{{shunt_rule-tr}}
+			{{rows_html}}
 		</table>
 		<input type="hidden" name="group.order.{{group}}">
 		<div class="cbi-section-create cbi-tblsection-create">
@@ -315,7 +310,7 @@ table td, .table .td {
 		<td class="td cbi-value-field">{{remarks}}</td>
 		<td class="td cbi-section-table-cell nowrap cbi-section-actions td-actions">
 			<div class="shunt_rule-wrapper">
-				<input class="btn cbi-button cbi-button-edit" type="button" value="<%:To Top%>" onclick="row_top(this, '{{group}}')" title="<%:To Top%>"/>
+				<input class="btn cbi-button cbi-button-edit" type="button" value="<%:To Top%>" onclick="row_top(this)" title="<%:To Top%>"/>
 				<input class="btn cbi-button cbi-button-edit" type="button" value="<%:Edit%>" onclick="toPage('edit', '{{id}}')" alt="<%:Edit%>" title="<%:Edit%>">
 				<input class="btn cbi-button cbi-button-remove" type="button" value="<%:Delete%>" onclick="toPage('del', '{{id}}')" alt="<%:Delete%>" title="<%:Delete%>">
 				<span class="drag-handle center" title="<%:Drag to reorder%>">⠿</span>
@@ -333,9 +328,13 @@ table td, .table .td {
 <script type="text/javascript">
 	function loadNodeList() {
 		XHR.get('<%=api.url("get_shunt_rules")%>', null, function(x, result) {
+			if (!result) {
+				document.getElementById("shunt_rule_list").textContent = "<%:Network Error%>";
+				return;
+			}
 			var shunt_rule_list = result
 
-			var group_shunt_rules = {}
+			var group_shunt_rules = Object.create(null)
 			if (shunt_rule_list.length > 0) {
 				for (let i = 0; i < shunt_rule_list.length; i++) {
 					let _shunt_rule = shunt_rule_list[i]
@@ -353,8 +352,6 @@ table td, .table .td {
 
 			var tab_ul_li_html = '';
 			var tab_content_html = '';
-			var shunt_rules_table_template = document.getElementById("shunt_rules-table-template");
-			var shunt_rule_template = document.getElementById("shunt_rule-tr-template");
 			var default_group = null
 			for (let group in group_shunt_rules) {
 				if (default_group == null)
@@ -362,23 +359,12 @@ table td, .table .td {
 
 				var table_html = "";
 				if (true) {
-					var new_shunt_rules_table_dom = shunt_rules_table_template.cloneNode(true);
-					var _html = new_shunt_rules_table_dom.innerHTML;
-					_html = _html.split("{{group}}").join(group);
 					var shunt_rule_tr_html = "";
 					for (var i = 0; i < group_shunt_rules[group].length; i++) {
 						let o = group_shunt_rules[group][i]
-						var newDom = shunt_rule_template.cloneNode(true);
-						newDom.classList.add("cbi-rowstyle-" + (i % 2 + 1));
-						var innerHTML = newDom.innerHTML;
-						innerHTML = innerHTML.split("{{id}}").join(o[".name"]);
-						innerHTML = innerHTML.split("{{group}}").join(o["group"] || "");
-						innerHTML = innerHTML.split("{{remarks}}").join(o["remarks"] || "");
-
-						shunt_rule_tr_html += innerHTML
+						shunt_rule_tr_html += pwFill("shunt_rule-tr-template", { id: o[".name"], remarks: o["remarks"] });
 					}
-					_html = _html.split("{{shunt_rule-tr}}").join(shunt_rule_tr_html);
-					table_html = _html;
+					table_html = pwFill("shunt_rules-table-template", { group: group, rows_html: shunt_rule_tr_html });
 				}
 
 				var group_name = group
@@ -387,11 +373,11 @@ table td, .table .td {
 				}
 
 				tab_ul_li_html +=
-					'<li group_name="' + group + '" id="tab.<%=appname%>.shunt_rules.' + group + '" class="cbi-tab">' +
-						'<a onclick="this.blur(); return cbi_t_switch(\'<%=appname%>.shunt_rules\', \'' + group + '\')" href="<%=REQUEST_URI%>?tab.<%=appname%>.shunt_rules=' + group + '">' + escape_html(group_name) + " | " + "<font style='color: red'>" + group_shunt_rules[group].length + '</font></a>' +
+					'<li group_name="' + pwEscape(group) + '" id="tab.<%=appname%>.shunt_rules.' + pwEscape(group) + '" class="cbi-tab">' +
+						'<a onclick="this.blur(); return cbi_t_switch(\'<%=appname%>.shunt_rules\', this.parentNode.getAttribute(\'group_name\'))" href="?tab.<%=appname%>.shunt_rules=' + pwEscape(encodeURIComponent(group)) + '">' + pwEscape(group_name) + " | " + "<font style='color: red'>" + group_shunt_rules[group].length + '</font></a>' +
 					'</li>'
 				tab_content_html +=
-					'<div class="cbi-tabcontainer" id="container.<%=appname%>.shunt_rules.' + group + '" style="display: none;">' +
+					'<div class="cbi-tabcontainer" id="container.<%=appname%>.shunt_rules.' + pwEscape(group) + '" style="display: none;">' +
 					'' + table_html +
 					'</div>'
 			}

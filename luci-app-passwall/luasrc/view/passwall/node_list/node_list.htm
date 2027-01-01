@@ -568,8 +568,8 @@ table td, .table .td {
 
 <script type="text/javascript">
 	//<![CDATA[
-	let auto_detection_time = "<%=map:get("@global_other[0]", "auto_detection_time") or "0"%>"
-	let show_node_info = "<%=map:get("@global_other[0]", "show_node_info") or "0"%>"
+	let auto_detection_time = <%=api.to_js(map:get("@global_other[0]", "auto_detection_time") or "0")%>;
+	let show_node_info = <%=api.to_js(map:get("@global_other[0]", "show_node_info") or "0")%>;
 
 	var ajax = {
 		list: [],
@@ -592,7 +592,7 @@ table td, .table .td {
 					var json = null;
 					if (xhr.getResponseHeader("Content-Type") == "application/json") {
 						try {
-							json = eval('(' + xhr.responseText + ')');
+							json = JSON.parse(xhr.responseText);
 						}
 						catch(e) {
 							json = null;
@@ -649,15 +649,13 @@ table td, .table .td {
 				});
 				break;
 			case "row_top":
-				let btn = a.btn;
-				let group = a.group;
-				const row = btn.closest("tr");
+				const row = a.btn.closest("tr");
 				if (!row) return;
 				const parent = row.parentNode;
 				let firstDataRow = parent.querySelector("tr:not(.cbi-section-table-titles)");
 				if (firstDataRow && firstDataRow !== row) {
 					parent.insertBefore(row, firstDataRow);
-					set_order(group);
+					set_order(row.closest("table").dataset.group);
 				}
 				break;
 			case "del_all":
@@ -854,7 +852,7 @@ table td, .table .td {
 	function get_now_use_node() {
 		XHR.get('<%=api.url("get_now_use_node")%>', null,
 			function(x, result) {
-				var id = result["global"];
+				var id = result && result["global"];
 				if (id) {
 					var dom = document.getElementById("cbi-<%=appname%>-" + id);
 					if (dom) {
@@ -1074,7 +1072,7 @@ table td, .table .td {
 	//列表拖动重排
 	function initSortableForTable(table) {
 		if (!table) return null;
-		let group = table.id.replace("cbi-<%=appname%>-nodes-", "").replace("-table", "")
+		let group = table.dataset.group;
 		var root = table.querySelector('tbody') || table;
 		if (root._sortable_initialized) return root._sortable_instance;
 		root._sortable_initialized = true;
@@ -1125,11 +1123,6 @@ table td, .table .td {
 		}
 	}
 
-	function escape_html(s) {
-		return s.replace(/[&<>"']/g, c => ({
-			"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
-		}[c]));
-	}
 </script>
 
 <script type="text/javascript">
@@ -1422,12 +1415,12 @@ table td, .table .td {
 	<input class="btn cbi-button cbi-button-edit" type="button" onclick="reassign_group_div.open()" value="<%:Reassign Group%>" />
 	<button class="btn cbi-button cbi-button-apply" type="submit" name="cbi.apply" value="1"><%:Save & Apply%></button>
 	<!--<input class="btn cbi-button cbi-button-save" type="submit" name="cbi.save" value="<%:Save%>" />-->
-	<!--<input class="btn cbi-button cbi-button-reset" type="button" value="<%:Reset%>" onclick="location.href='<%=REQUEST_URI%>'" />-->
+
 </div>
 
 <script type="text/template" id="nodes-table-template">
 	<<%=section_tag%> class="cbi-section cbi-tblsection" id="cbi-<%=appname%>-nodes-{{group}}-fieldset">
-		<table class="table cbi-section-table" id="cbi-<%=appname%>-nodes-{{group}}-table" style="">
+		<table class="table cbi-section-table" id="cbi-<%=appname%>-nodes-{{group}}-table" data-group="{{group}}">
 			<tr class="tr cbi-section-table-titles anonymous">
 				<th class="th cbi-section-table-cell" style="width:20px">
 					<input class="cbi-input-checkbox nodes_select_all" type="checkbox" onclick="checked_all_node(this)" title="<%:Select all%>"/>
@@ -1438,7 +1431,7 @@ table td, .table .td {
 				<th class="th cbi-section-table-cell" style="width:8%"><%:URL Test%></th>
 				<th class="th cbi-section-table-cell cbi-section-actions"></th>
 			</tr>
-			{{node-tr}}
+			{{rows_html}}
 		</table>
 		<input type="hidden" name="group.order.{{group}}">
 		<div class="cbi-section-create cbi-tblsection-create">
@@ -1455,14 +1448,14 @@ table td, .table .td {
 		<td class="td cbi-value-field pw-checkbox">
 			<input class="cbi-input-checkbox nodes_select" type="checkbox" cbid="{{id}}" onclick="update_select_state()"/>
 		</td>
-		<td class="td cbi-value-field pw-remark">{{remarks}}</td>
-		<td class="td cbi-value-field pw-ping">{{ping}}</td>
-		<td class="td cbi-value-field pw-tcping">{{tcping}}</td>
-		<td class="td cbi-value-field pw-urltest">{{url_test}}</td>
+		<td class="td cbi-value-field pw-remark">{{remarks_html}}</td>
+		<td class="td cbi-value-field pw-ping">{{ping_html}}</td>
+		<td class="td cbi-value-field pw-tcping">{{tcping_html}}</td>
+		<td class="td cbi-value-field pw-urltest">{{url_test_html}}</td>
 		<td class="td cbi-section-table-cell nowrap cbi-section-actions pw-actions">
 			<div class="node-wrapper">
-				<input class="btn cbi-button cbi-button-edit" type="button" value="<%:To Top%>" onclick="node_action('row_top', null, {btn:this, group:'{{group}}'})" title="<%:To Top%>"/>
-				<input class="btn cbi-button cbi-button-apply" type="button" value="<%:Use%>" id="apply_{{id}}" onclick="set_node_div.open('{{id}}','{{protocol}}')"/>
+				<input class="btn cbi-button cbi-button-edit" type="button" value="<%:To Top%>" onclick="node_action('row_top', null, {btn:this})" title="<%:To Top%>"/>
+				<input class="btn cbi-button cbi-button-apply" type="button" value="<%:Use%>" id="apply_{{id}}" data-protocol="{{protocol}}" onclick="set_node_div.open('{{id}}', this.dataset.protocol)"/>
 				<input class="btn cbi-button cbi-button-add" type="button" value="<%:Copy%>" onclick="node_action('copy', '{{id}}')"/>
 				<input class="btn cbi-button cbi-button-edit" type="button" value="<%:Edit%>" onclick="node_action('edit', '{{id}}')" alt="<%:Edit%>" title="<%:Edit%>">
 				<input class="btn cbi-button cbi-button-remove" type="button" value="<%:Delete%>" onclick="node_action('del', '{{id}}')" alt="<%:Delete%>" title="<%:Delete%>">
@@ -1507,7 +1500,7 @@ table td, .table .td {
 		let str = "";
 		let remarks = o["remarks"] || "";
 		let type = o["type"] || "";
-		str += "<input type='hidden' id='cbid.<%=appname%>." + o[".name"] + ".type' value='" + type + "'/>";
+		str += "<input type='hidden' id='cbid.<%=appname%>." + pwEscape(o[".name"]) + ".type' value='" + pwEscape(type) + "'/>";
 		if (type == "sing-box" || type == "Xray") {
 			let protocol = o["protocol"]
 			let p = "";
@@ -1547,27 +1540,23 @@ table td, .table .td {
 			}
 			type += " " + p;
 		}
-		let address = o["address"] || "";
-		let port = o["port"] || "";
-		let port_s = "";
-		if (port != "") {
-			port_s = port;
-		} else {
-			port_s = o["hysteria_hop"] || o["hysteria2_hop"];
-		}
 		if ((o.type === "Hysteria2" || o.protocol === 'hysteria2') && o.hysteria2_realms) {
-			str += type + " Realm：" + remarks;
+			str += pwEscape(type + " Realm：" + remarks);
 		} else {
-			str += type + "：" + remarks;
+			str += pwEscape(type + "：" + remarks);
 		}
 		return str;
 	}
 
 	function loadNodeList() {
 		XHR.get('<%=api.url("get_node")%>', null, function(x, result) {
+			if (!result) {
+				document.getElementById("node_list").textContent = "<%:Network Error%>";
+				return;
+			}
 			var node_list = result
 
-			var group_nodes = {}
+			var group_nodes = Object.create(null)
 			for (let i = 0; i < node_list.length; i++) {
 				let _node = node_list[i]
 				if (!_node.group || _node.group === "") {
@@ -1581,8 +1570,6 @@ table td, .table .td {
 
 			var tab_ul_li_html = ''
 			var tab_content_html = ''
-			var nodes_table_template = document.getElementById("nodes-table-template");
-			var node_template = document.getElementById("node-tr-template");
 			var default_group = null
 			for (let group in group_nodes) {
 				if (default_group == null)
@@ -1591,33 +1578,27 @@ table td, .table .td {
 				var table_html = "";
 				if (true) {
 					//Node List
-					var new_nodes_table_dom = nodes_table_template.cloneNode(true);
-					var _html = new_nodes_table_dom.innerHTML;
-					_html = _html.split("{{group}}").join(group);
 					var node_tr_html = "";
 					for (var i = 0; i < group_nodes[group].length; i++) {
 						let o = group_nodes[group][i]
 						let _port = o["port"] || o["hysteria_hop"] || o["hysteria2_hop"];
-						var newDom = node_template.cloneNode(true);
-						newDom.classList.add("cbi-rowstyle-" + (i % 2 + 1));
-						var innerHTML = newDom.innerHTML;
+						const id = pwEscape(o[".name"]);
+						let ping_html, tcping_html, url_test_html;
 						if (auto_detection_time != "icmp" && o["address"]) {
-							innerHTML = innerHTML.split("{{ping}}").join('<span class="ping"><a href="javascript:void(0)" onclick="javascript:ping_node(\'{{id}}\', this, \'icmp\')"><%:Test%></a></span>');
+							ping_html = '<span class="ping"><a href="javascript:void(0)" onclick="javascript:ping_node(\'' + id + '\', this, \'icmp\')"><%:Test%></a></span>';
 						} else {
-							innerHTML = innerHTML.split("{{ping}}").join('<span class="ping_value" cbiid="{{id}}"><a href="javascript:void(0)" style="color:inherit">---</a></span>');
+							ping_html = '<span class="ping_value" cbiid="' + id + '"><a href="javascript:void(0)" style="color:inherit">---</a></span>';
 						}
 						if (auto_detection_time != "tcping" && o["address"] && o["port"]) {
-							innerHTML = innerHTML.split("{{tcping}}").join('<span class="ping"><a href="javascript:void(0)" onclick="javascript:ping_node(\'{{id}}\', this, \'tcping\')"><%:Test%></a></span>');
+							tcping_html = '<span class="ping"><a href="javascript:void(0)" onclick="javascript:ping_node(\'' + id + '\', this, \'tcping\')"><%:Test%></a></span>';
 						} else {
-							innerHTML = innerHTML.split("{{tcping}}").join('<span class="tcping_value" cbiid="{{id}}"><a href="javascript:void(0)" style="color:inherit">---</a></span>');
+							tcping_html = '<span class="tcping_value" cbiid="' + id + '"><a href="javascript:void(0)" style="color:inherit">---</a></span>';
 						}
 						if (o["address"] && _port) {
-							innerHTML = innerHTML.split("{{url_test}}").join('<span class="ping"><a href="javascript:void(0)" onclick="javascript:urltest_node(\'{{id}}\', this)" title="<%:HTTP request latency, for reference only%>"><%:Test%></a></span>');
+							url_test_html = '<span class="ping"><a href="javascript:void(0)" onclick="javascript:urltest_node(\'' + id + '\', this)" title="<%:HTTP request latency, for reference only%>"><%:Test%></a></span>';
 						} else {
-							innerHTML = innerHTML.split("{{url_test}}").join('<span class="ping" cbiid="{{id}}">---</span>');
+							url_test_html = '<span class="ping" cbiid="' + id + '">---</span>';
 						}
-						innerHTML = innerHTML.split("{{id}}").join(o[".name"]);
-						innerHTML = innerHTML.split("{{group}}").join(o["group"] || "");
 						let node_remarks = get_remarks_name(o);
 						if (show_node_info == "1") {
 							if (_port) _port = _port.replace(/:/g, '-');
@@ -1625,19 +1606,16 @@ table td, .table .td {
 								let _address = o["address"]
 								if (o["full_address"])
 									_address = o["full_address"]
-								node_remarks += "<br>" + _address + ":" + _port
+								node_remarks += "<br>" + pwEscape(_address + ":" + _port)
 							}
 						}
-						innerHTML = innerHTML.split("{{remarks}}").join(node_remarks);
-						innerHTML = innerHTML.split("{{remarks_val}}").join(o["remarks"]);
-						innerHTML = innerHTML.split("{{address_val}}").join(o["address"] || "");
-						innerHTML = innerHTML.split("{{port_val}}").join(o["port"] || "");
-						innerHTML = innerHTML.split("{{protocol}}").join(o["protocol"] || "");
-
-						node_tr_html += innerHTML
+						node_tr_html += pwFill("node-tr-template", {
+							id: o[".name"], protocol: o["protocol"],
+							remarks_val: o["remarks"], address_val: o["address"], port_val: o["port"],
+							remarks_html: node_remarks, ping_html, tcping_html, url_test_html
+						});
 					}
-					_html = _html.split("{{node-tr}}").join(node_tr_html);
-					table_html = _html;
+					table_html = pwFill("nodes-table-template", { group: group, rows_html: node_tr_html });
 				}
 
 				var group_name = group
@@ -1646,11 +1624,11 @@ table td, .table .td {
 				}
 
 				tab_ul_li_html +=
-					'<li group_name="' + group + '" id="tab.<%=appname%>.nodes.' + group + '" class="cbi-tab">' +
-						'<a onclick="this.blur(); return cbi_t_switch(\'<%=appname%>.nodes\', \'' + group + '\')" href="<%=REQUEST_URI%>?tab.<%=appname%>.nodes=' + group + '">' + escape_html(group_name) + " | " + "<font style='color: red'>" + group_nodes[group].length + '</font></a>' +
+					'<li group_name="' + pwEscape(group) + '" id="tab.<%=appname%>.nodes.' + pwEscape(group) + '" class="cbi-tab">' +
+						'<a onclick="this.blur(); return cbi_t_switch(\'<%=appname%>.nodes\', this.parentNode.getAttribute(\'group_name\'))" href="?tab.<%=appname%>.nodes=' + pwEscape(encodeURIComponent(group)) + '">' + pwEscape(group_name) + " | " + "<font style='color: red'>" + group_nodes[group].length + '</font></a>' +
 					'</li>'
 				tab_content_html +=
-					'<div class="cbi-tabcontainer" id="container.<%=appname%>.nodes.' + group + '" style="display: none;">' +
+					'<div class="cbi-tabcontainer" id="container.<%=appname%>.nodes.' + pwEscape(group) + '" style="display: none;">' +
 					'' + table_html +
 					'</div>'
 			}
@@ -1869,7 +1847,7 @@ table td, .table .td {
 				<div class="cbi-section-descr" style="text-align: left;"><a><%:Set as the routing rule node:%></a></div>
 				<div class="pw-set-node-buttons">
 				<% for i, v in ipairs(shunt_rule_list) do %>
-					<input class="btn cbi-button cbi-button-edit" type="button" onclick="set_node_div.set('<%=node%>', '<%=v[".name"]%>')" value="<%=v.remarks%>" />
+					<input class="btn cbi-button cbi-button-edit" type="button" onclick="set_node_div.set('<%=node%>', '<%=v[".name"]%>')" value="<%=pcdata(v.remarks)%>" />
 				<% end %>
 				</div>
 			</div>
