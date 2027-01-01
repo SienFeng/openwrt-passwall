@@ -132,6 +132,12 @@ for _, version in ipairs({ "26.12.26", "26.12.26-1", "26.12.26-100" }) do
 	list = { release("26.12.26-101") }
 	eq("已装 " .. version .. " 时发现更新", api.to_check_self().has_update, true)
 end
+-- 日期版本：官方旧版、自行编译、前一天、当天前一个都要识别到更新，同一版本和更早的版本不算
+for _, case in ipairs({ { "26.1.1-r1", true }, { "26.12.26-r100", true }, { "27.01.01-r001", true }, { "27.01.09-r012", true }, { "27.01.10-r001", false }, { "27.01.10-r002", false }, { "27.02.01-r001", false } }) do
+	api.get_version = function() return case[1] end
+	list = { release("27.01.10-001") }
+	eq("已装 " .. case[1] .. " 时检查 27.01.10-001", api.to_check_self().has_update, case[2])
+end
 api.get_version = function() return "26.12.26-101" end
 
 -- GitHub 代理：清单先直接向 GitHub 取，连不上才用代理

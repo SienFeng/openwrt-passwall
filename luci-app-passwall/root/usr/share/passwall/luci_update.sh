@@ -49,7 +49,7 @@ backup_config() {
 	ls "$backup_dir"/*.tar.gz | sort -r | sed '1,3d' | while read -r f; do rm -f "$f"; done
 }
 
-# 已安装的版本，写法与发布版本一致（26.12.26-r101 → 26.12.26-101）。
+# 已安装的版本，写法与发布版本一致（27.01.01-r001 → 27.01.01-001）。
 # opkg 正被别的程序使用时查询会失败，稍后重试，否则已经装好也会被当作失败
 installed_version() { # 包名
 	local output try=0

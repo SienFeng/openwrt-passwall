@@ -138,6 +138,7 @@ languages=zh-cn
 # 核对实际装上的版本
 old=26.12.26-r101
 check "旧 apk 换版本" '{"code":0}' "$(run apk 26.12.26-r102)"
+check "换成日期版本（apk）" '{"code":0}' "$(run apk 27.01.01-r001)"
 check "旧 apk 不能重装同一版本" '{"code":4}' "$(run apk 26.12.26-r101 1)"
 echo 25.12.1 > "$T/apk"
 check "apk 帮助里没有写但支持重装" '{"code":0}' "$(run apk 26.12.26-r101 1)"

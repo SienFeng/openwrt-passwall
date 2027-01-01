@@ -24,7 +24,7 @@ def has_version(name, data, package, version):
 
 def check(version, files):
     """返回问题列表；files 为文件名到内容的映射"""
-    # 发布版本 26.12.26-101 在安装包内写作 26.12.26-r101
+    # 发布版本 27.01.01-001 在安装包内写作 27.01.01-r001
     version = version.replace("-", "-r")
     errors = []
     for package in PACKAGES:

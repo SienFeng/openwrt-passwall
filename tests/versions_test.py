@@ -68,9 +68,29 @@ for make, name in ((ipk, "{}_26.12.26-r101_all.ipk"), (apk, "{}-26.12.26-r101.ap
     for missing in (APP, I18N, I18N_TW):
         assert len(check("26.12.26-101", {n: data for n, data in files().items() if n != name.format(missing)})) == 1, missing
 
-# 源码里的修订号：比上游发布的 1 大，比本仓库发布的第一个（101）小，自行编译后仍能更新到正式发布
+# 源码里的修订号：比上游发布的 1 大，用来认出自行编译的版本
 makefile = open("luci-app-passwall/Makefile", encoding="utf-8").read()
 assert re.findall(r"^PKG_RELEASE:=(\d+)$", makefile, re.M) == ["100"]
-# 发布脚本用同样的写法读取上游版本号，只能有一行
+# 发布时用同样的写法改成日期版本，只能有一行
 assert len(re.findall(r"^PKG_VERSION:=(.*)$", makefile, re.M)) == 1
+# 发布版本号：年.月.日-当天编号，总是比已有的大，不受上游标签影响
+from next_version import next_version
+UPSTREAM = ["26.12.26-1", "25.9.19-1", "24.11.18-5", "4.66-8", "27.1.1-1"]
+for date, tags, expected in (
+    ("27.01.01", [], "27.01.01-001"), ("27.01.01", UPSTREAM, "27.01.01-001"),
+    ("27.01.01", ["27.01.01-001"], "27.01.01-002"), ("27.01.01", ["27.01.01-009", "27.01.01-002"], "27.01.01-010"),
+    ("27.01.02", ["27.01.01-005"], "27.01.02-001"), ("27.10.01", ["27.09.30-001"], "27.10.01-001"),
+    ("27.01.01", ["27.01.02-003"], "27.01.02-004"),
+):
+    assert next_version(date, tags) == expected, (date, tags, next_version(date, tags))
+for date, tags in (("", []), ("2027-01-01", []), ("27.1.1", []), ("27.01.01", ["27.01.01-999"])):
+    try:
+        next_version(date, tags)
+    except ValueError:
+        continue
+    raise AssertionError((date, tags))
+for make, name in ((ipk, "{}_27.01.01-r001_all.ipk"), (apk, "{}-27.01.01-r001.apk")):
+    dated = {name.format(p): make(p, "27.01.01-r001") for p in (APP, I18N, I18N_TW)}
+    assert check("27.01.01-001", dated) == [], check("27.01.01-001", dated)
+    assert len(check("27.01.01-002", dated)) == 3
 print("versions_test: 通过")

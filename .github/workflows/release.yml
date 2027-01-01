@@ -40,11 +40,12 @@ jobs:
           python3 tests/versions_test.py
       - id: v
         run: |
-          base=$(sed -n 's/^PKG_VERSION:=//p' luci-app-passwall/Makefile)
+          # 提交日期加当天的编号，编译或测试失败不占用编号
+          version=$(git tag -l | python3 .github/scripts/next_version.py "$(git log -1 --format=%cd --date=format:%y.%m.%d)")
           min=$(sed -n 's/^local xray_min_version = "\(.*\)"/\1/p' luci-app-passwall/luasrc/passwall/util_xray.lua)
-          [ -n "$base" ]
+          [ -n "$version" ]
           [ -n "$min" ]
-          echo "version=$base-$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "min_xray=$min" >> "$GITHUB_OUTPUT"
       - name: 与上一个发布版本比较
         id: changes
@@ -73,10 +74,10 @@ jobs:
           - { arch: x86-64-SNAPSHOT, ver: "25.12+" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: 写入修订号
+      - name: 写入版本号
         env:
           VERSION: ${{ needs.test.outputs.version }}
-        run: sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=${VERSION##*-}/" luci-app-passwall/Makefile
+        run: sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=${VERSION%-*}/; s/^PKG_RELEASE:=.*/PKG_RELEASE:=${VERSION##*-}/" luci-app-passwall/Makefile
       - uses: openwrt/gh-action-sdk@f5813d30eeef3534b58ac7e79c5d8842b6035434
         env:
           ARCH: ${{ matrix.arch }}

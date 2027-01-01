@@ -7,7 +7,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-passwall
-# 修订号：1 是上游的发布，100 是自行编译，101 起是本仓库的发布（发布时自动写入）
+# 这里是上游版本，修订号 100 表示自行编译（上游的发布是 1）。本仓库发布时自动改成日期版本，例如 27.01.01-001
 PKG_VERSION:=26.12.26
 PKG_RELEASE:=100
 PKG_PO_VERSION:=$(PKG_VERSION)-r$(PKG_RELEASE)
