@@ -1,4 +1,4 @@
--- 各类型节点共用的前置节点选项
+-- 各类型节点共用的前置节点选项，以及前置和落地不能用时的说明
 -- data.option：已有的前置节点选项（Xray、sing-box 页），只补充校验和路径显示
 local m, s, data = ...
 
@@ -52,6 +52,15 @@ o1.render = function(self, ...)
 		end
 	end
 	return render(self, ...)
+end
+
+-- 落地节点没有路径可看，在选择框下方说明会被阻断的原因
+local o2 = s.fields["to_node"]
+if o2 then
+	o2.get_blocked = function()
+		local node = m:get(node_id)
+		return node and node.chain_proxy == "2" and m:get_blocked(node) or {}
+	end
 end
 
 local validate = o1.validate

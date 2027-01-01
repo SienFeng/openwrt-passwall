@@ -2433,6 +2433,13 @@ local function read_once(key, read)
 	return saved[key]
 end
 
+local function each_section(section_type, fn)
+	if not checking or section_type ~= "nodes" and section_type ~= "socks" then return uci_foreach_c(section_type, fn) end
+	for _, s in pairs(checking.sections) do
+		if s[".type"] == section_type then fn(s) end
+	end
+end
+
 local function get_all_rules()
 	return read_once("rules", function()
 		local rules = {}
@@ -2572,12 +2579,36 @@ function save_lost_outbounds(is_deleted, group_names)
 	if changed then uci_save_s(true) end
 end
 
+-- 已删除节点的记录，写坏的当作没有
+local function parse_record(value)
+	local record = type(value) == "string" and jsonc.parse(value)
+	return type(record) == "table" and record or nil
+end
+
 -- 返回 option 引用的已删除节点的记录；引用后来改过时，旧记录不再适用
 function get_lost_node(section, option)
-	local record = section[option .. "_lost"] and jsonc.parse(section[option .. "_lost"])
-	if type(record) ~= "table" or record[".name"] ~= section[option] then return nil end
+	local record = parse_record(section[option .. "_lost"])
+	if not record or record[".name"] ~= section[option] then return nil end
 	record.is_record = true
 	return record
+end
+
+-- 已不存在的节点显示的名称：引用它的设置里保留了记录时用记录里的，没有时只能用编号
+function get_lost_remarks(id)
+	local names = read_once("lost_names", function()
+		local names = {}
+		-- 为页面查找时，主节点和访问控制自己的记录由 check_reference 处理
+		for _, section_type in ipairs(checking and { "nodes", "socks" } or { "nodes", "socks", "global", "acl_rule" }) do
+			each_section(section_type, function(s)
+				for option, value in pairs(s) do
+					local record = option:find("_lost$") and parse_record(value)
+					if record and record[".name"] then names[record[".name"]] = record.remarks end
+				end
+			end)
+		end
+		return names
+	end)
+	return names[id] or id
 end
 
 -- 订阅组改名时，节点的分组、按组批量添加的设置和已删除节点的记录跟着改名
@@ -2585,8 +2616,8 @@ function rename_group(map, old, new)
 	old = old:lower()
 	-- 记录属于这个组时，返回改名后的记录
 	local function rename_record(value)
-		local record = value and jsonc.parse(value)
-		if type(record) ~= "table" or (record.group or ""):lower() ~= old then return nil end
+		local record = parse_record(value)
+		if not record or (record.group or ""):lower() ~= old then return nil end
 		record.group = new
 		return jsonc.stringify(record)
 	end
@@ -2792,7 +2823,7 @@ function get_hops()
 	local function add(id)
 		if id and id ~= "" and not hops[id] then hops[id], ids[#ids + 1] = true, id end
 	end
-	local function add_node(s)
+	each_section("nodes", function(s)
 		if s.protocol == "_shunt" then
 			local options = get_shunt_rules(s)
 			options[#options + 1] = "default_node"
@@ -2801,14 +2832,7 @@ function get_hops()
 			add(chain.front_id(s))
 			if has_landing(s) and (s.protocol or ""):find("^_") then add(s[".name"]) end
 		end
-	end
-	if checking then
-		for _, s in pairs(checking.sections) do
-			if s[".type"] == "nodes" then add_node(s) end
-		end
-	else
-		uci_foreach_c("nodes", add_node)
-	end
+	end)
 	uci_foreach_c("subscribe_list", function(s)
 		if s.chain_proxy == "1" then add(s.preproxy_node) end
 	end)
@@ -2938,10 +2962,7 @@ function get_chain_text(ids)
 	for i, id in ipairs(ids) do
 		local node = get_chain_section(id)
 		if not node then
-			-- 已删除的前置节点用记录里的名称
-			local next_node = get_chain_section(ids[i + 1])
-			local lost = next_node and get_lost_node(next_node, "preproxy_node")
-			names[i] = "?" .. (id == "" and i18n.translate("Not Set") or lost and lost[".name"] == id and lost.remarks or id)
+			names[i] = "?" .. (id == "" and i18n.translate("Not Set") or get_lost_remarks(id))
 		elseif node[".type"] == "socks" then
 			names[i] = "Socks:" .. (node.port or "")
 		else
@@ -3163,7 +3184,7 @@ local function check_service(section)
 	local id = section.node or ""
 	local reason = check_reference(section, "node")
 	-- 节点已不存在的服务不会启动
-	if not reason and id ~= "" and not get_chain_section(id) then reason = i18n.translatef("Node [%s] is blocked: it no longer exists.", id) end
+	if not reason and id ~= "" and not get_chain_section(id) then reason = i18n.translatef("Node [%s] is blocked: it no longer exists.", get_lost_remarks(id)) end
 	if not reason then return nil end
 	for _, backup_id in ipairs(get_alternatives(section, get_batch_of(section))) do
 		if get_chain_section(backup_id) and not check_node(backup_id, nil, nil, nil, backup_id) then return nil end

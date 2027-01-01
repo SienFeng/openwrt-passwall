@@ -62,6 +62,7 @@ check "偏好的核心不存在" "xray" "$(get_chain_core sing-box)"
 XRAY_BIN=
 check "没有核心时报错" "LOG" "$(run h)"
 check "没有核心时返回失败" "1" "$(cat "$T/rc")"
+check "节点已被删除时日志里有名称" "LOG   - Socks node: [Deleted node], start failed 0.0.0.0:1" "$(run lost bind=0.0.0.0)"
 
 # 主节点已不存在：原来带有前置或落地的留有记录，仍要启用并由核心阻断；没有记录的照官方行为不启用
 SINGBOX_BIN=/bin/sb XRAY_BIN=/bin/xr

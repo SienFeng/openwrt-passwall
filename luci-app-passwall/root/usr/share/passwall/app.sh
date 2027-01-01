@@ -416,7 +416,7 @@ run_socks() {
 	fi
 
 	[ -n "${error_msg}" ] && {
-		[ "$bind" != "127.0.0.1" ] && log_i18n 1 "Socks node: [%s]%s, start failed %s:%s %s" "$remarks" "${tmp}" "${bind}" "${socks_port}" "$(i18n "For some reason, the configuration for this Socks service has been lost, and its startup has been aborted!")"
+		[ "$bind" != "127.0.0.1" ] && log_i18n 1 "Socks node: [%s]%s, start failed %s:%s %s" "${remarks:-$(i18n "Deleted node")}" "${tmp}" "${bind}" "${socks_port}" "$(i18n "For some reason, the configuration for this Socks service has been lost, and its startup has been aborted!")"
 		return 1
 	}
 	[ "$bind" != "127.0.0.1" ] && log_i18n 1 "Socks node: [%s]%s, starting %s:%s" "$remarks" "${tmp}" "${bind}" "${socks_port}"

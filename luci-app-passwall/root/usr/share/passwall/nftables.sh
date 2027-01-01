@@ -372,6 +372,7 @@ load_acl() {
 					node_remark="$(i18n "Socks configuration (port %s)" "$(config_n_get $node port)")"
 				else
 					node_remark=$(config_n_get $node remarks)
+					node_remark=${node_remark:-$(i18n "Deleted node")}
 				fi
 			}
 			use_shunt_node=0
@@ -382,6 +383,7 @@ load_acl() {
 					node_remark="$(i18n "Socks configuration (port %s)" "$(config_n_get $NODE port)")"
 				else
 					node_remark=$(config_n_get $NODE remarks)
+					node_remark=${node_remark:-$(i18n "Deleted node")}
 				fi
 				use_direct_list=${USE_DIRECT_LIST}
 				use_proxy_list=${USE_PROXY_LIST}
@@ -793,7 +795,8 @@ load_acl() {
 				if [ "$(config_get_type $NODE)" = "socks" ]; then
 					msg2="${msg}$(i18n "Use the %s node [%s]" "TCP" "$(i18n "Socks configuration (port %s)" "$(config_n_get $NODE port)")")"
 				else
-					msg2="${msg}$(i18n "Use the %s node [%s]" "TCP" "$(config_n_get $NODE remarks)")"
+					node_remark=$(config_n_get $NODE remarks)
+					msg2="${msg}$(i18n "Use the %s node [%s]" "TCP" "${node_remark:-$(i18n "Deleted node")}")"
 				fi
 				if [ -n "${is_tproxy}" ]; then
 					msg2="${msg2}(TPROXY:${REDIR_PORT})"
@@ -857,7 +860,8 @@ load_acl() {
 				if [ "$(config_get_type $NODE)" = "socks" ]; then
 					msg2="${msg}$(i18n "Use the %s node [%s]" "UDP" "$(i18n "Socks configuration (port %s)" "$(config_n_get $NODE port)")")(TPROXY:${REDIR_PORT})"
 				else
-					msg2="${msg}$(i18n "Use the %s node [%s]" "UDP" "$(config_n_get $NODE remarks)")(TPROXY:${REDIR_PORT})"
+					node_remark=$(config_n_get $NODE remarks)
+					msg2="${msg}$(i18n "Use the %s node [%s]" "UDP" "${node_remark:-$(i18n "Deleted node")}")(TPROXY:${REDIR_PORT})"
 				fi
 
 				[ "${USE_FAKEDNS}" = "1" ] && nft "add rule $NFTABLE_NAME PSW_MANGLE ip protocol udp ip daddr $FAKE_IP counter jump PSW_RULE comment \"默认\""

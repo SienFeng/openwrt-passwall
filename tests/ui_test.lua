@@ -199,6 +199,18 @@ f = page("0_socks", "Socks", "n")
 eq("其他类型显示已删除的前置节点", shown(f.preproxy_node, "n"), "Deleted node: X")
 eq("前置节点缺失时允许保存其他设置", f.preproxy_node:validate("x", "n"), "x")
 eq("路径里显示已删除节点的名称", f.preproxy_node.description:match("<b>(.-)</b>"), "?X -> N")
+-- 落地节点没有路径可看，在选择框下方说明原因
+for file, t in pairs({ ["1_sing-box"] = "sing-box", ["2_xray"] = "Xray" }) do
+	local function reasons() return table.concat(page(file, t, "n").to_node:get_blocked("n"), "|") end
+	H.load({ n = node(t, { remarks = "N", protocol = "vmess", uuid = "u", chain_proxy = "2", to_node = "x" }), x = node(t, { remarks = "X", protocol = "vmess", uuid = "u" }) })
+	eq(t .. " 落地节点能用", reasons(), "")
+	api.uci_set_c("x", "port", "70000")
+	eq("  落地节点不能用", reasons(), "Node [X] is blocked: its settings are incomplete or invalid: port")
+	api.save_lost_node("n", "to_node", api.uci_get_c("x")); api.uci_del_c("x")
+	eq("  落地节点已删除", reasons(), "Node [N] is blocked: its landing node [X] no longer exists.")
+	api.uci_set_c("n", "chain_proxy", "1")
+	eq("  没有使用落地时不显示", reasons(), "")
+end
 
 -- 前面几跳有缺失时只提示、不拒绝；成环才拒绝。已保存的 Realms 节点也允许保存其他设置
 H.load({
@@ -470,6 +482,14 @@ do
 	eq("主节点已删除", main_of("old") .. "/" .. main_of("other"), "Node [Old] is blocked: it no longer exists./")
 	api.uci_set_c("s", "default_node", "old")
 	eq("分流节点用到链式节点，默认节点已删除", reasons(shunt_page("s"), 7), "Shunt rule [Default] is blocked: the target node no longer exists, while other rules use proxy chains")
+	-- 规则级前置、Socks 服务等引用的节点被删除后，用记录里的名称，编号看不出是哪个节点
+	for _, item in ipairs({ { "s", "R3_proxy_tag", "front", "<Front>" }, { "S2", "node", "used", "Used" } }) do
+		api.uci_set_c(item[1], item[2], item[3])
+		api.save_lost_node(item[1], item[2], { [".name"] = item[3], remarks = item[4] })
+	end
+	eq("规则级前置已删除", reasons(shunt_page("s"), 3), "Node [A] is blocked: its proxy chain lacks a preproxy node: ?<Front> -> A")
+	eq("  Socks 服务的节点已删除", main_of("S2"), "Node [Used] is blocked: it no longer exists.")
+	eq("  没有记录时用编号", api.get_chain_text({ "none", "a" }), "?none -> A")
 	for _, option in ipairs({ "R2", "R3_proxy_tag", "R4_proxy_tag" }) do api.uci_del_c("s", option) end
 	eq("  没有用到链式节点时照官方行为处理", reasons(shunt_page("s"), 7), "")
 

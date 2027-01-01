@@ -2399,7 +2399,7 @@ function gen_config(var)
 			})
 			-- 没有出口时核心会用第一个出站直连，因此要明确阻断
 			if not COMMON.default_outbound_tag then
-				api.log(2, api.i18n.translatef(node and "Node [%s] is blocked: it has no available outbound." or "Node [%s] is blocked: it no longer exists.", node and node.remarks or node_id))
+				api.log(2, api.i18n.translatef(node and "Node [%s] is blocked: it has no available outbound." or "Node [%s] is blocked: it no longer exists.", node and node.remarks or api.get_lost_remarks(node_id)))
 				COMMON.default_outbound_tag = "block"
 			end
 		end

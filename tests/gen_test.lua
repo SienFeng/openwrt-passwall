@@ -648,6 +648,12 @@ for _, c in ipairs({ "xray", "sing-box" }) do
 		eq("  写日志", logged("节点【gone】已不存在，已阻断"), true)
 		if extra.redir_port then eq("  DNS 不直连", dns_blocked(conf), true) end
 	end
+	-- 引用它的设置里保留了记录时，日志用记录里的名称
+	JSON.main, JSON.front = { [".name"] = "gone", remarks = "原节点" }, { [".name"] = "gone", remarks = "原前置" }
+	gen({ ["@global[0]"] = { [".type"] = "global", node = "gone", node_lost = "main" }, a = native("a") }, "gone", { redir_port = "1041", tcp_proxy_way = "redirect" })
+	eq("已不存在的节点用保留的名称", logged("节点【原节点】已不存在，已阻断"), true)
+	gen({ a = native("a"), R1 = rule("one.test"), s = shunt({ R1 = "a", R1_proxy_tag = "gone", R1_proxy_tag_lost = "front" }) }, "s", DNS)
+	eq("  规则级前置", logged("缺少前置节点，已阻断：?原前置 -> a"), true)
 end
 
 -- 空分组没有出口，两个核心都一律阻断：清空订阅后分组可能变空，生成时已无法得知原来的成员是否带有链式设置

@@ -138,6 +138,11 @@ touch $T/hit" mode=1 node=a sources=192.0.2.10; acl aa3 remarks=second mode=1 no
 	# 手工编辑的配置中可能有没有名称的段
 	{ acl cfg0a1b2c remarks=first mode=1 node=a sources=192.0.2.10 tcp_redir_ports=8443; } | load
 	rules $fw > "$T/got"; check "${fw}：没有名称的段" "yes 8443 " "$(has first 192.0.2.10) $(ports first)"
+
+	# 用到链式代理的节点被删除后仍然加载规则，由核心阻断；日志里不能只有一对空括号
+	{ acl zz1 remarks=first mode=1 node=gone 'node_lost={".name":"gone"}' sources=192.0.2.10; } | load
+	: > "$T/log"; rules $fw > "$T/got"
+	check "${fw}：节点已被删除" "yes 0 2" "$(has first PSW_RULE) $(grep -c 'node \[\]' "$T/log") $(grep -c 'node \[Deleted node\]' "$T/log")"
 done
 
 # 页面保存的选项都要读取，漏掉的会沿用前一条规则的值。两种核心的 DNS 协议都存为 v2ray_dns_mode
