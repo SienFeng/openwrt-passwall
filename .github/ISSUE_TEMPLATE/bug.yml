@@ -9,16 +9,16 @@ body:
     attributes:
       value: |
         请按此规范填写，有效的反馈能让我们更好地解决您的问题
-        NetPilot 基于 PassWall 独立维护。官方版 PassWall 的问题请到官方仓库反馈。
+        如果您使用的是第三方修改或重新构建的版本，请优先联系该版本的维护者。官方维护团队可能会要求您在官方版本中复现问题后再继续排查。
 
   - type: dropdown
     id: version-source
     attributes:
       label: 您使用的版本来源
-      description: 请说明您报告问题时使用的 NetPilot 版本来源。
+      description: 请说明您报告问题时使用的 PassWall 版本来源。
       options:
-        - 本仓库发布的 NetPilot
-        - 自行编译或固件集成的 NetPilot
+        - PassWall 官方仓库发布的版本
+        - 第三方修改、重新构建或集成的版本
         - 不确定
     validations:
       required: true
@@ -73,10 +73,10 @@ body:
       label: 系统相关信息
       description: |
         系统相关信息必须提供，否则您的反馈会被我们忽略，以下是获取这些信息的路径：
-        - NetPilot 及组件版本信息：OpenWrt 管理后台 - 服务 - PassWall - 组件更新，选中所有组件的版本信息复制，或上传截图。
+        - Passwall 及组件版本信息：OpenWrt 管理后台 - Passwall - 组件更新，选中所有组件的版本信息复制，或上传截图。
         - OpenWrt 架构/固件版本/内核版本信息：OpenWrt 管理后台首页，选中相关信息复制，或上传截图。
       placeholder: |
-        - NetPilot 及组件版本信息：
+        - Passwall 及组件版本信息：
         - OpenWrt 架构/固件版本/内核版本信息：
         - 浏览器版本（如Chrome 96.0.4664.45 64位 正式版）：
         - 其他：
