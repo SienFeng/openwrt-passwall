@@ -18,6 +18,7 @@ H.load({
 	h = { type = "Hysteria2", address = "h.example.com", port = "8443", hysteria2_hop = "20000:30000" },
 	hs = { type = "Hysteria2", address = "h.example.com", port = "8443", tls_serverName = "sni.example.com" },
 	hi = { type = "Hysteria2", address = "192.0.2.1", port = "8443" },
+	hf = { type = "Hysteria2", address = "h.example.com", port = "8443", fast_open = "1" },
 	n = { type = "Naiveproxy", protocol = "https", address = "n.example.com", port = "443", username = "u", password = "p" },
 	x = { type = "Xray", protocol = "vmess", address = "x.example.com", port = "443", uuid = UUID, transport = "raw", tls = "1", chain_proxy = "1", preproxy_node = "y" },
 	y = { type = "Xray", protocol = "vmess", address = "y.example.com", port = "443", uuid = UUID, transport = "raw" },
@@ -34,6 +35,8 @@ eq("Hy2 转发不带跳跃间隔", c.transport.udp, nil)
 eq("Hy2 转发保留域名", c.tls.sni, "h.example.com")
 eq("Hy2 转发优先用已设域名", H.run("util_hysteria2", var("hs", relay)).tls.sni, "sni.example.com")
 eq("Hy2 服务器为 IP 时不设域名", H.run("util_hysteria2", var("hi", relay)).tls.sni, nil)
+-- 选项名必须与程序要求的完全一致，写错时会被忽略
+eq("Hy2 开启 Fast Open", tostring(H.run("util_hysteria2", var("hf")).fastOpen) .. tostring(H.run("util_hysteria2", var("h")).fastOpen), "truefalse")
 
 c = H.run("util_naiveproxy", var("n", { server_host = "n.example.com", server_port = "443" }))
 eq("Naive 直连不变", c.proxy, "https://u:p@n.example.com:443")

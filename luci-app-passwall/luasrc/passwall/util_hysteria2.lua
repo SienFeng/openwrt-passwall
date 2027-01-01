@@ -176,7 +176,7 @@ function gen_config(var)
 			up = node.hysteria2_up_mbps and node.hysteria2_up_mbps .. " mbps" or nil,
 			down = node.hysteria2_down_mbps and node.hysteria2_down_mbps .. " mbps" or nil
 		} or nil,
-		fast_open = (node.fast_open == "1") and true or false,
+		fastOpen = (node.fast_open == "1") and true or false,
 		lazy = (node.hysteria2_lazy_start == "1") and true or false,
 		socks5 = (local_socks_address and local_socks_port) and {
 			listen = local_socks_address .. ":" .. local_socks_port,
