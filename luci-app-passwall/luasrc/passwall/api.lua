@@ -271,7 +271,8 @@ function exec_call_as_direct(cmd)
 	return exec_call_as_gid(cmd, DIRECT_GID)
 end
 
-function base64Decode(text)
+-- is_binary：解码的是密钥、指纹等二进制内容，保留其中值为 0 的字节
+function base64Decode(text, is_binary)
 	if type(text) ~= "string" then return "" end
 	local encoded = text:gsub("%z", ""):gsub("%c", ""):gsub("_", "/"):gsub("-", "+"):gsub("=+$", "")
 	if encoded == "" then return text end
@@ -284,7 +285,7 @@ function base64Decode(text)
 	-- Verify that the normalized input is canonical Base64.
 	local reencoded = nixio.bin.b64encode(result):gsub("=+$", "")
 	if reencoded ~= encoded then return text end
-	return (result:gsub("%z", ""))
+	return is_binary and result or (result:gsub("%z", ""))
 end
 
 function base64Encode(text)
@@ -3535,7 +3536,7 @@ function fetch_cert_sha256(host, port, sni, timeout, http3)
 end
 
 function sha256_xray_sb(str)
-	local decoded = base64Decode(str)
+	local decoded = base64Decode(str, true)
 	if decoded ~= str and #decoded == 32 then return str end
 	local hex = str:gsub(":", "")
 	if #hex ~= 64 or not hex:match("^[A-Fa-f0-9]+$") then return str end
@@ -3546,7 +3547,7 @@ function sha256_xray_sb(str)
 end
 
 function sha256_sb_xray(str)
-	local binary = base64Decode(str)
+	local binary = base64Decode(str, true)
 	if binary == str or #binary ~= 32 then return str end
 	return (binary:gsub(".", function(byte)
 		return string.format("%02X", string.byte(byte))

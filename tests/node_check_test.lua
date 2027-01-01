@@ -8,8 +8,6 @@ local function eq(name, got, want)
 	total = total + 1
 	if got ~= want then failed = failed + 1; print(("FAIL %s\n  got:  %s\n  want: %s"):format(name, tostring(got), tostring(want))) end
 end
--- 测试环境没有 nixio，只用到把证书指纹原样返回的情况
-api.base64Decode = function(text) return text end
 
 local UUID = "11111111-1111-4111-8111-111111111111"
 local KEY, KEY16, KEY32 = ("A"):rep(43), ("A"):rep(22) .. "==", ("A"):rep(43) .. "="
@@ -73,7 +71,11 @@ for _, core in ipairs({ "Xray", "sing-box" }) do
 	each(core, { protocol = "wireguard", wireguard_secret_key = KEY32, wireguard_public_key = KEY32, wireguard_local_address = { "192.0.2.2/32", "2001:db8::2/128" } }, {
 		{ "没有私钥", { wireguard_secret_key = NONE }, "wireguard_secret_key" }, { "公钥长度不对", { wireguard_public_key = KEY16 }, "wireguard_public_key" },
 		{ "共享密钥不对", { wireguard_preSharedKey = "x" }, "wireguard_preSharedKey" }, { "没有本机地址", { wireguard_local_address = NONE }, "wireguard_local_address" },
-		{ "本机地址无效", { wireguard_local_address = { "x" } }, "wireguard_local_address" }, { "保留字节", { wireguard_reserved = "1,2,3" } }, { "保留字节数量不对", { wireguard_reserved = "1,2" }, "wireguard_reserved" },
+		{ "本机地址无效", { wireguard_local_address = { "x" } }, "wireguard_local_address" }, { "本机地址前有空格", { wireguard_local_address = { " 192.0.2.2/32" } }, "wireguard_local_address" },
+		{ "本机地址有方括号", { wireguard_local_address = { "[2001:db8::2]/128" } }, "wireguard_local_address" }, { "本机地址的掩码没写完", { wireguard_local_address = { "192.0.2.2/" } }, "wireguard_local_address" },
+		{ "本机地址的掩码有多余的 0", { wireguard_local_address = { "192.0.2.2/032" } }, "wireguard_local_address" }, { "本机地址的掩码过大", { wireguard_local_address = { "192.0.2.2/33" } }, "wireguard_local_address" },
+		{ "本机地址是 IPv6", { wireguard_local_address = { "192.0.2.2/0", "2001:db8::2/128" } } }, { "保留字节", { wireguard_reserved = "1,2,3" } }, { "保留字节数量不对", { wireguard_reserved = "1,2" }, "wireguard_reserved" },
+		{ "保留字节是 Base64，其中有 0", { wireguard_reserved = H.b64("\1\0\3") } }, { "保留字节是 Base64，数量不对", { wireguard_reserved = H.b64("\1\2") }, "wireguard_reserved" },
 		{ "本机地址没有掩码", { wireguard_local_address = { "192.0.2.2" } }, core == "sing-box" and "wireguard_local_address" or nil },
 	})
 end
@@ -84,6 +86,7 @@ each("Xray", { protocol = "trojan", password = "p", transport = "raw", tls = "1"
 	{ "REALITY 不支持 WebSocket", { transport = "ws", reality = "1", reality_publicKey = KEY }, "transport" },
 	{ "XHTTP 模式不认识", { transport = "xhttp", xhttp_mode = "foo" }, "xhttp_mode" }, { "伪装不认识", { tcp_guise = "srtp" }, "tcp_guise" }, { "伪装", { tcp_guise = "http" } },
 	{ "指纹写明版本", { utls = "1", fingerprint = "HelloChrome_120" } }, { "证书指纹", { tls_pinSHA256 = ("AB:"):rep(31) .. "AB," .. ("cd"):rep(32) } },
+	{ "证书指纹是 Base64", { tls_pinSHA256 = H.b64(("\171"):rep(32)) } }, { "证书指纹是 Base64，其中有 0", { tls_pinSHA256 = H.b64(("\171"):rep(31) .. "\0") } },
 	{ "证书指纹长度不对", { tls_pinSHA256 = "0123" }, "tls_pinSHA256" }, { "证书指纹不是十六进制", { tls_pinSHA256 = ("x"):rep(64) }, "tls_pinSHA256" },
 	{ "SpiderX", { reality = "1", reality_publicKey = KEY, reality_spiderX = "a" }, "reality_spiderX" }, { "SpiderX 无法解析", { reality = "1", reality_publicKey = KEY, reality_spiderX = "/%zz" }, "reality_spiderX" },
 	{ "没有 TLS 又连接公网", { tls = NONE }, PRIVATE }, { "没有 TLS 连接 IP", { tls = NONE, address = "192.0.2.1" }, PRIVATE }, { "没有 TLS 连接内网", { tls = NONE, address = "172.16.3.4" } },
@@ -93,7 +96,36 @@ each("Xray", { protocol = "vless", uuid = "任意文字", transport = "raw", enc
 	{ "UUID 过长", { uuid = ("a"):rep(31) }, "uuid" }, { "没有 UUID", { uuid = NONE }, "uuid" }, { "加密不认识", { encryption = "auto" }, "encryption" },
 	{ "加密时流控不认识", { flow = "foo" }, "flow" }, { "没有加密又连接公网", { encryption = "none" }, PRIVATE },
 })
-each("Xray", { protocol = "masque" }, { { "路径", { masque_path = "/{target}/{ipproto}/" } }, { "路径变量不认识", { masque_path = "/{foo}/" }, "masque_path" } })
+each("Xray", { protocol = "masque" }, {
+	{ "路径", { masque_path = "/{target}/{ipproto}/" } }, { "路径变量不认识", { masque_path = "/{foo}/" }, "masque_path" },
+	{ "连接数", { masque_xmux_connections = "16" } }, { "连接数为 0", { masque_xmux_connections = "0" } }, { "连接数是小数", { masque_xmux_connections = "1.5" }, "masque_xmux_connections" },
+	{ "连接数过大", { masque_xmux_connections = "2147483648" }, "masque_xmux_connections" },
+	{ "请求头", { masque_headers = "X-A: b\\nx_b: 值\\n没有冒号的行" } }, { "请求头不能是 Host", { masque_headers = "X-A: b\\nHost: a.example.com" }, "masque_headers" },
+	{ "请求头不能是 Capsule-Protocol", { masque_headers = "Capsule-Protocol: ?1" }, "masque_headers" }, { "请求头名称有空格", { masque_headers = "X A: b" }, "masque_headers" },
+	{ "请求头的值有控制字符", { masque_headers = "X-A: a\1b" }, "masque_headers" },
+	{ "没有启用 WARP 时不看它的设置", { masque_warp_private_key = "x" } },
+})
+-- WARP 的密钥是 PEM 或 Base64 写法的 DER。这里的密钥结构和长度与 P-256 相同，内容全为 0
+do
+	local P256, ZERO = "\6\8\42\134\72\206\61\3\1\7", ("\0"):rep(32)
+	local function sequence(body) return "\48" .. (#body > 127 and "\129" or "") .. string.char(#body) .. body end
+	local function pem(name, der) return "-----BEGIN " .. name .. "-----\\n" .. H.b64(der):gsub(("."):rep(64), "%0\\n") .. "\\n-----END " .. name .. "-----" end
+	local algorithm, point = sequence("\6\7\42\134\72\206\61\2\1" .. P256), "\3\66\0\4" .. ZERO .. ZERO
+	local sec1, pkix = sequence("\2\1\1\4\32" .. ZERO .. "\160\10" .. P256 .. "\161\68" .. point), sequence(algorithm .. point)
+	local pkcs8 = sequence("\2\1\0" .. algorithm .. "\4\109" .. sequence("\2\1\1\4\32" .. ZERO .. "\161\68" .. point))
+	local rsa = "\48\130\4\162\2\1\0" .. ("\0"):rep(0x4a2 - 3)
+	local private, public, address = "masque_warp_private_key", "masque_warp_public_key", "masque_warp_address"
+	each("Xray", { protocol = "masque", masque_warp = "1", [private] = H.b64(sec1), [public] = H.b64(pkix), [address] = { "192.0.2.2/32", "2001:db8::2/128" } }, {
+		{ "私钥是 PKCS #8", { [private] = H.b64(pkcs8) } }, { "密钥是 PEM", { [private] = pem("PRIVATE KEY", pkcs8), [public] = pem("PUBLIC KEY", pkix) } }, { "密钥分成几行", { [private] = (H.b64(sec1):gsub(("."):rep(64), "%0\\n")) } },
+		{ "没有私钥", { [private] = NONE }, private }, { "没有公钥", { [public] = NONE }, public }, { "填了 WireGuard 的私钥", { [private] = KEY32 }, private }, { "填了 WireGuard 的公钥", { [public] = KEY32 }, public },
+		{ "私钥不是 P-256", { [private] = H.b64(rsa) }, private }, { "私钥和公钥填反", { [private] = H.b64(pkix), [public] = H.b64(sec1) }, private }, { "公钥填成了私钥", { [public] = H.b64(sec1) }, public },
+		{ "私钥不完整", { [private] = H.b64(sec1:sub(1, 60)) }, private }, { "私钥只有一个字节", { [private] = "MA==" }, private }, { "公钥只有两个字节", { [public] = "MIE=" }, public }, { "私钥为空", { [private] = "" }, private }, { "公钥后面有多余内容", { [public] = H.b64(pkix .. "\0\0") }, public }, { "私钥没有填充", { [private] = (H.b64(sec1):gsub("=", "")) }, private },
+		{ "PEM 丢了换行", { [private] = (pem("PRIVATE KEY", pkcs8):gsub("\\n", " ")) }, private }, { "PEM 首尾不一致", { [private] = (pem("PRIVATE KEY", pkcs8):gsub("END PRIVATE", "END")) }, private },
+		{ "没有本机地址", { [address] = NONE }, address }, { "本机地址无效", { [address] = { "x" } }, address }, { "本机地址掩码过大", { [address] = { "192.0.2.2/33" } }, address },
+		{ "私钥后面有多余内容", { [private] = H.b64(sec1 .. "\0\0") } }, { "本机地址的掩码没写完", { [address] = { "192.0.2.2/" } }, address }, { "本机地址前有空格", { [address] = { " 192.0.2.2" } }, address },
+		{ "本机地址不写掩码", { [address] = { "192.0.2.2" } } }, { "两个 IPv4 地址", { [address] = { "192.0.2.2/32", "192.0.2.3/32" } }, address },
+	})
+end
 each("Xray", { protocol = "http", tls = "1", transport = "foo" }, { { "没有 TLS 时才用到传输方式", { tls = NONE }, "transport" } })
 eq("Realms 在 Xray 中需要 STUN", check("Xray", { protocol = "hysteria2", hysteria2_realms = "1", hysteria2_realm_url = "realm://t@r.example.com/a" }), "hysteria2_realm_stun")
 eq("Realms 的 STUN 需要端口", check("Xray", { protocol = "hysteria2", hysteria2_realms = "1", hysteria2_realm_url = "realm://t@r.example.com/a?stun=r.example.com" }), "hysteria2_realm_stun")

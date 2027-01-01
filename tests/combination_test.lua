@@ -13,7 +13,8 @@ getmetatable("").__mod = function(a, b) return a:format(unpack(type(b) == "table
 local JSON = { download = { downloadSettings = { address = "d.example.com", port = 443 } } }
 local jsonc = package.loaded["luci.jsonc"]
 local stringify = jsonc.stringify
-api.base64Decode = function(text) return text end
+local base64Decode = api.base64Decode
+api.base64Decode = function(text, ...) return JSON[text] and text or base64Decode(text, ...) end
 jsonc.parse = function(text) return JSON[text] and api.clone(JSON[text]) end
 jsonc.stringify = function(t, ...)
 	local text = stringify(t, ...)

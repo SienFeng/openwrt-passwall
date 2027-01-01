@@ -819,22 +819,7 @@ local function parse_json(text)
 	local ok, result = pcall(function() local v = value(); skip(); if at <= #text then error("json") end; return v end)
 	if ok then return result end
 end
-local CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-local function b64(s)
-	return (s:gsub("..?.?", function(c)
-		local a, b, d = c:byte(1, 3)
-		local n, out = a * 65536 + (b or 0) * 256 + (d or 0), ""
-		for i = 3, 0, -1 do local v = math.floor(n / 64 ^ i) % 64; out = out .. CHARS:sub(v + 1, v + 1) end
-		return out:sub(1, #c + 1) .. ("="):rep(3 - #c)
-	end))
-end
-local function unb64(s)
-	return (s:gsub("=", ""):gsub("..?.?.?", function(c)
-		local n = 0
-		for i = 1, 4 do n = n * 64 + CHARS:find(c:sub(i, i), 1, true) - 1 end
-		return string.char(math.floor(n / 65536), math.floor(n / 256) % 256, n % 256):sub(1, #c - 1)
-	end))
-end
+local b64, unb64 = H.b64, H.unb64
 local function start(args, o)
 	o = o or {}
 	local R = { commands = {}, reverted = {}, files = o.files or {}, saved = H.dump(), curl = {} }

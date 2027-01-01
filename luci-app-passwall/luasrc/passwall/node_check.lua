@@ -160,6 +160,14 @@ local function get_invalid_tls(node, core, is_reality)
 	end
 end
 
+-- 本机地址，例如 192.0.2.2/32。返回地址长度（32 或 128）和掩码，核心不接受的写法返回空值
+local function parse_local_address(text)
+	local ip, mask = text:match("^([%x:.]+)(.*)$")
+	local size = ip and api.is_ip(ip) and (api.is_ipv6(ip) and 128 or 32)
+	if not size or mask ~= "" and (not mask:match("^/%d+$") or mask:match("^/0%d") or tonumber(mask:sub(2)) > size) then return nil end
+	return size, mask
+end
+
 local function get_invalid_wireguard(node, core)
 	if not is_wireguard_key(node.wireguard_secret_key or "", core) then return "wireguard_secret_key" end
 	if not is_wireguard_key(node.wireguard_public_key or "", core) then return "wireguard_public_key" end
@@ -167,14 +175,54 @@ local function get_invalid_wireguard(node, core)
 	local address = node.wireguard_local_address
 	if type(address) ~= "table" or #address == 0 then return "wireguard_local_address" end
 	for _, v in ipairs(address) do
-		local ip, mask = v:match("^([^/]+)/?(%d*)$")
-		if not ip or not api.is_ip(ip) or (mask == "" and core == "sing-box") or (tonumber(mask) or 0) > (api.is_ipv6(ip) and 128 or 32) then return "wireguard_local_address" end
+		local size, mask = parse_local_address(v)
+		if not size or mask == "" and core == "sing-box" then return "wireguard_local_address" end
 	end
 	local reserved = node.wireguard_reserved
 	if not is_empty(reserved) then
 		local _, count = reserved:gsub("%d+", "")
-		if reserved:find("[^%d,]") then count = #api.base64Decode(reserved) end
+		if reserved:find("[^%d,]") then count = #api.base64Decode(reserved, true) end
 		if count ~= 0 and count ~= 3 then return "wireguard_reserved" end
+	end
+end
+
+-- WARP 的密钥是 PEM 或 Base64 写法的 DER：私钥为 P-256 的 PKCS #8 或 SEC 1，以版本号开头；公钥为 PKIX，以算法开头
+local P256 = "\6\8\42\134\72\206\61\3\1\7"
+local function is_warp_key(text, is_private)
+	text = (text or ""):gsub("\\n", "\n")
+	local _, body = text:match("%-%-%-%-%-BEGIN ([^\n]-)%-%-%-%-%-\r?\n(.-)%-%-%-%-%-END %1%-%-%-%-%-")
+	body = body and body:gsub("%s", "") or api.trim(text):gsub("[\r\n]", "")
+	if #body % 4 ~= 0 or not body:match("^[%w+/]+=?=?$") then return false end
+	local der = api.base64Decode(body, true)
+	if #der < 4 then return false end
+	local first, size, high, low = der:byte(1, 4)
+	local head = 2
+	if size == 0x81 then size, head = high, 3 elseif size == 0x82 then size, head = high * 256 + low, 4 end
+	if first ~= 0x30 or #der < head + size then return false end
+	if is_private then return der:byte(head + 1) == 2 and der:find(P256, 1, true) ~= nil end
+	return #der == head + size and der:byte(head + 1) == 0x30
+end
+
+local function get_invalid_masque(node)
+	local path = (node.masque_path or ""):gsub("{target}", ""):gsub("{ipproto}", "")
+	if path ~= "" and path:sub(1, 1) ~= "/" or path:find("[{}]") then return "masque_path" end
+	local connections = tonumber(node.masque_xmux_connections) or 0
+	if connections > 0 and (connections % 1 ~= 0 or connections > 2147483647) then return "masque_xmux_connections" end
+	for line in (node.masque_headers or ""):gsub("\\n", "\n"):gmatch("[^\r\n]+") do
+		-- 生成器忽略没有冒号的行
+		local name, value = line:match("^%s*([^:]+):%s*(.-)%s*$")
+		name = name and api.trim(name):lower()
+		if name and (not name:match("^[!#$%%&'*+%.%^_`|~%w%-]+$") or name == "host" or name == "capsule-protocol" or value:find("[%z\1-\8\10-\31\127]")) then return "masque_headers" end
+	end
+	if node.masque_warp ~= "1" then return nil end
+	if not is_warp_key(node.masque_warp_private_key, true) then return "masque_warp_private_key" end
+	if not is_warp_key(node.masque_warp_public_key) then return "masque_warp_public_key" end
+	local address, seen = node.masque_warp_address, {}
+	if type(address) ~= "table" or #address == 0 then return "masque_warp_address" end
+	for _, v in ipairs(address) do
+		local size = parse_local_address(v)
+		if not size or seen[size] then return "masque_warp_address" end -- IPv4 和 IPv6 地址各不超过一个
+		seen[size] = true
 	end
 end
 
@@ -202,10 +250,7 @@ local function get_invalid_xray(node)
 	if (protocol == "trojan" or protocol == "vless" and not encrypted) and node.tls ~= "1" and not is_private(node.address) then
 		return api.i18n.translate("VLESS and Trojan without TLS can only connect to private addresses")
 	end
-	if protocol == "masque" then
-		local path = (node.masque_path or ""):gsub("{target}", ""):gsub("{ipproto}", "")
-		return (path ~= "" and path:sub(1, 1) ~= "/" or path:find("[{}]")) and "masque_path" or nil
-	end
+	if protocol == "masque" then return get_invalid_masque(node) end
 	local transport = (node.transport or "raw"):lower()
 	if protocol == "hysteria2" or protocol == "http" and node.tls == "1" then transport = "raw" end
 	if not XRAY_TRANSPORT[transport] or node.tls == "1" and node.reality == "1" and not XRAY_REALITY_TRANSPORT[transport] then return "transport" end

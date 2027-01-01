@@ -10,7 +10,8 @@ local core
 getmetatable("").__mod = function(a, b) return a:format(unpack(type(b) == "table" and b or { b })) end
 -- 节点的自定义 JSON 字段直接携带 Lua 表：字段里存编号，解析时按编号取表
 local api, JSON = require "luci.passwall.api", {}
-api.base64Decode = function(text) return text end
+local base64Decode = api.base64Decode
+api.base64Decode = function(text, ...) return JSON[text] and text or base64Decode(text, ...) end
 package.loaded["luci.jsonc"].parse = function(text) return JSON[text] and api.clone(JSON[text]) end
 local function json(t)
 	local id = "json" .. tostring(t)

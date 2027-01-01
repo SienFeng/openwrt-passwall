@@ -119,10 +119,28 @@ end
 function datatypes.ipaddr(s) return datatypes.ip4addr(s) or datatypes.ip6addr(s) end
 function datatypes.hostname(s) return type(s) == "string" and s:match("^[%w%-%._]+$") ~= nil and s:match("[^0-9%.]") ~= nil end
 
+-- Base64，路由器上由 nixio 提供
+local CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+function H.b64(s)
+	return (s:gsub("..?.?", function(c)
+		local a, b, d = c:byte(1, 3)
+		local n, out = a * 65536 + (b or 0) * 256 + (d or 0), ""
+		for i = 3, 0, -1 do local v = math.floor(n / 64 ^ i) % 64; out = out .. CHARS:sub(v + 1, v + 1) end
+		return out:sub(1, #c + 1) .. ("="):rep(3 - #c)
+	end))
+end
+function H.unb64(s)
+	return (s:gsub("=", ""):gsub("..?.?.?", function(c)
+		local n = 0
+		for i = 1, 4 do n = n * 64 + CHARS:find(c:sub(i, i), 1, true) - 1 end
+		return string.char(math.floor(n / 65536), math.floor(n / 256) % 256, n % 256):sub(1, #c - 1)
+	end))
+end
+
 local function sys_call(cmd) H.calls[#H.calls + 1] = cmd; return 1 end
 local mods = {
 	["luci.passwall.com"] = {},
-	["nixio"] = setmetatable({}, { __index = function() return function() end end }),
+	["nixio"] = setmetatable({ bin = { b64encode = H.b64, b64decode = H.unb64 } }, { __index = function() return function() end end }),
 	["nixio.util"] = {},
 	["nixio.fs"] = { access = function(path) return H.exists[path] or false end, readfile = function() end, writefile = function(path, text) H.files[path] = text end, mkdir = function() end, mkdirr = function() end, unlink = function() end },
 	["luci.sys"] = { call = sys_call, exec = function() return "" end },
