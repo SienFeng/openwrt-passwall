@@ -86,6 +86,15 @@ DNS_MODE=xray; check "  按 DNS 方式选择核心" "xray flag=global node=lost"
 check "  Xray 节点照旧" "xray flag=global node=x" "$(start x)"
 SINGBOX_BIN= XRAY_BIN=; start lost > /dev/null; check "  没有核心时不启动" "1" "$(cat "$T/rc")"
 SINGBOX_BIN=/bin/sb XRAY_BIN=/bin/xr
+# 分流节点的 FakeDNS 由各条规则决定，换成分流节点后页面不再显示全局选项，留下的设置不生效，日志也不写
+fake() { start "$1" > "$T/first"; echo "$(grep -c 'remote_fakedns=1' "$T/first")$([ "${resolve_dns_log%+ FakeDNS}" != "$resolve_dns_log" ] && echo " 写日志")"; }
+global_remote_fakedns=1 fx_type=Xray fx_protocol=_shunt fs_type=sing-box fs_protocol=_shunt
+for n in xray:x:fx sing-box:b:fs; do
+	DNS_MODE=${n%%:*}; n=${n#*:}
+	check "全局的 FakeDNS 选项：$DNS_MODE 节点" "1 写日志" "$(fake ${n%:*})"
+	check "  分流节点" "0end" "$(fake ${n#*:})end"
+done
+global_remote_fakedns=
 # Socks 服务的节点丢失：不启动，日志说明原因
 CONFIG=passwall SOCKS_ENABLED=1 APP_PATH=$T svc_enabled=1 svc_node=lost svc_node_lost=$global_node_lost
 uci() {

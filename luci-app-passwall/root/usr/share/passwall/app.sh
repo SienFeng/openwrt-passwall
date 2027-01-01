@@ -722,7 +722,8 @@ start_global() {
 				;;
 			esac
 			local remote_fakedns=$(config_n_get @global[0] remote_fakedns 0)
-			[ "${remote_fakedns}" = "1" ] && {
+			# 分流节点的 FakeDNS 由各条规则决定
+			[ "${remote_fakedns}" = "1" ] && [ "$protocol" != "_shunt" ] && {
 				REMOTE_FAKEDNS=1
 				_args="${_args} remote_fakedns=1"
 				resolve_dns_log="${resolve_dns_log} + FakeDNS"
@@ -803,7 +804,8 @@ start_global() {
 				;;
 			esac
 			local remote_fakedns=$(config_n_get @global[0] remote_fakedns 0)
-			[ "${remote_fakedns}" = "1" ] && {
+			# 分流节点的 FakeDNS 由各条规则决定
+			[ "${remote_fakedns}" = "1" ] && [ "$protocol" != "_shunt" ] && {
 				REMOTE_FAKEDNS=1
 				_args="${_args} remote_fakedns=1"
 				resolve_dns_log="${resolve_dns_log} + FakeDNS"

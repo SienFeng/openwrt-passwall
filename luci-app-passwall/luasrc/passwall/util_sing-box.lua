@@ -2059,9 +2059,8 @@ function gen_config(var)
 			local default_node_id = node.default_node or "_direct"
 			COMMON.default_outbound_tag = gen_shunt_node("default", default_node_id)
 
-			if inner_fakedns == "1" and node["default_fakedns"] == "1" then
-				remote_dns_fake = true
-			end
+			-- 分流节点的 FakeDNS 由各条规则决定，全局选项此时在页面上不显示。默认直连时不使用，旧配置里可能还留着设置
+			remote_dns_fake = inner_fakedns == "1" and node["default_fakedns"] == "1" and COMMON.default_outbound_tag ~= "direct"
 
 			--shunt rule
 			local function foreach_shunt_rule(callback)
@@ -2577,10 +2576,8 @@ function gen_config(var)
 		else
 			if node_id and (redir_port or chain_dns) then
 				local node = get_node_by_id(node_id)
-				if node and node.protocol == "_shunt" then
-					if node.default_node == "_direct" then
-						default_dns_flag = "direct"
-					end
+				if node and node.protocol == "_shunt" and COMMON.default_outbound_tag == "direct" then
+					default_dns_flag = "direct"
 				end
 			else default_dns_flag = "direct"
 			end

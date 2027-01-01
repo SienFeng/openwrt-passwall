@@ -1436,6 +1436,53 @@ for _, c in ipairs({ "xray", "sing-box" }) do
 	eq("规则与默认是同一个节点", kinds(conf, "one.test"), "a>d a>d")
 end
 
+-- FakeDNS 只用于走代理的域名。目标是直连时页面不显示这个选项，旧配置里留下的设置不能生效
+for _, c in ipairs({ "xray", "sing-box" }) do
+	core = c
+	local function T(extra) return with({ a = native("a"), x = native("x"), d = native("d", front("a")), R1 = rule("one.test"), R2 = rule("two.test") }, extra) end
+	local function fake(conf, domain)
+		if core == "xray" then
+			local server
+			for _, v in ipairs(conf.dns.servers) do
+				if v.domains and H.encode(v.domains):find('"domain:' .. domain .. '"', 1, true) then server = v; break end
+			end
+			for _, v in ipairs(conf.dns.servers) do if not server and not v.domains then server = v end end
+			return server.address == "fakedns" and "fake" or "real"
+		end
+		local tag = conf.dns.final
+		for _, r in ipairs(conf.dns.rules) do
+			if match_rule(conf, r, { domain = domain, qtype = "A" }) then tag = r.server; break end
+		end
+		for _, v in ipairs(conf.dns.servers) do if v.tag == tag then return v.type == "fakeip" and "fake" or "real" end end
+	end
+	local function all(conf) return fake(conf, "one.test") .. " " .. fake(conf, "two.test") .. " " .. fake(conf, "other.test") end
+	local ON = { fakedns = "1", R1_fakedns = "1", R2_fakedns = "1", default_fakedns = "1", R1 = "x" }
+	local GLOBAL = { remote_dns_fake = "1" } -- 全局的 FakeDNS 选项。换成分流节点后页面不再显示它
+	local function check(name, want, main, extra, saved)
+		local n = shunt(with(with({}, ON), main))
+		if saved == false then n.default_node = nil end
+		local conf = gen(T({ s = n }), "s", with(with({}, DNS), extra))
+		eq("FakeDNS，" .. name, all(conf), want)
+		if n.default_node == nil or n.default_node == "_direct" then eq("  默认的 DNS", dns_exit(conf, "other.test", "A"), "direct") end
+	end
+	for name, saved in pairs({ ["默认直连"] = true, ["没有保存默认节点"] = false }) do
+		check(name .. "，旧配置留下默认规则的设置", "fake fake real", { R2 = "x" }, nil, saved)
+		check(name .. "，规则直连", "fake real real", { R2 = "_direct" }, nil, saved)
+		check(name .. "，规则跟随默认", "fake real real", { R2 = "_default" }, nil, saved)
+		check(name .. "，规则走链", "fake real real", { R1 = "d" }, nil, saved)
+		check(name .. "，旧配置留下全局的设置", "real real real", { fakedns = "0" }, GLOBAL, saved)
+		check(name .. "，两处都留下", "fake real real", {}, GLOBAL, saved)
+	end
+	check("默认走代理", "fake fake fake", { default_node = "x" })
+	check("默认走链", "fake fake fake", { default_node = "d" })
+	check("默认走代理，默认规则没有开启", "fake real real", { default_node = "x", default_fakedns = "0" })
+	eq("FakeDNS，不是分流节点", fake(gen(T(), "x", with(with({}, DNS), GLOBAL)), "other.test"), "fake")
+	H.load(T())
+	local conf = H.gen(core, nil, { dns_listen_port = "15353", remote_dns_tcp_server = "8.8.8.8", remote_dns_tcp_port = "53", remote_dns_query_strategy = "UseIPv4",
+		direct_dns_udp_server = "223.5.5.5", direct_dns_port = "53", dns_socks_address = "127.0.0.1", dns_socks_port = "1070", remote_dns_fake = "1" })
+	eq("FakeDNS，单独的 DNS 进程", fake(conf, "other.test"), "fake")
+end
+
 -- Socks 服务等进程没有 DNS 参数。按 IP 分流、用 WireGuard 作最后一跳时要先解析域名：走链路的域名要经链路查询，不能交给路由器的 DNS
 for _, c in ipairs({ "xray", "sing-box" }) do
 	core = c
