@@ -1,5 +1,5 @@
 -- 在普通 Lua 5.1 中加载真实的 api.lua 与配置生成器，只替换 LuCI / 系统接口
-local H = { calls = {}, logs = {} }
+local H = { calls = {}, logs = {}, files = {} }
 local SRC = (os.getenv("PASSWALL_SRC") or "luci-app-passwall/luasrc") .. "/passwall/"
 local db = {}
 
@@ -118,7 +118,7 @@ local mods = {
 	["luci.passwall.com"] = {},
 	["nixio"] = setmetatable({}, { __index = function() return function() end end }),
 	["nixio.util"] = {},
-	["nixio.fs"] = { access = function() return false end, readfile = function() end, mkdir = function() end, mkdirr = function() end, unlink = function() end },
+	["nixio.fs"] = { access = function() return false end, readfile = function() end, writefile = function(path, text) H.files[path] = text end, mkdir = function() end, mkdirr = function() end, unlink = function() end },
 	["luci.sys"] = { call = sys_call, exec = function() return "" end },
 	["luci.model.uci"] = { cursor = function() return cursor end },
 	["luci.util"] = { shellquote = function(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end, kspairs = kspairs },

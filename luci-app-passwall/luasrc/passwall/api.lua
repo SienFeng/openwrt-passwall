@@ -596,8 +596,8 @@ function is_local_ip(ip)
 	ip = trim(ip):lower()
 	ip = ip:gsub("^[%w%d]+://", "")   -- 去掉协议头
 		:gsub("/.*$", "")          -- 去掉路径
-		:gsub("^%[", ""):gsub("%]$", "") -- 去掉IPv6方括号
-		:gsub(":%d+$", "")         -- 去掉端口
+	ip = ip:match("^%[(.-)%]") or ip:match("^([^:]+):%d+$") or ip -- 去掉IPv6方括号和端口
+	if not is_ip(ip) then return false end -- 域名也可能以 10.、fd 等开头
 	return ip:match("^127%.") or ip:match("^10%.") or
 		ip:match("^172%.1[6-9]%.") or ip:match("^172%.2[0-9]%.") or
 		ip:match("^172%.3[0-1]%.") or ip:match("^192%.168%.") or
@@ -2558,7 +2558,7 @@ end
 
 -- 这些设置（主节点、访问控制、Socks 服务等，节点写在 node 选项里）用到的节点里，是否有前置、落地，或已丢失的链式节点，
 -- 包括经分组、分流规则和 Socks 服务间接用到的
-local function has_chain(sections)
+function has_chain(sections)
 	local ids, seen, lost = {}, {}, false
 	local function add(id)
 		if id and id ~= "" and not seen[id] then seen[id], ids[#ids + 1] = true, id end
@@ -2599,9 +2599,29 @@ function is_chain_used()
 	return has_chain(sections)
 end
 
--- 分流规则或默认节点的流量是否要经过其他节点，或已经因此被阻断；target_option 是规则名或 default_node
-function is_rule_chained(node, target_option)
-	return get_rule_front(node, target_option) ~= nil or get_rule_blocked(node, target_option) ~= nil or has_chain({ { node = node[target_option] } })
+-- 分流规则的流量是否要经过链式节点，或已经因此被阻断；与默认节点用同一条链路时，跟随默认出口就不会走错，不算在内。
+-- chained_ids：记下各个目标的查找结果，由调用方提供
+function is_rule_chained(node, rule_name, chained_ids)
+	local id, front_id = node[rule_name], get_rule_front(node, rule_name)
+	if id == node.default_node and front_id == get_rule_front(node, "default_node") then return false end
+	if front_id or get_rule_blocked(node, rule_name) then return true end
+	if not id then return false end
+	if chained_ids[id] == nil then chained_ids[id] = has_chain({ { node = id } }) end
+	return chained_ids[id]
+end
+
+-- Socks 服务等进程没有 DNS 参数，平时用路由器的 DNS 解析域名。用到链式节点时改用全局设置中的远程 DNS，
+-- 让这些域名也经链路查询；返回的各项与启动参数同名
+function get_chain_dns()
+	local global = uci_get_c("@global[0]") or {}
+	local dns = { remote_dns_query_strategy = global.filter_proxy_ipv6 == "1" and "UseIPv4" or "UseIP" }
+	if global.v2ray_dns_mode == "doh" or global.v2ray_dns_mode == "http3" then
+		dns.remote_dns_doh = global.remote_dns_doh or "https://1.1.1.1/dns-query"
+	else
+		local server = parseURL(global.remote_dns) or { hostname = "1.1.1.1" }
+		dns.remote_dns_tcp_server, dns.remote_dns_tcp_port = server.hostname, server.port or 53
+	end
+	return dns
 end
 
 -- Socks 服务由单独的进程运行。作目标或前置时，没有启用，或流量又会回到 node_id（当前进程使用的节点）而原地打转，都写日志并返回 true

@@ -1046,6 +1046,8 @@ function gen_config(var)
 	local inbounds = {}
 	local outbounds = {}
 	local COMMON = {}
+	local chain_used = false -- 本进程的流量是否要经过链式节点
+	local chain_dns -- 没有 DNS 参数的进程用到链式节点时补上的远程 DNS
 
 	local xray_settings = api.uci_get_c("@global_xray[0]") or {}
 
@@ -1094,6 +1096,14 @@ function gen_config(var)
 		local balancers = {}
 		local rules = {}
 		if node then
+			chain_used = chain.is_relayed(node, server_host) or api.has_chain({ { node = node_id } })
+			if chain_used and not dns_listen_port then
+				-- 域名要经链路查询，不能交给路由器的 DNS；这样的进程不使用 FakeDNS
+				chain_dns = api.get_chain_dns()
+				remote_dns_tcp_server, remote_dns_tcp_port = chain_dns.remote_dns_tcp_server, chain_dns.remote_dns_tcp_port
+				remote_dns_doh, remote_dns_query_strategy = chain_dns.remote_dns_doh, chain_dns.remote_dns_query_strategy
+				node.fakedns = nil
+			end
 			if server_host and server_port then
 				-- 经本地转发口连接：前置由调用方负责，证书仍按原服务器域名校验
 				if chain.is_relayed(node, server_host) then
@@ -1114,7 +1124,7 @@ function gen_config(var)
 					end
 					-- gRPC 的 :authority 没有 TLS 域名可用时也取服务器地址，其中 IP 和 REALITY 还带端口
 					local reality = node.tls == "1" and node.reality == "1"
-					if reality or api.is_ip(node.address) and not (node.tls == "1" and node.tls_serverName) then
+					if node.port and (reality or api.is_ip(node.address) and not (node.tls == "1" and node.tls_serverName)) then
 						node.grpc_authority = host .. ":" .. node.port
 					elseif node.tls ~= "1" then
 						node.grpc_authority = host
@@ -1632,6 +1642,7 @@ function gen_config(var)
 
 		if node and node.protocol == "_shunt" then
 			inner_fakedns = node.fakedns or "0"
+			local chained_ids = {} -- 几条规则共用同一个目标时，只查找一次它是否用到链式节点
 
 			local function gen_shunt_node(rule_name, _node_id)
 				if not rule_name then return nil end
@@ -1756,6 +1767,9 @@ function gen_config(var)
 							end
 						end
 					end
+					local is_chained = chain_used and outbound_tag ~= "direct" and outbound_tag ~= default_outboundTag and api.is_rule_chained(node, e[".name"], chained_ids)
+					-- DNS 不分入口：规则限定的入口不是发出 DNS 查询的客户端所用的入口时，这些域名不能按它解析，走链路的规则除外
+					local use_dns = not inbound_tag or is_chained or inbound_tag[1] ~= nil and not (dns_listen_port and inbound_tag[1] == "socks-in")
 					local unsupported = false -- 列表里有 Xray 不支持的写法
 					local domains = nil
 					if e.domain_list then
@@ -1764,6 +1778,7 @@ function gen_config(var)
 							outboundTag = outbound_tag,
 							domain = {},
 							fakedns = nil,
+							is_chained = is_chained,
 						}
 						domains = {}
 						string.gsub(e.domain_list, '[^' .. "\r\n" .. ']+', function(w)
@@ -1778,7 +1793,7 @@ function gen_config(var)
 							domain_table.fakedns = true
 						end
 						if #domains == 0 then domains = nil end
-						if outbound_tag and domains then
+						if outbound_tag and domains and use_dns then
 							table.insert(dns_domain_rules, api.clone(domain_table))
 						end
 					end
@@ -1978,11 +1993,13 @@ function gen_config(var)
 				_direct_dns.port = port
 			end
 
-			if COMMON.default_outbound_tag == "direct" then
-				table.insert(dns.servers, _direct_dns)
-			end
+		elseif chain_dns then
+			_direct_dns.address = "localhost"
 		end
-		if dns_listen_port and next(_direct_dns) then
+		if COMMON.default_outbound_tag == "direct" and next(_direct_dns) then
+			table.insert(dns.servers, _direct_dns)
+		end
+		if (dns_listen_port or chain_dns) and next(_direct_dns) then
 			local domain = {}
 			local nodes_domain_text = sys.exec([[uci show passwall | sed -n "s/.*\.\(address\|download_address\)='\([^']*\)'/\2/p" | sort -u]])
 			string.gsub(nodes_domain_text, '[^' .. "\r\n" .. ']+', function(w)
@@ -2190,6 +2207,14 @@ function gen_config(var)
 							qType = "1,28",
 							domain = api.clone(value.domain)
 						})
+						-- 其他类型的查询核心不会按分流规则转发，只能跟随默认出口；走链路的域名不能这样，改为返回空
+						if value.is_chained and value.outboundTag ~= dns_outbound_tag then
+							table.insert(remote_dns_out_rules, {
+								action = "return",
+								rCode = 0,
+								domain = api.clone(value.domain)
+							})
+						end
 					end
 
 					if dns_server then

@@ -3188,3 +3188,12 @@ msgstr "節點【%s】的設定不完整或無效，已阻斷：%s"
 
 msgid "VLESS and Trojan without TLS can only connect to private addresses"
 msgstr "沒有啟用 TLS 的 VLESS 和 Trojan 節點只能連線內部網路位址"
+
+msgid "Shunt rule [%s]: its remote rule sets cannot be downloaded through the proxy chain, so this rule matches all traffic that may belong to them."
+msgstr "分流規則【%s】：遠端規則集無法經代理鏈路下載，因此可能屬於它們的全部流量都按這條規則處理。"
+
+msgid "Shunt rule [%s]: its remote rule sets cannot be downloaded through the proxy chain, so they are ignored."
+msgstr "分流規則【%s】：遠端規則集無法經代理鏈路下載，因此不使用它們。"
+
+msgid "Shunt rule [%s]: its node only has an IPv6 address and cannot reach the IPv4 remote DNS, so its domain names cannot be resolved. Use an IPv6 remote DNS."
+msgstr "分流規則【%s】的節點只有 IPv6 位址，無法連線 IPv4 遠端 DNS，規則中的網域名稱無法解析。請改用 IPv6 遠端 DNS。"

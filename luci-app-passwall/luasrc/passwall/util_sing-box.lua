@@ -276,6 +276,10 @@ function gen_outbound(flag, node, tag, proxy_table)
 			node.transport = nil
 			node.mux = nil
 		end
+		if node.protocol == "naive" then
+			-- NaïveProxy 的 TLS 由核心内置的浏览器网络库处理，以下选项核心不接受，写入后整份配置都无法使用
+			for _, key in ipairs({"alpn", "utls", "reality", "cipherSuites", "tls_disable_sni", "tls_allowInsecure", "tls_pinSHA256"}) do node[key] = nil end
+		end
 		if node.protocol == "hysteria" or node.protocol == "hysteria2" or node.protocol == "tuic" or node.protocol == "naive" or node.protocol == "masque" then
 			node.tls = "1"
 		end
@@ -1371,6 +1375,8 @@ function gen_config(var)
 	local outbounds = {}
 	local rule_set_table = {}
 	local COMMON = {}
+	local chain_used = false -- 本进程的流量是否要经过链式节点
+	local chain_dns -- 没有 DNS 参数的进程用到链式节点时补上的远程 DNS
 
 	local singbox_settings = api.uci_get_c("@global_singbox[0]") or {}
 
@@ -1437,6 +1443,14 @@ function gen_config(var)
 	if node_id then
 		local node = api.uci_get_c(node_id)
 		if node then
+			chain_used = chain.is_relayed(node, server_host) or api.has_chain({ { node = node_id } })
+			if chain_used and not dns_listen_port then
+				-- 域名要经链路查询，不能交给路由器的 DNS；这样的进程不使用 FakeDNS
+				chain_dns = api.get_chain_dns()
+				remote_dns_tcp_server, remote_dns_tcp_port = chain_dns.remote_dns_tcp_server, chain_dns.remote_dns_tcp_port
+				remote_dns_doh, remote_dns_query_strategy = chain_dns.remote_dns_doh, chain_dns.remote_dns_query_strategy
+				node.fakedns = nil
+			end
 			if server_host and server_port then
 				-- 经本地转发口连接：前置由调用方负责，证书仍按原服务器域名校验
 				if chain.is_relayed(node, server_host) then
@@ -1688,6 +1702,7 @@ function gen_config(var)
 					if not to_outbound then return "block" end
 					to_outbound.tag = outbound.tag .. " -> " .. to_outbound.tag
 					to_outbound["_landing"] = true
+					to_outbound["_via_relay"] = not is_native or nil
 					if is_native then
 						local shadowtls_outbound = gen_shadowtls(to_node, to_outbound)
 						if shadowtls_outbound then table.insert(outbounds_table, shadowtls_outbound) end
@@ -1844,6 +1859,7 @@ function gen_config(var)
 				if outbound then
 					if front_tag then
 						outbound["_chain_front"] = front_tag
+						outbound["_via_relay"] = relayed
 						-- 自动切换靠 ut- 前缀复用成员，成员标签须保留前缀
 						if not tag:find("^ut%-") then
 							outbound.tag = front_tag .. " -> " .. outbound.tag
@@ -1871,6 +1887,109 @@ function gen_config(var)
 		end
 
 		rules = {}
+		local rule_names = {} -- 由分流规则生成的路由规则对应的规则名
+		local exit_tags = {} -- 分流规则实际使用的出口，包含完整的链路
+		local proxied_rules = {} -- 不该直连的分流规则：目标是节点，或因目标不可用而阻断（不包括用户主动选择的阻断）
+		local chained_ids = {} -- 几条规则共用同一个目标时，只查找一次它是否用到链式节点
+
+		-- 选择下载远程规则集的出口，并返回核心启动时能否使用它。默认节点不是普通出口时选一个可用节点（urltest 优先）；
+		-- 用到链式节点时只从 exit_tags 中选，否则可能只经过链路中的一跳。没有可用的出口时返回空值
+		local function get_download_tag()
+			local outbound_map, ready_tags = {}, {}
+			for _, v in ipairs(outbounds) do outbound_map[v.tag] = v end
+			-- 规则集在入口开始监听之前下载，那时转发口、WireGuard 和 MASQUE 都还不能用
+			local function is_ready(tag)
+				if ready_tags[tag] == nil then
+					ready_tags[tag] = false
+					local v = outbound_map[tag] or {}
+					local ready = not v["_via_relay"] and v.type ~= "wireguard" and v.type ~= "masque" and (not v.detour or is_ready(v.detour))
+					for _, member in ipairs(v.outbounds or {}) do ready = ready and is_ready(member) end
+					ready_tags[tag] = ready
+				end
+				return ready_tags[tag]
+			end
+			local default_tag = COMMON.default_outbound_tag
+			if default_tag == nil and not chain_used then return nil, true end
+			local tags, other_tags, groups = {}, {}, {}
+			if default_tag and default_tag ~= "block" and default_tag ~= "direct" then
+				if is_ready(default_tag) then return default_tag, true end
+				table.insert(groups, default_tag)
+			end
+			for _, v in ipairs(outbounds) do
+				local usable
+				if chain_used then
+					usable = exit_tags[v.tag]
+				else
+					usable = not v["_flag_proxy_tag"] and not v.detour and v["_id"] and ((v.server and (v.server_port or v.server_ports)) or v.type == "urltest")
+				end
+				if usable then table.insert(v.type == "urltest" and groups or v["_flag_proxy_tag"] and other_tags or tags, v.tag) end
+			end
+			for _, list in ipairs({ groups, tags, other_tags }) do
+				for _, tag in ipairs(list) do
+					if is_ready(tag) then return tag, true end
+				end
+			end
+			local tag = groups[1] or tags[1] or other_tags[1]
+			return tag, not tag and not chain_used
+		end
+
+		-- 核心启动时下载不了远程规则集时，先用固定的内容代替：不该直连的规则匹配全部流量，否则它们的流量会落到后面的规则而直连；其他规则不匹配。
+		-- can_update 表示核心启动后可以下载，固定的内容只用到下载完成为止；否则一直使用
+		local function replace_remote_rule_sets(can_update)
+			-- srs 是用 sing-box rule-set compile 转换 rule 得到的
+			local CONTENTS = {
+				all = {
+					rule = { domain_regex = {".*"}, ip_cidr = {"0.0.0.0/0", "::/0"} },
+					srs = "SRS\1\120\218\98\100\96\97\100\210\211\98\99\100\128\0\38\22\16\201\242\255\255\255\255\2\12\104\64\224\63\58\96\0\4\0\0\255\255\95\102\21\125"
+				},
+				none = {
+					rule = { domain = {"blocked.invalid"} },
+					srs = "SRS\1\120\218\98\100\96\98\96\100\0\131\6\8\35\107\213\170\85\252\41\153\57\137\101\121\153\122\41\169\217\201\249\57\73\255\25\0\1\0\0\255\255\126\146\9\229"
+				}
+			}
+			local function get_initial_path(name, format)
+				local path = CACHE_PATH .. "/singbox_" .. flag .. "_" .. name .. (format == "binary" and ".srs" or ".json")
+				fs.mkdirr(CACHE_PATH)
+				fs.writefile(path, format == "binary" and CONTENTS[name].srs or jsonc.stringify({ version = 1, rules = { CONTENTS[name].rule } }))
+				return path
+			end
+			local function replace(rule, is_proxied)
+				local is_replaced
+				for i, tag in ipairs(rule.rule_set or {}) do
+					local rule_set = rule_set_table[tag]
+					if rule_set.type == "remote" then
+						local name = is_proxied ~= (rule.invert or false) and "all" or "none"
+						local new_tag = tag .. "_" .. name
+						if not rule_set_table[new_tag] then
+							local new_rule_set = { type = "inline", tag = new_tag, rules = { api.clone(CONTENTS[name].rule) } }
+							if can_update then
+								new_rule_set = api.clone(rule_set)
+								new_rule_set.tag = new_tag
+								new_rule_set.initial_path = get_initial_path(name, rule_set.format)
+								new_rule_set.update_interval = "10m" -- 启动后的第一次下载失败时，核心要等到下一次更新才会重试
+							end
+							rule_set_table[new_tag] = new_rule_set
+						end
+						rule.rule_set[i] = new_tag
+						is_replaced = true
+					end
+				end
+				return is_replaced
+			end
+			local logged = {}
+			for _, rule in ipairs(rules) do
+				local name = rule_names[rule]
+				if replace(rule, proxied_rules[name] or false) and not can_update and not logged[name] then
+					logged[name] = true
+					api.log(2, api.i18n.translatef(proxied_rules[name] and "Shunt rule [%s]: its remote rule sets cannot be downloaded through the proxy chain, so this rule matches all traffic that may belong to them."
+						or "Shunt rule [%s]: its remote rule sets cannot be downloaded through the proxy chain, so they are ignored.", api.uci_get_c(name, "remarks") or name))
+				end
+			end
+			for _, value in ipairs(dns_domain_rules) do replace(value, proxied_rules[value.shunt_tag] or false) end
+			for tag, v in pairs(rule_set_table) do
+				if v.type == "remote" and not v.initial_path then rule_set_table[tag] = nil end
+			end
+		end
 
 		if node and node.protocol == "_shunt" then
 			inner_fakedns = node.fakedns or "0"
@@ -1989,9 +2108,13 @@ function gen_config(var)
 				end
 				local outboundTag = gen_shunt_node(e[".name"])
 				if outboundTag and e.remarks then
+					local target_id = node[e[".name"]]
 					if outboundTag == "default" then
-						outboundTag = COMMON.default_outbound_tag
+						outboundTag, target_id = COMMON.default_outbound_tag, default_node_id
 					end
+					if outboundTag and outboundTag ~= "block" and outboundTag ~= "direct" then exit_tags[outboundTag] = true end
+					proxied_rules[e[".name"]] = chain_used and outboundTag ~= "direct" and target_id ~= "_blackhole"
+					local is_chained = chain_used and outboundTag ~= "direct" and outboundTag ~= COMMON.default_outbound_tag and api.is_rule_chained(node, e[".name"], chained_ids)
 					local protocols = nil
 					if e["protocol"] and e["protocol"] ~= "" then
 						protocols = {}
@@ -2019,6 +2142,9 @@ function gen_config(var)
 							end
 						end
 					end
+
+					-- DNS 不分入口：规则限定的入口不是发出 DNS 查询的客户端所用的入口时，这些域名不能按它解析，走链路的规则除外
+					local use_dns = not inboundTag or is_chained or inboundTag[1] ~= nil and not (dns_listen_port and inboundTag[1] == "socks-in")
 
 					local rule = {
 						action = "route",
@@ -2105,6 +2231,7 @@ function gen_config(var)
 							domain_regex = {},
 							rule_set = {},
 							fakedns = nil,
+							is_chained = is_chained,
 							invert = e.invert == "1" and true or nil
 						}
 						string.gsub(e.domain_list, '[^' .. "\r\n" .. ']+', function(w)
@@ -2147,8 +2274,13 @@ function gen_config(var)
 							domain_table.fakedns = true
 						end
 
-						if outboundTag and (rule.domain or rule.domain_suffix or rule.domain_keyword or rule.domain_regex or rule.rule_set) then
-							table.insert(dns_domain_rules, api.clone(domain_table))
+						if outboundTag and has_domain_match then
+							if use_dns then
+								table.insert(dns_domain_rules, api.clone(domain_table))
+							elseif domain_table.invert then
+								-- 反选的规则匹配其他入口的全部流量
+								table.insert(dns_domain_rules, { shunt_tag = e[".name"], outboundTag = outboundTag, domain = {}, is_chained = is_chained, fakedns = domain_table.fakedns })
+							end
 						end
 					end
 
@@ -2200,11 +2332,14 @@ function gen_config(var)
 						local resolve_rule = api.clone(rule)
 						resolve_rule.action = "resolve"
 						resolve_rule.strategy = "ipv6_only"
-						resolve_rule.server = "remote"
+						-- 走链路的规则只能用它自己的远程 DNS；没有 DNS 参数的进程没有远程 DNS
+						resolve_rule.server = not (dns_listen_port or chain_dns) and "direct" or is_chained and e[".name"] or "remote"
 						resolve_rule.outbound = nil
 						table.insert(rules, resolve_rule)
+						rule_names[resolve_rule] = e[".name"]
 					end
 					table.insert(rules, rule)
+					rule_names[rule] = e[".name"]
 				end
 			end)
 
@@ -2250,6 +2385,12 @@ function gen_config(var)
 			end
 		end
 
+		local is_ready
+		COMMON.download_tag, is_ready = get_download_tag()
+		if not is_ready and (chain_used or version_ge_1_14_0) then
+			replace_remote_rule_sets(COMMON.download_tag and version_ge_1_14_0)
+		end
+
 		for index, value in ipairs(rules) do
 			table.insert(route.rules, rules[index])
 		end
@@ -2259,7 +2400,7 @@ function gen_config(var)
 		route.final = COMMON.default_outbound_tag
 	end
 
-	if dns_listen_port then
+	if dns_listen_port or chain_dns then
 		dns = {
 			servers = {},
 			rules = {},
@@ -2406,12 +2547,14 @@ function gen_config(var)
 				server_port = port,
 				detour = "direct",
 			})
+		else
+			table.insert(dns.servers, { type = "local", tag = "direct" })
 		end
 
 		local default_dns_flag = "remote"
 		if dns_socks_address and dns_socks_port then
 		else
-			if node_id and redir_port then
+			if node_id and (redir_port or chain_dns) then
 				local node = get_node_by_id(node_id)
 				if node and node.protocol == "_shunt" then
 					if node.default_node == "_direct" then
@@ -2423,6 +2566,23 @@ function gen_config(var)
 		end
 		dns.final = default_dns_flag
 		dns.strategy = "prefer_ipv6"
+
+		-- 复制一条规则，只用于指定类型的查询。反选作用于规则的全部条件，因此查询类型要放在它外面
+		local function clone_for_query_type(rule, query_type)
+			rule = api.clone(rule)
+			if not rule.invert then
+				rule.query_type = query_type
+				return rule
+			end
+			local match = {}
+			for _, key in ipairs({"domain", "domain_suffix", "domain_keyword", "domain_regex", "rule_set", "invert"}) do
+				match[key], rule[key] = rule[key], nil
+			end
+			rule.type = "logical"
+			rule.mode = "and"
+			rule.rules = { { query_type = query_type }, match }
+			return rule
+		end
 
 		--按分流顺序DNS
 		if dns_domain_rules and #dns_domain_rules > 0 then
@@ -2448,11 +2608,9 @@ function gen_config(var)
 					if value.outboundTag == "direct" then
 						local block_rule
 						if direct_strategy == "ipv4_only" then
-							block_rule = api.clone(dns_rule)
-							block_rule.query_type = { "AAAA" }
+							block_rule = clone_for_query_type(dns_rule, { "AAAA" })
 						elseif direct_strategy == "ipv6_only" then
-							block_rule = api.clone(dns_rule)
-							block_rule.query_type = { "A" }
+							block_rule = clone_for_query_type(dns_rule, { "A" })
 						end
 						if block_rule then
 							block_rule.action = "predefined"
@@ -2468,11 +2626,9 @@ function gen_config(var)
 						if true then
 							local block_rule
 							if remote_strategy == "ipv4_only" then
-								block_rule = api.clone(dns_rule)
-								block_rule.query_type = { "AAAA" }
+								block_rule = clone_for_query_type(dns_rule, { "AAAA" })
 							elseif remote_strategy == "ipv6_only" then
-								block_rule = api.clone(dns_rule)
-								block_rule.query_type = { "A" }
+								block_rule = clone_for_query_type(dns_rule, { "A" })
 							end
 							if block_rule then
 								block_rule.action = "predefined"
@@ -2485,7 +2641,11 @@ function gen_config(var)
 						end
 						dns_rule.client_subnet = remote_dns_client_ip
 						local ipv4_remote_dns = remote_server.server and api.is_ip(remote_server.server) and not api.is_ipv6(remote_server.server)
-						if value.outboundTag ~= COMMON.default_outbound_tag and (remote_server.address or remote_server.server) and not (ipv6_wireguard_tags[value.outboundTag] and ipv4_remote_dns) then
+						local is_unreachable = ipv6_wireguard_tags[value.outboundTag] and ipv4_remote_dns
+						if is_unreachable and value.is_chained then
+							api.log(2, api.i18n.translatef("Shunt rule [%s]: its node only has an IPv6 address and cannot reach the IPv4 remote DNS, so its domain names cannot be resolved. Use an IPv6 remote DNS.", api.uci_get_c(value.shunt_tag, "remarks") or value.shunt_tag))
+						end
+						if value.outboundTag ~= COMMON.default_outbound_tag and (remote_server.address or remote_server.server) and (not is_unreachable or value.is_chained) then
 							local remote_dns_server = api.clone(remote_server)
 							remote_dns_server.tag = value.shunt_tag
 							local is_local = (remote_server.address and api.is_local_ip(remote_server.address)) or
@@ -2495,14 +2655,7 @@ function gen_config(var)
 							dns_rule.server = remote_dns_server.tag
 						end
 						if value.fakedns then
-							local fakedns_dns_rule = api.clone(dns_rule)
-							if remote_strategy == "ipv4_only" then
-								fakedns_dns_rule.query_type = { "A" }
-							elseif remote_strategy == "ipv6_only" then
-								fakedns_dns_rule.query_type = { "AAAA" }
-							else
-								fakedns_dns_rule.query_type = { "A", "AAAA" }
-							end
+							local fakedns_dns_rule = clone_for_query_type(dns_rule, remote_strategy == "ipv4_only" and { "A" } or remote_strategy == "ipv6_only" and { "AAAA" } or { "A", "AAAA" })
 							fakedns_dns_rule.server = fakedns_tag
 							fakedns_dns_rule.rewrite_ttl = 1
 							fakedns_dns_rule.disable_cache = true
@@ -2559,21 +2712,23 @@ function gen_config(var)
 			remote_server.type = "hosts"
 			remote_server.predefined = { ["blocked.invalid"] = "127.0.0.1" }
 		end
-		local dns_in_inbound = {
-			type = "direct",
-			tag = "dns-in",
-			listen = "127.0.0.1",
-			listen_port = tonumber(dns_listen_port),
-		}
-		table.insert(inbounds, dns_in_inbound)
-		table.insert(route.rules, {
-			action = "sniff",
-			inbound = dns_in_inbound.tag
-		})
-		table.insert(route.rules, 1, {
-			action = "hijack-dns",
-			inbound = dns_in_inbound.tag
-		})
+		if dns_listen_port then
+			local dns_in_inbound = {
+				type = "direct",
+				tag = "dns-in",
+				listen = "127.0.0.1",
+				listen_port = tonumber(dns_listen_port),
+			}
+			table.insert(inbounds, dns_in_inbound)
+			table.insert(route.rules, {
+				action = "sniff",
+				inbound = dns_in_inbound.tag
+			})
+			table.insert(route.rules, 1, {
+				action = "hijack-dns",
+				inbound = dns_in_inbound.tag
+			})
+		end
 	end
 
 	if not dns then
@@ -2632,6 +2787,26 @@ function gen_config(var)
 		})
 	end
 
+	-- 规则集同时含有域名和 IP 时，核心会把每个域名都先交给这条规则的 DNS 查询，再核对结果中的 IP：走链路的域名会被直连 DNS 查询，
+	-- 阻断规则则匹配全部域名。1.14 起只要有规则限定了 query_type 就只比较域名
+	local has_rule_set, has_query_type
+	for _, rule in ipairs(dns.rules) do
+		for _, match in ipairs(rule.rules or { rule }) do
+			has_rule_set = has_rule_set or match.rule_set ~= nil
+			has_query_type = has_query_type or match.query_type ~= nil
+		end
+	end
+	if has_rule_set and not (has_query_type and version_ge_1_14_0) then
+		if chain_used and version_ge_1_14_0 then
+			table.insert(dns.rules, { query_type = { "A", "AAAA" }, action = "route", server = dns.final }) -- 与默认的 DNS 相同
+		end
+		for _, rule in ipairs(dns.rules) do
+			for _, match in ipairs(rule.action == "predefined" and (rule.rules or { rule }) or {}) do
+				if match.rule_set then match.rule_set_ip_cidr_match_source = true end
+			end
+		end
+	end
+
 	if COMMON.default_outbound_tag == "block" then
 		route.final = nil
 		table.insert(route.rules, {
@@ -2642,32 +2817,18 @@ function gen_config(var)
 	if next(rule_set_table) then
 		route.rule_set = {}
 		for k, v in pairs(rule_set_table) do
+			-- 1.14 之前没有单独的 HTTP 客户端，不指定出口时使用第一个出站
+			if chain_used and v.type == "remote" and not version_ge_1_14_0 then v.download_detour = COMMON.download_tag end
 			table.insert(route.rule_set, v)
 		end
 	end
 
 	local http_clients
 	if outbounds then
-		local proxy_tag = COMMON.default_outbound_tag
-		if proxy_tag == "block" or proxy_tag == "direct" then  -- 如默认节点是特殊节点，则选一个可用节点作为出口(urltest优先)
-			local first_node
-			for _, v in ipairs(outbounds) do
-				if not v["_flag_proxy_tag"] and not v.detour and v["_id"] and ((v.server and (v.server_port or v.server_ports)) or v.type == "urltest") then
-					first_node = first_node or v.tag
-					if v.type == "urltest" then
-						proxy_tag = v.tag
-						break
-					end
-				end
-			end
-			if proxy_tag == COMMON.default_outbound_tag then
-				proxy_tag = first_node
-			end
-		end
 		http_clients = {
 			{
 				tag = "remote_http_client",
-				detour = proxy_tag
+				detour = COMMON.download_tag
 			},
 			{
 				tag = "direct_http_client",
