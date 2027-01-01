@@ -67,6 +67,35 @@ function pwFill(id, data) {
 	return document.getElementById(id).innerHTML.replace(/\{\{(\w+)\}\}/g, (all, name) => name.endsWith("_html") ? data[name] : pwEscape(data[name]));
 }
 
+// 摆放节点选择面板：优先放在控件下面，放不下时放到上面；两边都不够时缩短面板，左右也不超出屏幕
+function pwPlacePanel(panel, display, maxHeight, minWidth) {
+	const GAP = 2;
+	const rect = display.getBoundingClientRect();
+	const list = panel.querySelector('[id$=".list"]');
+	// 网页比屏幕宽时，手机会缩小显示，innerHeight 随之变大，所以取较小的
+	const viewWidth = document.documentElement.clientWidth;
+	const viewHeight = Math.min(window.innerHeight, document.documentElement.clientHeight);
+	const roomWidth = viewWidth - GAP * 2;
+
+	minWidth = Math.min(Math.max(rect.width, minWidth), roomWidth);
+	panel.style.width = "max-content";
+	panel.style.minWidth = minWidth + "px";
+	panel.style.maxWidth = Math.max(minWidth, Math.min(viewWidth - rect.left - 12, roomWidth)) + "px";
+
+	const fullHeight = Math.min(panel.offsetHeight - list.clientHeight + list.scrollHeight, maxHeight);
+	const spaceBelow = viewHeight - rect.bottom - GAP * 2;
+	const spaceAbove = rect.top - GAP * 2;
+	const isUp = spaceBelow < fullHeight && spaceAbove > spaceBelow;
+	// 屏幕太矮时宁可盖住控件，也要留出搜索框和几行候选
+	maxHeight = Math.min(maxHeight, Math.max(isUp ? spaceAbove : spaceBelow, 160), viewHeight - GAP * 2);
+	panel.style.maxHeight = maxHeight + "px";
+	panel.style.minHeight = Math.min(100, maxHeight) + "px";
+
+	const top = isUp ? rect.top - GAP - panel.offsetHeight : rect.bottom + GAP;
+	panel.style.top = Math.max(GAP, Math.min(top, viewHeight - GAP - panel.offsetHeight)) + "px";
+	panel.style.left = Math.max(GAP, Math.min(rect.left, viewWidth - GAP - panel.offsetWidth)) + "px";
+}
+
 // 会改动设置、删除文件或执行动作的接口只接受带 token 的 POST，pwToken 由页面给出。
 // 旧版 LuCI 没有静态的 XHR.post()，实例的回调也没有解析好的 JSON，所以不用它。
 function pwPost(url, params, callback) {

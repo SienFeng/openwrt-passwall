@@ -6,6 +6,12 @@ local api = map.api
 <script src="<%=resource%>/view/<%=api.appname%>/cbi.js"></script>
 <script src="<%=resource%>/view/<%=api.appname%>/func.js?v=request1"></script>
 
+<style>
+/* Long addresses and paths must not make the page wider than a phone screen. */
+.cbi-value-field {
+	overflow-wrap: break-word;
+}
+</style>
 <script type="text/javascript">
 	//<![CDATA[
 	var pwToken = '<%=token%>';

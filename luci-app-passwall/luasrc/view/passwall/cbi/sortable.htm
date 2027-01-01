@@ -6,10 +6,9 @@ local appname = self.appname or map.config
 -%>
 <script src="<%=resource%>/view/<%=api.appname%>/Sortable.min.js"></script>
 <style>
-	table .cbi-button-up,
-	table .cbi-button-down,
-	.td.cbi-section-actions .cbi-button-up,
-	.td.cbi-section-actions .cbi-button-down {
+	/* Rows are dragged instead. The buttons stay available if dragging cannot be set up. */
+	#cbi-<%=appname%>-<%=sectiontype%>:not(.sort-by-button) .cbi-button-up,
+	#cbi-<%=appname%>-<%=sectiontype%>:not(.sort-by-button) .cbi-button-down {
 		display: none !important;
 	}
 
@@ -38,8 +37,43 @@ local appname = self.appname or map.config
 	}
 
 	@media screen and (max-width: 1152px) {
-		#cbi-<%=appname%>-<%=sectiontype%> .cbi-section-table-titles {
+		#cbi-<%=appname%>-<%=sectiontype%> table .cbi-section-table-titles {
 			display: none !important;
+		}
+	}
+
+	/* Older LuCI versions build the table from div elements and keep it as wide as on a desktop. Show each row as a card on phones, like newer versions do. */
+	@media screen and (max-width: 767px) {
+		#cbi-<%=appname%>-<%=sectiontype%> div.cbi-section-table {
+			display: block;
+		}
+
+		#cbi-<%=appname%>-<%=sectiontype%> div.cbi-section-table > .cbi-section-table-titles {
+			display: none;
+		}
+
+		#cbi-<%=appname%>-<%=sectiontype%> div.cbi-section-table > .cbi-section-table-row {
+			display: flex;
+			flex-wrap: wrap;
+		}
+
+		#cbi-<%=appname%>-<%=sectiontype%> div.cbi-section-table .td {
+			display: block;
+			box-sizing: border-box;
+			margin: 0;
+			flex: 1 1 50%;
+			min-width: 0;
+			width: auto !important;
+			height: auto;
+		}
+
+		#cbi-<%=appname%>-<%=sectiontype%> div.cbi-section-table .td[data-title]::before {
+			content: attr(data-title);
+			display: block;
+		}
+
+		#cbi-<%=appname%>-<%=sectiontype%> div.cbi-section-table .td.cbi-section-actions {
+			flex: 1 1 100%;
 		}
 	}
 </style>
@@ -47,12 +81,40 @@ local appname = self.appname or map.config
 	//<![CDATA[
 	//Add drag-and-drop sorting
 	document.addEventListener("DOMContentLoaded", function () {
+		var section = document.getElementById("cbi-<%=appname%>-<%=sectiontype%>");
+		if (!section) return;
+		// Older LuCI versions build the table from div elements.
+		var ROW = ".cbi-section-table-row:not(.placeholder)";
+
 		function initSortableForTable() {
-			var section = document.getElementById("cbi-<%=appname%>-<%=sectiontype%>");
-			if (!section) return;
+			var rows = section.querySelectorAll(ROW);
+			var root = rows[0].parentNode;
+			if (root._sortable_initialized) return root._sortable_instance;
+			root._sortable_initialized = true;
+
+			// save origin order
+			root._origOrder = getCurrentOrder(root);
+
+			try {
+				root._sortable_instance = Sortable.create(root, {
+					handle: ".drag-handle",
+					draggable: ROW,
+					animation: 150,
+					ghostClass: "dragging-row",
+					fallbackOnBody: true,
+					forceFallback: false,
+					swapThreshold: 0.65,
+					onEnd: function (evt) {
+						updateHiddenInput(root, section);
+					}
+				});
+			} catch (e) {
+				section.classList.add("sort-by-button");
+				console.error("Sortable init failed:", e);
+				return;
+			}
 
 			// === insert drag handle ===
-			var rows = section.querySelectorAll("tr");
 			rows.forEach(function(row) {
 				var btn = row.querySelector(".cbi-button-remove:last-of-type");
 				if (!btn) return;
@@ -63,41 +125,13 @@ local appname = self.appname or map.config
 				handle.innerHTML = "⠿";
 				btn.after(handle);
 			});
-
-			// === init Sortable ===
-			var table = section.getElementsByTagName("table")[0];
-			if (!table) return;
-			var root = table.tBodies[0] || table;
-			if (root._sortable_initialized) return root._sortable_instance;
-			root._sortable_initialized = true;
-
-			// save origin order
-			root._origOrder = getCurrentOrder(root);
-
-			try {
-				root._sortable_instance = Sortable.create(root, {
-					handle: ".drag-handle",
-					draggable: "tr.cbi-section-table-row",
-					animation: 150,
-					ghostClass: "dragging-row",
-					fallbackOnBody: true,
-					forceFallback: false,
-					swapThreshold: 0.65,
-					onEnd: function (evt) {
-						updateHiddenInput(root, section);
-					}
-				});
-				return root._sortable_instance;
-			} catch (e) {
-				root._sortable_initialized = false;
-				console.error("Sortable init failed:", e);
-			}
+			return root._sortable_instance;
 		}
 
 		// get table current line order
 		function getCurrentOrder(root) {
 			var order = [];
-			var rows = root.querySelectorAll("tr.cbi-section-table-row");
+			var rows = root.querySelectorAll(ROW);
 			rows.forEach(function (tr) {
 				var id = tr.id || "";
 				if (id.startsWith("cbi-<%=appname%>-"))
@@ -141,17 +175,17 @@ local appname = self.appname or map.config
 
 		// === wait TypedSection ===
 		(function waitStable() {
-			var last = 0, stable = 0;
+			var last = 0, stable = 0, frames = 0;
 			var THRESHOLD = 5;
 			function tick() {
-				var count = document.querySelectorAll("tr.cbi-section-table-row").length;
+				var count = section.querySelectorAll(ROW).length;
 				if (count && count === last) stable++;
 				else stable = 0;
 
 				last = count;
 				if (stable >= THRESHOLD)
 					setTimeout(initSortableForTable, 200);
-				else
+				else if (++frames < 300) // the list may be empty
 					requestAnimationFrame(tick);
 			}
 			tick();

@@ -90,8 +90,8 @@ local appname = map.config
 				return;
 			}
 
-			const rows = Array.from(document.querySelectorAll("tr.cbi-section-table-row"))
-				.filter(row => !row.classList.contains("placeholder")); // 排除无配置行
+			// 旧版 LuCI 的表格用 div 拼成，不能按 tr 找；排除无配置行
+			const rows = document.querySelectorAll("#cbi-<%=appname%>-haproxy_config .cbi-section-table-row:not(.placeholder)");
 
 			if (rows.length <= 1) return;
 

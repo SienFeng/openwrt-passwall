@@ -24,6 +24,7 @@ api.util.pcdata = pcdata
 api.sys.exec = function() return "/usr/bin/core" end
 
 -- 把模板拆成文字和 <% %> 代码块，再按 LuCI 的规则转换成 Lua 代码执行，返回生成的网页
+-- 与 LuCI 相同，代码块之间不换行，所以代码块末尾不能有 -- 注释
 local function compile(text)
 	local out, pos, strip = {}, 1, false
 	while true do
@@ -32,7 +33,7 @@ local function compile(text)
 		if strip then s = s:gsub("^%s+", "") end
 		if body and body:sub(1, 1) == "-" then s, body = s:gsub("%s+$", ""), body:sub(2) end
 		out[#out + 1] = ("write(%q)"):format(s)
-		if not from then return table.concat(out, "\n") end
+		if not from then return table.concat(out, " ") end
 		strip = body:sub(-1) == "-"
 		if strip then body = body:sub(1, -2) end
 		local kind, rest = body:sub(1, 1), body:sub(2)
@@ -185,6 +186,7 @@ for path in files:lines() do
 		expression = expression:match("^%s*(.-)%s*$")
 		if not is_safe(expression) then unsafe[#unsafe + 1] = expression end
 	end
+	eq(file .. " 可以编译", select(2, loadstring(compile(text))), nil)
 	eq(file .. " 写进网页的内容都已转义", table.concat(unsafe, "  "), "")
 	eq(file .. " 不使用浏览器传来的网址", text:find("REQUEST_URI", 1, true), nil)
 	eq(file .. " 不执行返回的内容", text:find("eval(", 1, true), nil)
@@ -195,6 +197,17 @@ for path in files:lines() do
 end
 files:close()
 eq("检查到全部模板", count > 40, true)
+
+-- LuCI 18.06 的表格由 div 组成，按 tr 查找行时，排序和新增行会失效
+for _, file in ipairs({ "cbi/sortable.htm", "haproxy/js.htm" }) do
+	local text = read(VIEW .. file):gsub("function hideSortColumn.-\n\t\t}\n", "")
+	eq(file .. " 不按 tr 查找表格的行", text:match('["\' ]tr%.cbi%-section%-table%-row'), nil)
+	eq(file .. " 跳过空列表的提示行", text:find(".cbi-section-table-row:not(.placeholder)", 1, true) ~= nil, true)
+end
+-- 三种节点选择器共用一个摆放面板的函数，位置由 page_test.js 检查
+for _, file in ipairs({ "nodes_listvalue_com", "nodes_value_com", "nodes_dynamiclist_com" }) do
+	eq(file .. " 用公共函数摆放面板", select(2, read(VIEW .. "cbi/" .. file .. ".htm"):gsub("pwPlacePanel%(", "")), 1)
+end
 
 -- 页面脚本拼接 HTML 时，名称、地址等都要经过转义函数
 local parts = { escaped = true, id = true, table_html = true, ["group_nodes[group].length"] = true, ["group_shunt_rules[group].length"] = true }
