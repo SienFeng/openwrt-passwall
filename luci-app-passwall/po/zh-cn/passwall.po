@@ -3314,3 +3314,57 @@ msgstr "回落"
 
 msgid "format: dest,path,xver"
 msgstr "格式：dest,path,xver"
+
+msgid "it has a preproxy node, but the target is a Socks service, which cannot be used after other nodes"
+msgstr "设置了前置，但目标是 Socks 服务，不能接在其他节点之后"
+
+msgid "Socks service [%s] is not enabled, so the traffic that uses it is blocked."
+msgstr "Socks 服务【%s】没有启用，已阻断使用它的流量。"
+
+msgid "Node [%s] is blocked: its landing node [%s] is a Socks service."
+msgstr "节点【%s】的落地节点【%s】是 Socks 服务，已阻断。"
+
+msgid "Node [%s] is blocked: no network interface is set."
+msgstr "节点【%s】没有设置出口网卡，已阻断。"
+
+msgid "Node [%s] is blocked: its settings are incomplete or invalid: %s"
+msgstr "节点【%s】的设置不完整或无效，已阻断：%s"
+
+msgid "VLESS and Trojan without TLS can only connect to private addresses"
+msgstr "没有启用 TLS 的 VLESS 和 Trojan 节点只能连接内网地址"
+
+msgid "Shunt rule [%s]: its remote rule sets cannot be downloaded through the proxy chain, so this rule matches all traffic that may belong to them."
+msgstr "分流规则【%s】：远程规则集无法经代理链路下载，因此可能属于它们的全部流量都按这条规则处理。"
+
+msgid "Shunt rule [%s]: its remote rule sets cannot be downloaded through the proxy chain, so they are ignored."
+msgstr "分流规则【%s】：远程规则集无法经代理链路下载，因此不使用它们。"
+
+msgid "Shunt rule [%s]: its node only has an IPv6 address and cannot reach the IPv4 remote DNS, so its domain names cannot be resolved. Use an IPv6 remote DNS."
+msgstr "分流规则【%s】的节点只有 IPv6 地址，无法连接 IPv4 远程 DNS，规则中的域名无法解析。请改用 IPv6 远程 DNS。"
+
+msgid "Server [%s] is not started: %s"
+msgstr "服务端【%s】没有启动：%s"
+
+msgid "the selected user no longer exists or has no username or password"
+msgstr "选用的用户已不存在，或没有填写用户名、密码"
+
+msgid "Shunt rule [%s]: the rule set file %s does not exist, so this rule matches all traffic that may belong to it."
+msgstr "分流规则【%s】：规则集文件 %s 不存在，因此可能属于它的全部流量都按这条规则处理。"
+
+msgid "Shunt rule [%s]: the rule set file %s does not exist, so it is ignored."
+msgstr "分流规则【%s】：规则集文件 %s 不存在，因此不使用它。"
+
+msgid "no network interface is set"
+msgstr "没有填写网络接口"
+
+msgid "Ignored invalid port settings: %s"
+msgstr "已忽略写错的端口：%s"
+
+msgid "No mode is set for ACL [%s], so it is not proxied. Open the rule, select a mode and save it."
+msgstr "访问控制【%s】没有设置模式，按不代理处理。请打开这条规则，选择模式后保存。"
+
+msgid "%s firewall rules are incomplete. The system firewall may have restarted while they were loading. Loading them again."
+msgstr "%s 防火墙规则不完整，可能是加载期间系统防火墙重启过，正在重新加载。"
+
+msgid "Failed to load all %s firewall rules."
+msgstr "%s 防火墙规则没有全部加载。"

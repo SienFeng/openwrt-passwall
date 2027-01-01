@@ -73,7 +73,8 @@ if ! error=$(lua /usr/share/passwall/migrate.lua 2>&1); then
 fi
 
 rm -f /usr/share/passwall/rules/*.nft
-rm -rf /tmp/etc/passwall_tmp
+# 隐藏文件是重启期间阻断规则的记录，新版启动后还要用
+rm -rf /tmp/etc/passwall_tmp/*
 
 rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
 rm -rf /tmp/luci-modulecache

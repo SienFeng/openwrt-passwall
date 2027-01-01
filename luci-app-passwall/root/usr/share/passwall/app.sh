@@ -722,7 +722,8 @@ start_global() {
 				;;
 			esac
 			local remote_fakedns=$(config_n_get @global[0] remote_fakedns 0)
-			[ "${remote_fakedns}" = "1" ] && {
+			# 分流节点的 FakeDNS 由各条规则决定
+			[ "${remote_fakedns}" = "1" ] && [ "$protocol" != "_shunt" ] && {
 				REMOTE_FAKEDNS=1
 				_args="${_args} remote_fakedns=1"
 				resolve_dns_log="${resolve_dns_log} + FakeDNS"
@@ -803,7 +804,8 @@ start_global() {
 				;;
 			esac
 			local remote_fakedns=$(config_n_get @global[0] remote_fakedns 0)
-			[ "${remote_fakedns}" = "1" ] && {
+			# 分流节点的 FakeDNS 由各条规则决定
+			[ "${remote_fakedns}" = "1" ] && [ "$protocol" != "_shunt" ] && {
 				REMOTE_FAKEDNS=1
 				_args="${_args} remote_fakedns=1"
 				resolve_dns_log="${resolve_dns_log} + FakeDNS"
@@ -1122,6 +1124,14 @@ need_shunt_rules() {
 	return 1
 }
 
+# 单独的 DNS 进程分配的假地址，运行节点的进程不认识。页面不允许这样保存（Socks 服务除外），从节点列表切换主节点时会留下原来的设置
+can_use_fakedns() {
+	[ "$(config_n_get @global[0] remote_fakedns 0)" = "1" ] || return 1
+	[ "$(config_get_type "$NODE")" = "socks" ] && return 0
+	log_i18n 2 "Node must be '%s' type to use FakeDNS." "$1"
+	return 1
+}
+
 start_dns() {
 	log_i18n 0 "DNS resolution:"
 
@@ -1139,7 +1149,7 @@ start_dns() {
 		[ "$(config_n_get "$acl_section" dns_shunt)" = "dnsmasq" ] && ACL_RULE_DNSMASQ=1
 		if [ "$ENABLED_ACLS" = "1" ] && [ "$use_shunt_rules" = "0" ] &&
 			{ [ "$TCP_PROXY_MODE" = "disable" ] || [ "$UDP_PROXY_MODE" = "disable" ]; }; then
-			[ "$(config_n_get "$acl_section" mode 1)" = "0" ] && continue
+			[ "$(config_n_get "$acl_section" mode 0)" = "0" ] && continue
 			acl_node=$(config_n_get "$acl_section" node)
 			[ "$acl_node" = "default" ] || [ "$(config_n_get "$acl_section" use_global_config 0)" = "1" ] || continue
 			tcp_ports=$(config_n_get "$acl_section" tcp_no_redir_ports "$TCP_NO_REDIR_PORTS")
@@ -1210,8 +1220,7 @@ start_dns() {
 			_args="${_args} direct_dns_query_strategy=${DIRECT_DNS_QUERY_STRATEGY}"
 			_args="${_args} remote_dns_query_strategy=${REMOTE_DNS_QUERY_STRATEGY}"
 			DNSMASQ_FILTER_PROXY_IPV6=0
-			local remote_fakedns=$(config_n_get @global[0] remote_fakedns 0)
-			[ "${remote_fakedns}" = "1" ] && {
+			can_use_fakedns "Sing-Box" && {
 				REMOTE_FAKEDNS=1
 				_args="${_args} remote_fakedns=1"
 				USE_FAKEDNS=1
@@ -1252,8 +1261,7 @@ start_dns() {
 			_args="${_args} direct_dns_query_strategy=${DIRECT_DNS_QUERY_STRATEGY}"
 			_args="${_args} remote_dns_query_strategy=${REMOTE_DNS_QUERY_STRATEGY}"
 			DNSMASQ_FILTER_PROXY_IPV6=0
-			local remote_fakedns=$(config_n_get @global[0] remote_fakedns 0)
-			[ "${remote_fakedns}" = "1" ] && {
+			can_use_fakedns "Xray" && {
 				REMOTE_FAKEDNS=1
 				_args="${_args} remote_fakedns=1"
 				USE_FAKEDNS=1
@@ -1470,7 +1478,8 @@ start_haproxy() {
 }
 
 acl_app() {
-	local items=$(uci show ${CONFIG} | grep "=acl_rule" | cut -d '.' -sf 2 | cut -d '=' -sf 1)
+	# 没有名称的段要用内部编号（-X），@acl_rule[0] 不能用作变量名
+	local items=$(uci -X show ${CONFIG} | grep "=acl_rule" | cut -d '.' -sf 2 | cut -d '=' -sf 1)
 	if [ -z "$items" ]; then
 		ENABLED_ACLS=0
 		set_cache_var ENABLED_ACLS $ENABLED_ACLS
@@ -1488,7 +1497,7 @@ acl_app() {
 		for sid in $items; do
 			[ "$(config_n_get $sid enabled)" = "1" ] || continue
 			has_enabled=1
-			eval $(uci -q show "${CONFIG}.${sid}" | cut -d'.' -sf 3-)
+			load_acl_config "$sid" log
 
 			log=${log:-0}
 			loglevel=${loglevel:-warn}
@@ -1497,13 +1506,13 @@ acl_app() {
 			if [ -n "${sources}" ]; then
 				for s in $sources; do
 					local s2
-					is_iprange=$(lua_api "iprange(\"${s}\")")
+					is_iprange=$(lua_api iprange "$s")
 					if [ "${is_iprange}" = "true" ]; then
 						s2="iprange:${s}"
-					elif [ -n "$(echo ${s} | grep '^ipset:')" ]; then
+					elif [ -n "$(echo ${s} | grep '^ipset:[A-Za-z0-9_.-]*$')" ]; then
 						s2="ipset:${s}"
 					else
-						_ip_or_mac=$(lua_api "ip_or_mac(\"${s}\")")
+						_ip_or_mac=$(lua_api ip_or_mac "$s")
 						if [ "${_ip_or_mac}" = "ip" ]; then
 							s2="ip:${s}"
 						elif [ "${_ip_or_mac}" = "mac" ]; then
@@ -1527,7 +1536,7 @@ acl_app() {
 			}
 			tcp_no_redir_ports=${tcp_no_redir_ports:-${TCP_NO_REDIR_PORTS}}
 			udp_no_redir_ports=${udp_no_redir_ports:-${UDP_NO_REDIR_PORTS}}
-			if has_1_65535 "$tcp_no_redir_ports" && has_1_65535 "$udp_no_redir_ports"; then
+			if [ "$mode" = "0" ] || { has_1_65535 "$tcp_no_redir_ports" && has_1_65535 "$udp_no_redir_ports"; }; then
 				unset use_global_config
 				unset node
 			else
@@ -1746,9 +1755,9 @@ acl_app() {
 				fi
 				[ "${use_fakedns}" = "1" ] && set_cache_var "ACL_${sid}_fakedns" "1"
 			}
-			unset enabled sid remarks sources interface tcp_no_redir_ports udp_no_redir_ports use_global_config node use_direct_list use_proxy_list use_block_list use_gfw_list chn_list tcp_proxy_mode udp_proxy_mode filter_proxy_ipv6 dns_mode remote_dns v2ray_dns_mode remote_dns_doh remote_dns_client_ip
-			unset _ip _mac _iprange _ipset _ip_or_mac source_list node_port config_file _extra_param dns_cache_key log loglevel log_chinadns_ng
-			unset _china_ng_listen _chinadns_local_dns _direct_dns_mode chinadns_ng_default_tag dnsmasq_filter_proxy_ipv6 remote_fakedns force_https_soa use_fakedns remote_rewrite_ttl dns_shunt use_default_dns
+			unset $ACL_OPTIONS sid
+			unset _ip _mac _iprange _ipset _ip_or_mac source_list node_port config_file _extra_param dns_cache_key
+			unset _china_ng_listen _chinadns_local_dns _direct_dns_mode dnsmasq_filter_proxy_ipv6 use_fakedns
 		done
 		unset socks_port redir_port dns_port dnsmasq_port chinadns_port
 		[ -n "${has_enabled}" ] || {
@@ -1797,7 +1806,7 @@ wait_core_ready() {
 
 # 透明代理是否用到链式节点。用到时，重启期间和启动失败时都要阻断原来走代理的流量，不能直连
 is_chain_used() {
-	[ "$(lua_api "is_chain_used()")" = "true" ]
+	[ "$(lua_api is_chain_used)" = "true" ]
 }
 
 # 是否启用重载防泄漏。官方只用于 nftables 并默认关闭，用到链式节点时始终启用。
@@ -1827,7 +1836,7 @@ remove_blackhole() {
 		log_i18n 0 "Failed to remove the blackhole rules used during reload. Proxied traffic may stay blocked."
 		return 1
 	}
-	rm -f "$TMP_PATH2/.blackhole"
+	rm -f "$TMP_PATH2/.blackhole" "$TMP_PATH2/.blackhole.nft"
 }
 
 # 用到链式节点时启动失败也不停服：规则照常加载，转发端口上没有程序，流量会中断而不是直连
@@ -1837,7 +1846,8 @@ keep_blocked() {
 }
 
 start() {
-	busybox pgrep -f ${TMP_PATH}/bin > /dev/null 2>&1 && {
+	# 用到链式节点时，核心全部启动失败也会留下规则，没有进程也要清理
+	{ busybox pgrep -f ${TMP_PATH}/bin > /dev/null 2>&1 || [ "$(get_cache_var CHAIN_USED)" = "1" ]; } && {
 		logger -t PSW-RESTART "Upgrade or overload residue is detected, and the subprocess is being called to perform complete cleaning..."
 		# 用到链式节点时按重启处理，期间同样要阻断
 		(is_chain_used && PASSWALL_RESTART=1; stop "$1")
@@ -1921,7 +1931,10 @@ start() {
 			return 1
 		}
 	else
-		[ -n "$USE_TABLES" ] && source $APP_PATH/${USE_TABLES}.sh start
+		[ -z "$USE_TABLES" ] || source $APP_PATH/${USE_TABLES}.sh start || {
+			# iptables 规则没有加载完整，重启时的阻断规则仍在；首次启动时没有阻断规则，继续启动
+			[ -f "$TMP_PATH2/.blackhole" ] && keep_blocked && return 1
+		}
 	fi
 	remove_blackhole
 	if [ "$ENABLED_DEFAULT_ACL" = 1 ] || [ "$ENABLED_ACLS" = 1 ]; then
@@ -2012,6 +2025,12 @@ stop() {
 	exit 0
 }
 
+get_forwarding_ports() {
+	local ports=$(config_n_get @global_forwarding[0] "$1")
+	normalize_ports ports log
+	printf '%s' "${ports:-$2}"
+}
+
 get_config() {
 	ENABLED_DEFAULT_ACL=0
 	REDIR_PORT=$(echo $(get_new_port 1041 tcp,udp))
@@ -2028,12 +2047,12 @@ get_config() {
 
 	TCP_PROXY_WAY=$(config_n_get @global_forwarding[0] tcp_proxy_way redirect)
 	PROXY_IPV6=$(config_n_get @global_forwarding[0] ipv6_tproxy 0)
-	TCP_REDIR_PORTS=$(config_n_get @global_forwarding[0] tcp_redir_ports '80,443')
-	UDP_REDIR_PORTS=$(config_n_get @global_forwarding[0] udp_redir_ports '1:65535')
-	TCP_NO_REDIR_PORTS=$(config_n_get @global_forwarding[0] tcp_no_redir_ports 'disable')
-	UDP_NO_REDIR_PORTS=$(config_n_get @global_forwarding[0] udp_no_redir_ports 'disable')
-	TCP_PROXY_DROP_PORTS=$(config_n_get @global_forwarding[0] tcp_proxy_drop_ports 'disable')
-	UDP_PROXY_DROP_PORTS=$(config_n_get @global_forwarding[0] udp_proxy_drop_ports '80,443')
+	TCP_REDIR_PORTS=$(get_forwarding_ports tcp_redir_ports '80,443')
+	UDP_REDIR_PORTS=$(get_forwarding_ports udp_redir_ports '1:65535')
+	TCP_NO_REDIR_PORTS=$(get_forwarding_ports tcp_no_redir_ports 'disable')
+	UDP_NO_REDIR_PORTS=$(get_forwarding_ports udp_no_redir_ports 'disable')
+	TCP_PROXY_DROP_PORTS=$(get_forwarding_ports tcp_proxy_drop_ports 'disable')
+	UDP_PROXY_DROP_PORTS=$(get_forwarding_ports udp_proxy_drop_ports '80,443')
 	USE_DIRECT_LIST=$(config_n_get @global[0] use_direct_list 1)
 	USE_PROXY_LIST=$(config_n_get @global[0] use_proxy_list 1)
 	USE_BLOCK_LIST=$(config_n_get @global[0] use_block_list 1)

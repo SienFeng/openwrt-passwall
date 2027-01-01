@@ -129,11 +129,12 @@ config_t_get() {
 	printf '%s' "${ret:=${3}}"
 }
 
+# 把 名称=值 形式的参数设为变量，一个参数里可以有多个；值来自用户的设置，不能当作命令执行
 eval_set_val() {
-	for i in $@; do
-		for j in $i; do
-			eval $j
-		done
+	local __arg
+	for __arg in $@; do
+		case "${__arg%%=*}" in ""|[0-9]*|*[!A-Za-z0-9_]*) continue ;; esac
+		case "$__arg" in *=*) eval "${__arg%%=*}=\${__arg#*=}" ;; esac
 	done
 }
 
@@ -145,13 +146,17 @@ eval_unset_val() {
 	done
 }
 
+# 调用 api.lua 中的函数 $1 并输出返回值，其余参数原样传给它，可以是任意文本
 lua_api() {
-	local func=${1}
-	[ -z "${func}" ] && {
+	[ -z "$1" ] && {
 		echo "nil"
 		return
 	}
-	echo $(lua -e "local api = require 'luci.passwall.api' print(api.${func})")
+	lua - "$@" <<-"LUA"
+		local api = require "luci.passwall.api"
+		local unpack = table.unpack or unpack
+		print(api[arg[1]](unpack(arg, 2)))
+	LUA
 }
 
 eval_cache_var() {
@@ -201,9 +206,10 @@ get_enabled_anonymous_secs() {
 get_geoip() {
 	local geo_output_path="$TMP_PATH2/geo_output"
 	mkdir -p ${geo_output_path}
-	local geoip_code="$1"
+	local geoip_code=$(printf '%s' "$1" | sed 's/#[^,]*//g' | tr -d ' \t\r')
 	local geoip_type_flag=""
-	local output_path="${geo_output_path}/geoip-${geoip_code}-$2"
+	# 代码来自用户的规则，可能很多，不能直接用作文件名
+	local output_path="${geo_output_path}/geoip-$(printf '%s' "$geoip_code" | md5sum | cut -d ' ' -f1)-$2"
 	[ ! -s "${output_path}" ] && {
 		local geoip_path="$(config_n_get @global_rules[0] v2ray_location_asset)"
 		geoip_path="${geoip_path%*/}/geoip.dat"
@@ -296,7 +302,7 @@ parse_doh() {
 	local __url=${__doh%%,*}
 	local __bootstrap=${__doh#*,}
 	[ "$__bootstrap" = "$__doh" ] && __bootstrap=""
-	local __host_port=$(lua_api "get_domain_from_url(\"${__url}\")")
+	local __host_port=$(lua_api get_domain_from_url "$__url")
 	local __host __port
 	if echo "${__host_port}" | grep -q '^\[.*\]:[0-9]\+$'; then
 		__host=${__host_port%%]:*}]
@@ -310,12 +316,12 @@ parse_doh() {
 	fi
 	__host=${__host#[}
 	__host=${__host%]}
-	if [ "$(lua_api "is_ip(\"${__host}\")")" = "true" ]; then
+	if [ "$(lua_api is_ip "$__host")" = "true" ]; then
 		__bootstrap=${__host}
 	fi
 	__bootstrap=${__bootstrap#[}
 	__bootstrap=${__bootstrap%]}
-	eval "${__url_var}='${__url}' ${__host_var}='${__host}' ${__port_var}='${__port}' ${__bootstrap_var}='${__bootstrap}'"
+	eval "${__url_var}=\$__url ${__host_var}=\$__host ${__port_var}=\$__port ${__bootstrap_var}=\$__bootstrap"
 }
 
 host_from_url(){
@@ -341,7 +347,7 @@ hosts_foreach() {
 	local __ip __port
 	for __host in $(echo $__hosts | sed 's/[ ,]/\n/g'); do
 		get_ip_port_from "$__host" "__ip" "__port"
-		eval "$__func \"${__host}\" \"\${__ip}\" \"\${__port:-${__default_port}}\" \"$@\""
+		"$__func" "$__host" "$__ip" "${__port:-$__default_port}" "$@"
 		__ret=$?
 		[ ${__ret} -ge ${ERROR_NO_CATCH:-1} ] && return ${__ret}
 	done
@@ -483,16 +489,76 @@ check_ver() {
 }
 
 has_1_65535() {
-	local val="$1"
-	val=${val//:/-}
-	case ",$val," in
-		*,1-65535,*) return 0 ;;
+	case ",$1," in
+		*,1-65535,*|*,1:65535,*) return 0 ;;
 		*) return 1 ;;
 	esac
 }
 
+# 去掉变量 $1 的端口设置中的空白和写错的项：它们会拼进防火墙命令，写错一项会使整条规则加载失败。$2 为 log 时写日志
+normalize_ports() {
+	local IFS=, __value __port __from __to __valid="" __invalid=""
+	eval "__value=\$$1"
+	case "$__value" in
+		""|default|disable) return 0 ;;
+		*[!0-9:,-]*) __value=$(printf '%s' "$__value" | sed 's/，/,/g' | tr -d ' \t\r\n') ;;
+	esac
+	for __port in $__value; do
+		[ -n "$__port" ] || continue
+		__from=${__port%%[:-]*} __to=${__port##*[:-]}
+		case "$__port" in
+			*[!0-9:-]*) ;;
+			"$__from"|"$__from:$__to"|"$__from-$__to")
+				[ "$__from" -le "$__to" ] 2>/dev/null && [ "$__to" -le 65535 ] 2>/dev/null && {
+					__valid="${__valid:+$__valid,}$__port"
+					continue
+				}
+			;;
+		esac
+		__invalid="${__invalid:+$__invalid,}$__port"
+	done
+	IFS=" "
+	[ -n "$__invalid" ] && [ "$2" = "log" ] && log_i18n 0 "Ignored invalid port settings: %s" "$__invalid"
+	eval "$1=\$__valid"
+}
+
+# 访问控制的全部选项
+ACL_OPTIONS="enabled remarks interface sources mode use_global_config node node_lost"
+ACL_OPTIONS="${ACL_OPTIONS} tcp_no_redir_ports udp_no_redir_ports tcp_redir_ports udp_redir_ports tcp_proxy_drop_ports udp_proxy_drop_ports"
+ACL_OPTIONS="${ACL_OPTIONS} proxy_mode_preset use_direct_list use_proxy_list use_block_list use_gfw_list chn_list tcp_proxy_mode udp_proxy_mode"
+ACL_OPTIONS="${ACL_OPTIONS} dns_shunt dns_mode v2ray_dns_mode remote_dns remote_dns_doh remote_dns_client_ip remote_fakedns remote_rewrite_ttl"
+ACL_OPTIONS="${ACL_OPTIONS} filter_proxy_ipv6 chinadns_ng_default_tag force_https_soa use_default_dns log loglevel log_chinadns_ng"
+
+# 把访问控制 $1 的设置读到同名变量，$2 为 log 时把写错的端口写入日志
+# 先清空全部选项，否则没有填写的会沿用前一条的值；内容是用户填写的，不能当作命令执行
+load_acl_config() {
+	local __option
+	for __option in $ACL_OPTIONS; do eval "$__option="; done
+	# uci show 输出的值已经加好引号；手工写成列表的各项用空格连接，与 uci get 相同
+	__set_acl_option() {
+		local __name="$1"
+		shift
+		case " $ACL_OPTIONS " in *" $__name "*) eval "$__name=\"\$*\"" ;; esac
+	}
+	eval "$(uci -q show "${CONFIG}.$1" | sed -e 1d -e "s/^${CONFIG}\.[^.=]*\.\([A-Za-z0-9_]*\)=/__set_acl_option \1 /")"
+	[ -n "$mode" ] || {
+		mode=0
+		[ "$2" = "log" ] && { [ -n "$node" ] || [ "$use_global_config" = "1" ]; } && log_i18n 1 "No mode is set for ACL [%s], so it is not proxied. Open the rule, select a mode and save it." "$remarks"
+	}
+	case "$interface" in *[!A-Za-z0-9_.-]*) interface=$(printf '%s' "$interface" | tr -c 'A-Za-z0-9_.-' '_') ;; esac
+	for __option in tcp_no_redir_ports udp_no_redir_ports tcp_redir_ports udp_redir_ports tcp_proxy_drop_ports udp_proxy_drop_ports; do
+		normalize_ports $__option $2
+	done
+}
+
+# 节点的地址 $1 和端口 $2 能否拼进防火墙命令，来自订阅时可能是任意内容
+is_valid_endpoint() {
+	case "$1" in ""|*[!A-Za-z0-9_.:-]*) return 1 ;; esac
+	case "$2" in ""|*[!0-9,:-]*) return 1 ;; esac
+}
+
 add_ip2route() {
-	local ip=$(get_host_ip "ipv4" $1)
+	local ip=$(get_host_ip "ipv4" "$1")
 	[ -z "$ip" ] && {
 		log_i18n 1 "Unable to resolve [%s], route table addition failed!" "${1}"
 		return 1

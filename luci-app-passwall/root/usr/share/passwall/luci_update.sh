@@ -127,8 +127,10 @@ else
 	# 原地替换：依赖或空间检查不通过时旧版本不受影响，但替换文件途中出错时旧版本已不完整。
 	# 重装同一版本只能用 --force-reinstall，它先卸载再安装，所以不用来更换版本：新版本缺依赖时插件会丢失
 	extra="--force-downgrade"
-	[ "$force" = 1 ] && [ "$before" = "$target" ] && extra="$extra --force-reinstall"
-	output=$(opkg install $extra "$app" 2>&1 9>&-)
+	reinstall=""
+	[ "$force" = 1 ] && [ "$before" = "$target" ] && extra="$extra --force-reinstall" && reinstall=1
+	# 先卸载时旧版看不出是升级，告诉它装好后会启动新版
+	output=$(PASSWALL_UPGRADE=$reinstall opkg install $extra "$app" 2>&1 9>&-)
 	result=$?
 fi
 
@@ -167,6 +169,10 @@ if [ "$result" = 0 ] || [ "$result" = 3 ]; then
 	if [ -x /etc/init.d/uhttpd ]; then
 		/etc/init.d/uhttpd reload >/dev/null 2>&1 9>&-
 	fi
+	# 没有设为开机启动时，包管理器不启动新版
+	for name in $running; do
+		"$ROOT/etc/init.d/$name" enabled 9>&- || "$ROOT/etc/init.d/$name" start 9>&-
+	done
 else
 	for name in $running; do
 		[ ! -x "$ROOT/etc/init.d/$name" ] || is_running "$name" || "$ROOT/etc/init.d/$name" start 9>&-

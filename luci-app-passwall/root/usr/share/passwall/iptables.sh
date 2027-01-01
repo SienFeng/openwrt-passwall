@@ -61,9 +61,10 @@ dst() {
 	echo "-m set $2 --match-set $1 dst"
 }
 
+# 规则会由 shell 再解析一次，注释中的空白和特殊字符要换掉；超过 255 字节时规则加载失败，不加注释
 comment() {
-	local name=$(echo $1 | sed 's/ /_/g')
-	echo "-m comment --comment "${name}""
+	local name=$(printf '%s' "$1" | tr ' \t\r\n"\\`$;&|<>(){}[]*?!#~'"'" '_')
+	[ -n "$name" ] && { [ ${#name} -le 63 ] || [ "$(printf '%s' "$name" | wc -c)" -le 255 ]; } && printf '%s\n' "-m comment --comment ${name}"
 }
 
 #解决端口超过15个ipt无效，支持单端口、端口范围
@@ -72,7 +73,7 @@ add_port_rules() {
 	local port_list="$2"
 	local target="$3"
 	echo "$port_list" | grep -vq '[0-9]' && return
-	port_list=$(echo "$port_list" | tr -d ' ' | sed 's/-/:/g' | tr ',' '\n' | awk '!a[$0]++' | grep -v '^$')
+	port_list=$(echo "$port_list" | tr -d ' ' | sed 's/-/:/g' | tr ',' '\n' | awk '!a[$0]++' | grep -E '^[0-9]+(:[0-9]+)?$')
 	[ -z "$port_list" ] && return
 	if echo "$port_list" | grep -q '^1:65535$'; then
 		eval "$ipt_cmd $target"
@@ -193,11 +194,12 @@ get_jump_ipt() {
 load_acl() {
 	{ [ "$ENABLED_ACLS" = "1" ] || { [ "$ENABLED_DEFAULT_ACL" = "1" ] && [ "$CLIENT_PROXY" = "1" ]; }; } && log_i18n 1 "Access Control:"
 	[ "$ENABLED_ACLS" = 1 ] && {
-		acl_app
-		for sid in $(ls -F ${TMP_ACL_PATH} | grep '/$' | awk -F '/' '{print $1}' | grep -v 'default'); do
-			eval "$(uci -q show "${CONFIG}.${sid}" | cut -d'.' -sf 3-)"
+		[ "$ACL_APP_STARTED" = "1" ] || acl_app
+		# 按页面上的顺序匹配，目录由 acl_app 为已启用的规则创建
+		for sid in $(uci -X show ${CONFIG} | grep "=acl_rule" | cut -d '.' -sf 2 | cut -d '=' -sf 1); do
+			[ -d "${TMP_ACL_PATH}/${sid}" ] || continue
+			load_acl_config "$sid"
 
-			mode=${mode:-0}
 			tcp_no_redir_ports=${tcp_no_redir_ports:-default}
 			udp_no_redir_ports=${udp_no_redir_ports:-default}
 			use_global_config=${use_global_config:-0}
@@ -401,8 +403,8 @@ load_acl() {
 								}
 							done
 							if [ -n "$GEOIP_CODE" ]; then
-								get_geoip $GEOIP_CODE ipv4 | sed -e "s/^/add $shunt_set_name &/g" -e "s/$/ timeout 0/g" | ipset -! -R
-								get_geoip $GEOIP_CODE ipv6 | sed -e "s/^/add $shunt6_set_name &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+								get_geoip "$GEOIP_CODE" ipv4 | sed -e "s/^/add $shunt_set_name &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+								get_geoip "$GEOIP_CODE" ipv6 | sed -e "s/^/add $shunt6_set_name &/g" -e "s/$/ timeout 0/g" | ipset -! -R
 							fi
 						}
 					}
@@ -559,8 +561,8 @@ load_acl() {
 				$ipt_m -A PSW $(comment "$remarks") ${_ipt_source} -p udp -j RETURN
 				unset ipt_tmp ipt_j _ipt_source msg msg2 _ipv4
 			done
-			unset enabled sid remarks sources use_global_config use_direct_list use_proxy_list use_block_list use_gfw_list chn_list tcp_proxy_mode udp_proxy_mode dns_redirect_port tcp_no_redir_ports udp_no_redir_ports tcp_proxy_drop_ports udp_proxy_drop_ports tcp_redir_ports udp_redir_ports node interface
-			unset tcp_port udp_port node_remark _acl_list use_shunt_node dns_redirect use_fakedns
+			unset $ACL_OPTIONS sid
+			unset tcp_port udp_port node_remark _acl_list use_shunt_node dns_redirect dns_redirect_port use_fakedns
 		done
 	}
 
@@ -788,6 +790,7 @@ filter_server_port() {
 	local ipt_tmp="$ipt_n" _ipt_cmd _ver multi_ports p ports
 	[ "$stream" = "udp" ] && _is_tproxy="TPROXY"
 	[ -n "$_is_tproxy" ] && ipt_tmp="$ipt_m"
+	is_valid_endpoint "$address" "$port" || return 1
 	for _ver in 4 6; do
 		[ "$_ver" = "4" ] && _ipt_cmd="$ipt_tmp"
 		[ "$_ver" = "6" ] && _ipt_cmd="$ip6t_m"
@@ -967,8 +970,8 @@ add_firewall_rule() {
 		[ "$USE_GEOVIEW" = "1" ] && {
 			local GEOIP_CODE=$(cat $USER_RULES_PATH/direct_ip | tr -s "\r\n" "\n" | sed -e "/^$/d" | grep -E "^geoip:" | grep -v "^geoip:private" | sed -E 's/^geoip:(.*)/\1/' | sed ':a;N;$!ba;s/\n/,/g')
 			if [ -n "$GEOIP_CODE" ]; then
-				get_geoip $GEOIP_CODE ipv4 | sed -e "s/^/add $IPSET_WHITE &/g" -e "s/$/ timeout 0/g" | ipset -! -R
-				get_geoip $GEOIP_CODE ipv6 | sed -e "s/^/add $IPSET_WHITE6 &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+				get_geoip "$GEOIP_CODE" ipv4 | sed -e "s/^/add $IPSET_WHITE &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+				get_geoip "$GEOIP_CODE" ipv6 | sed -e "s/^/add $IPSET_WHITE6 &/g" -e "s/$/ timeout 0/g" | ipset -! -R
 				log_i18n 2 "[%s] Parsed and added direct list GeoIP entries to %s." "$?" "IPSET"
 			fi
 		}
@@ -981,8 +984,8 @@ add_firewall_rule() {
 		[ "$USE_GEOVIEW" = "1" ] && {
 			local GEOIP_CODE=$(cat $USER_RULES_PATH/proxy_ip | tr -s "\r\n" "\n" | sed -e "/^$/d" | grep -E "^geoip:" | grep -v "^geoip:private" | sed -E 's/^geoip:(.*)/\1/' | sed ':a;N;$!ba;s/\n/,/g')
 			if [ -n "$GEOIP_CODE" ]; then
-				get_geoip $GEOIP_CODE ipv4 | sed -e "s/^/add $IPSET_BLACK &/g" -e "s/$/ timeout 0/g" | ipset -! -R
-				get_geoip $GEOIP_CODE ipv6 | sed -e "s/^/add $IPSET_BLACK6 &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+				get_geoip "$GEOIP_CODE" ipv4 | sed -e "s/^/add $IPSET_BLACK &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+				get_geoip "$GEOIP_CODE" ipv6 | sed -e "s/^/add $IPSET_BLACK6 &/g" -e "s/$/ timeout 0/g" | ipset -! -R
 				log_i18n 2 "[%s] Parsed and added proxy list GeoIP entries to %s." "$?" "IPSET"
 			fi
 		}
@@ -995,8 +998,8 @@ add_firewall_rule() {
 		[ "$USE_GEOVIEW" = "1" ] && {
 			local GEOIP_CODE=$(cat $USER_RULES_PATH/block_ip | tr -s "\r\n" "\n" | sed -e "/^$/d" | grep -E "^geoip:" | grep -v "^geoip:private" | sed -E 's/^geoip:(.*)/\1/' | sed ':a;N;$!ba;s/\n/,/g')
 			if [ -n "$GEOIP_CODE" ]; then
-				get_geoip $GEOIP_CODE ipv4 | sed -e "s/^/add $IPSET_BLOCK &/g" -e "s/$/ timeout 0/g" | ipset -! -R
-				get_geoip $GEOIP_CODE ipv6 | sed -e "s/^/add $IPSET_BLOCK6 &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+				get_geoip "$GEOIP_CODE" ipv4 | sed -e "s/^/add $IPSET_BLOCK &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+				get_geoip "$GEOIP_CODE" ipv6 | sed -e "s/^/add $IPSET_BLOCK6 &/g" -e "s/$/ timeout 0/g" | ipset -! -R
 				log_i18n 2 "[%s] Parsed and added block list GeoIP entries to %s." "$?" "IPSET"
 			fi
 		}
@@ -1018,8 +1021,8 @@ add_firewall_rule() {
 			}
 		done
 		if [ -n "$GEOIP_CODE" ]; then
-			get_geoip $GEOIP_CODE ipv4 | sed -e "s/^/add $IPSET_SHUNT &/g" -e "s/$/ timeout 0/g" | ipset -! -R
-			get_geoip $GEOIP_CODE ipv6 | sed -e "s/^/add $IPSET_SHUNT6 &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+			get_geoip "$GEOIP_CODE" ipv4 | sed -e "s/^/add $IPSET_SHUNT &/g" -e "s/$/ timeout 0/g" | ipset -! -R
+			get_geoip "$GEOIP_CODE" ipv6 | sed -e "s/^/add $IPSET_SHUNT6 &/g" -e "s/$/ timeout 0/g" | ipset -! -R
 			log_i18n 2 "[%s] Parsed and added shunt node GeoIP entries to %s." "$?" "IPSET"
 		fi
 	}
@@ -1453,8 +1456,9 @@ add_firewall_rule() {
 	log_i18n 0 "%s firewall rules load complete!" "iptables"
 }
 
+# 保存、恢复或删除规则，第三个参数是链名前缀：PSW（默认），或重启期间的副本 PWB
 iptables_batch() {
-	local ipt_bin="$1" mode="$2"
+	local ipt_bin="$1" mode="$2" prefix="${3:-PSW}"
 	local rules batch
 	rules=$("${ipt_bin}-save") || return 1
 	batch=$({
@@ -1463,13 +1467,16 @@ iptables_batch() {
 			echo "# restore"
 			cat
 		fi
-	} | awk -v mode="$mode" '
+	} | awk -v mode="$mode" -v prefix="$prefix" '
 		function save_rule() {
 			if (!saved) print table
 			saved = 1
 			print
 		}
-		BEGIN { psw_chain = "PSW(_(OUTPUT|DIVERT|DNS|RULE))?" }
+		BEGIN {
+			psw_chain = prefix "(_(OUTPUT|DIVERT|DNS|RULE))?"
+			psw_comment = "(" prefix "|" prefix "_DNS|" prefix "_DIRECT|mangle-OUTPUT-" prefix ")"
+		}
 		/^# restore$/ { restore = 1; next }
 		/^\*/ {
 			table = $1
@@ -1488,7 +1495,7 @@ iptables_batch() {
 			}
 			key = table SUBSEP $2
 			pos = 0
-			if ((table == "*mangle" && !/PSW_DIRECT/) || (table == "*nat" && / -j PSW$/)) {
+			if ((table == "*mangle" && $0 !~ (prefix "_DIRECT")) || (table == "*nat" && $0 ~ (" -j " prefix " *$"))) {
 				if (!anchor[key] || / -p ipv6-icmp /) {
 					print
 					next
@@ -1504,9 +1511,9 @@ iptables_batch() {
 			key = table SUBSEP $2
 			entry = 0
 			if (table == "*filter") {
-				entry = $2 ~ /^(FORWARD|INPUT|OUTPUT)$/ && / -m comment --comment "?PSW_REJECT"?( |$)/
+				entry = $2 ~ /^(FORWARD|INPUT|OUTPUT)$/ && $0 ~ (" -m comment --comment \"?" prefix "_REJECT\"?( |$)")
 			} else if ($2 ~ /^(PREROUTING|OUTPUT)$/) {
-				entry = $0 ~ (" -(j|g) " psw_chain "$") || / -m comment --comment "?(PSW|PSW_DNS|PSW_DIRECT|mangle-OUTPUT-PSW)"?( |$)/
+				entry = $0 ~ (" -(j|g) " psw_chain " *$") || $0 ~ (" -m comment --comment \"?" psw_comment "\"?( |$)")
 			}
 			if (mode == "save" && entry) {
 				save_rule()
@@ -1597,13 +1604,15 @@ flush_include() {
 	echo '#!/bin/sh' >$FWI
 }
 
+# 系统防火墙重启时会清空全部规则，由它运行的脚本恢复。参数是链名前缀，重启期间恢复的是副本 PWB
 gen_include() {
+	local prefix="${1:-PSW}"
 	local ipt_bin rules rules4 rules6
 	if [ -n "$ipt" ]; then
-		rules4=$(iptables_batch "$ipt" save) || return 1
+		rules4=$(iptables_batch "$ipt" save "$prefix") || return 1
 	fi
 	if [ -n "$ip6t" ]; then
-		rules6=$(iptables_batch "$ip6t" save) || return 1
+		rules6=$(iptables_batch "$ip6t" save "$prefix") || return 1
 	fi
 	flush_include
 	for ipt_bin in "$ipt" "$ip6t"; do
@@ -1611,12 +1620,12 @@ gen_include() {
 		rules="$rules4"
 		[ "$ipt_bin" = "$ip6t" ] && rules="$rules6"
 		[ -n "$rules" ] || continue
-		[ "$ipt_bin" = "$ipt" ] && {
+		[ "$prefix" = "PSW" ] && [ "$ipt_bin" = "$ipt" ] && {
 			echo "${MY_PATH} update_lan_sets"
 			echo "${MY_PATH} update_wan_sets"
 		}
 		cat <<-EOF
-			${MY_PATH} restore_iptables "$ipt_bin" <<-'EOT' || return 1
+			${MY_PATH} restore_iptables "$ipt_bin" $prefix <<-'EOT' || return 1
 			$rules
 			EOT
 		EOF
@@ -1714,40 +1723,54 @@ blackhole_iptables() {
 clear_blackhole_iptables() {
 	local ipt_bin batch
 	for ipt_bin in "$ipt" "$ip6t"; do
-		[ -n "$ipt_bin" ] || continue
-		batch=$("${ipt_bin}-save" | awk '
-			BEGIN { chain = "PWB(_(OUTPUT|DNS))?" }
-			/^\*/ { table = $1; entries = flush = remove = "" }
-			$1 ~ ("^:" chain "$") {
-				name = substr($1, 2)
-				flush = flush "-F " name "\n"
-				remove = remove "-X " name "\n"
-			}
-			$1 == "-A" && $2 ~ /^(PREROUTING|OUTPUT)$/ && ($0 ~ (" -(j|g) " chain " *$") || / -m comment --comment "?(PWB|PWB_DNS|PWB_DIRECT|mangle-OUTPUT-PWB)"?( |$)/) {
-				entries = entries "-D" substr($0, 3) "\n"
-			}
-			$1 == "COMMIT" && (entries flush) != "" { printf "%s\n%s%s%sCOMMIT\n", table, entries, flush, remove }
-		') || return 1
-		[ -z "$batch" ] || printf '%s\n' "$batch" | "${ipt_bin}-restore" -w -n || return 1
+		[ -z "$ipt_bin" ] || iptables_batch "$ipt_bin" delete PWB || return 1
 	done
 	batch=$(ipset list -name 2>/dev/null | awk '/^pwb_/ { print "destroy", $0 }')
 	[ -z "$batch" ] || printf '%s\n' "$batch" | ipset restore
 }
 
 blackhole() {
+	local keep_include=""
 	[ -z "$(command -v log_i18n)" ] && . "$UTILS_PATH"
 	if blackhole_iptables; then
+		gen_include PWB 2>/dev/null && keep_include=1
 		log_i18n 0 "Switched %s proxy rules to blackhole during reload." "iptables"
 	else
 		log_i18n 0 "Failed to switch %s proxy rules to blackhole. Proxied traffic may go direct during reload." "iptables"
 	fi
-	stop
+	stop $keep_include
+}
+
+# 加载期间系统防火墙重启会清空已加载的规则。参数中每张表最先加载的内容都还在，说明没有发生
+is_rules_loaded() {
+	"${ipt}-save" | awk -v tables="$*" '
+		/^\*/ { table = substr($1, 2) }
+		(table == "filter" && /PSW_REJECT/) || (table == "nat" && $1 == ":PSW") || (table == "mangle" && $1 == ":PSW_DIVERT") { loaded[table] = 1 }
+		END {
+			count = split(tables, names, " ")
+			for (i = 1; i <= count; i++) if (!loaded[names[i]]) exit 1
+		}
+	'
 }
 
 start() {
 	[ "$ENABLED_DEFAULT_ACL" = 0 ] && [ "$ENABLED_ACLS" = 0 ] && return
 	add_firewall_rule
-	gen_include
+	# 缺少规则的流量会直连，用到链式节点时重新加载一次；仍不完整时全部删除，只留下重启时的阻断规则。
+	# 第二次不再看 filter 表，系统可能不支持其中的 REJECT
+	if [ "$CHAIN_USED" = "1" ] && ! is_rules_loaded filter nat mangle; then
+		log_i18n 0 "%s firewall rules are incomplete. The system firewall may have restarted while they were loading. Loading them again." "iptables"
+		del_firewall_rule 0
+		ACL_APP_STARTED=1
+		add_firewall_rule
+		is_rules_loaded nat mangle || {
+			log_i18n 0 "Failed to load all %s firewall rules." "iptables"
+			del_firewall_rule 0
+			return 1
+		}
+	fi
+	# 规则已经生效，用到链式节点时不因为没有记下快照而停服
+	gen_include || [ "$CHAIN_USED" = "1" ]
 }
 
 stop() {
@@ -1766,14 +1789,15 @@ stop() {
 		rm -rf $TMP_PATH2/geodata
 		rm -rf $TMP_PATH2/user_rules
 	fi
-	flush_include 2>/dev/null || :
+	# 带参数时，防火墙脚本已改为恢复阻断规则，不能清空
+	[ -n "$1" ] || flush_include 2>/dev/null || :
 }
 
 arg1=$1
 shift
 case $arg1 in
 restore_iptables)
-	iptables_batch "$1" restore
+	iptables_batch "$1" restore "$2"
 	;;
 RULE_LAST_INDEX)
 	RULE_LAST_INDEX "$@"
@@ -1804,6 +1828,8 @@ blackhole)
 	blackhole
 	;;
 remove_blackhole)
+	# 没有加载新规则时，防火墙脚本还会恢复阻断规则，先清空
+	! grep -q " PWB " "$FWI" 2>/dev/null || flush_include
 	# 与官方删除规则时一样，失败后重新读取并重试一次
 	clear_blackhole_iptables 2>/dev/null || clear_blackhole_iptables
 	;;

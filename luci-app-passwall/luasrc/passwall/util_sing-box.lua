@@ -1,6 +1,7 @@
 module("luci.passwall.util_sing-box", package.seeall)
 local api = require "luci.passwall.api"
 local chain = require "luci.passwall.chain"
+local node_check = require "luci.passwall.node_check"
 local sys = api.sys
 local jsonc = api.jsonc
 local fs = api.fs
@@ -55,8 +56,9 @@ function geo_convert_srs(var)
 	local output_srs_file = GEO_VAR.TO_SRS_PATH .. prefix .. "-" .. rule_name .. ".srs"
 	local bin = api.finded_com("geoview")
 	if not fs.access(output_srs_file) and bin then
-		local cmd = string.format("%q -type %q -action convert -input %q -list %q -output %q -lowmem=true",
-			bin, prefix, geo_path, rule_name, output_srs_file)
+		local quote = api.util.shellquote
+		local cmd = string.format("%s -type %s -action convert -input %s -list %s -output %s -lowmem=true",
+			quote(bin), quote(prefix), quote(geo_path), quote(rule_name), quote(output_srs_file))
 		local code, out = api.exec_call(cmd)
 		if code ~= 0 or not fs.access(output_srs_file) then
 			api.log(0, api.i18n.translatef("%s:%s convert to srs failed! [%s]", prefix, rule_name, out))
@@ -223,7 +225,7 @@ function gen_outbound(flag, node, tag, proxy_table)
 			detour = node.detour,
 		}
 
-		if api.datatypes.hostname(node.address) and node.domain_resolver and (node.domain_resolver_dns or node.domain_resolver_dns_https) then
+		if api.datatypes.hostname(node.address) and node.domain_resolver and node[node.domain_resolver == "https" and "domain_resolver_dns_https" or "domain_resolver_dns"] then
 			local dns_proto = node.domain_resolver
 			local server_address
 			local server_port
@@ -239,13 +241,9 @@ function gen_outbound(flag, node, tag, proxy_table)
 					end
 				end
 			else
-				server_address = node.domain_resolver_dns
-				server_port = 53
-				local split = api.split(server_address, ":")
-				if #split > 1 then
-					server_address = split[1]
-					server_port = tonumber(split[#split])
-				end
+				local server = api.parseURL(node.domain_resolver_dns) -- IP、IP:端口 或 [IPv6]:端口
+				server_address = server.hostname
+				server_port = server.port or 53
 			end
 			local dns_key = dns_proto .. "|" .. tostring(server_address) .. "|" .. tostring(server_port) .. "|" .. tostring(server_path or "")
 			if not GLOBAL.DNS_SERVER[dns_key] then
@@ -278,6 +276,10 @@ function gen_outbound(flag, node, tag, proxy_table)
 			node.reality = nil
 			node.transport = nil
 			node.mux = nil
+		end
+		if node.protocol == "naive" then
+			-- NaïveProxy 的 TLS 由核心内置的浏览器网络库处理，以下选项核心不接受，写入后整份配置都无法使用
+			for _, key in ipairs({"alpn", "utls", "reality", "cipherSuites", "tls_disable_sni", "tls_allowInsecure", "tls_pinSHA256", "shadowtls"}) do node[key] = nil end
 		end
 		if node.protocol == "hysteria" or node.protocol == "hysteria2" or node.protocol == "tuic" or node.protocol == "naive" or node.protocol == "masque" then
 			node.tls = "1"
@@ -557,11 +559,12 @@ function gen_outbound(flag, node, tag, proxy_table)
 			if node.hysteria_hop then
 				node.hysteria_hop = string.gsub(node.hysteria_hop, "-", ":")
 				for range in node.hysteria_hop:gmatch("([^,]+)") do
+					range = range:gsub("%s", ""):gsub("^%d+$", "%0:%0") -- 核心只接受范围，单个端口也写成范围
 					if range:match("^%d+:%d+$") then
 						table.insert(server_ports, range)
 					end
 				end
-				result.server_port = nil
+				if next(server_ports) then result.server_port = nil end
 			end
 			protocol_table = {
 				server_ports = next(server_ports) and server_ports or nil,
@@ -614,11 +617,12 @@ function gen_outbound(flag, node, tag, proxy_table)
 			if node.hysteria2_hop then
 				node.hysteria2_hop = string.gsub(node.hysteria2_hop, "-", ":")
 				for range in node.hysteria2_hop:gmatch("([^,]+)") do
+					range = range:gsub("%s", ""):gsub("^%d+$", "%0:%0") -- 核心只接受范围，单个端口也写成范围
 					if range:match("^%d+:%d+$") then
 						table.insert(server_ports, range)
 					end
 				end
-				result.server_port = nil
+				if next(server_ports) then result.server_port = nil end
 			end
 			if node.hysteria2_realms then
 				server_ports = {}
@@ -1260,7 +1264,7 @@ function gen_config_server(node)
 				bind_interface = node.outbound_node_iface,
 				routing_mark = 255,
 			}
-			sys.call(string.format("mkdir -p %s && touch %s/%s", api.TMP_IFACE_PATH, api.TMP_IFACE_PATH, node.outbound_node_iface))
+			sys.call(string.format("mkdir -p %s && touch %s", api.TMP_IFACE_PATH, api.util.shellquote(api.TMP_IFACE_PATH .. "/" .. node.outbound_node_iface)))
 		elseif api.get_server_blocked(node) then
 			table.insert(route.rules, { action = "reject" })
 		else
@@ -1372,6 +1376,8 @@ function gen_config(var)
 	local outbounds = {}
 	local rule_set_table = {}
 	local COMMON = {}
+	local chain_used = false -- 本进程的流量是否要经过链式节点
+	local chain_dns -- 没有 DNS 参数的进程用到链式节点时补上的远程 DNS
 
 	local singbox_settings = api.uci_get_c("@global_singbox[0]") or {}
 
@@ -1383,8 +1389,15 @@ function gen_config(var)
 	local experimental = nil
 
 	function add_rule_set(tab)
-		if tab and next(tab) and tab.tag and not rule_set_table[tab.tag]then
-			rule_set_table[tab.tag] = tab
+		if tab and next(tab) and tab.tag then
+			-- 名称取自文件名，不同的规则集可能同名，这时加上序号
+			local tag, old, i = tab.tag, rule_set_table[tab.tag], 1
+			while old and (old.path ~= tab.path or old.url ~= tab.url) do
+				i = i + 1
+				tab.tag = tag .. "_" .. i
+				old = rule_set_table[tab.tag]
+			end
+			rule_set_table[tab.tag] = old or tab
 		end
 	end
 
@@ -1438,10 +1451,20 @@ function gen_config(var)
 	if node_id then
 		local node = api.uci_get_c(node_id)
 		if node then
+			chain_used = chain.is_relayed(node, server_host) or api.has_chain({ { node = node_id } })
+			if chain_used and not dns_listen_port then
+				-- 域名要经链路查询，不能交给路由器的 DNS；这样的进程不使用 FakeDNS
+				chain_dns = api.get_chain_dns()
+				remote_dns_tcp_server, remote_dns_tcp_port = chain_dns.remote_dns_tcp_server, chain_dns.remote_dns_tcp_port
+				remote_dns_doh, remote_dns_query_strategy = chain_dns.remote_dns_doh, chain_dns.remote_dns_query_strategy
+				node.fakedns = nil
+			end
 			if server_host and server_port then
 				-- 经本地转发口连接：前置由调用方负责，证书仍按原服务器域名校验
 				if chain.is_relayed(node, server_host) then
 					node.chain_proxy = nil
+					-- 分片只作用于真正对外连接的最前一跳
+					singbox_settings.fragment, singbox_settings.record_fragment = nil, nil
 					-- 转发口只有一个端口，端口跳跃不适用
 					node.hysteria_hop = nil
 					node.hysteria2_hop = nil
@@ -1542,14 +1565,15 @@ function gen_config(var)
 				return nil
 			end
 			if section[".type"] == "socks" then
+				-- 服务可能由其他程序运行，不一定支持 UDP over TCP
 				return {
 					[".name"] = section[".name"],
+					[".type"] = "socks",
 					remarks = "socks[%s]" % section.port,
 					type = "sing-box",
 					protocol = "socks",
 					address = "127.0.0.1",
-					port = section.port,
-					uot = "1"
+					port = section.port
 				}
 			end
 			if section[".type"] == "nodes" then
@@ -1558,6 +1582,20 @@ function gen_config(var)
 			return nil
 		end
 
+		-- 节点缺少必需的设置时只阻断这个节点，不能让整份配置都生成不了。无法生成时返回空值
+		local function try_gen_outbound(flag, node, tag, proxy_table)
+			local name = node.remarks or node[".name"]
+			local ok, result = pcall(function()
+				local invalid = node_check.get_invalid(node, "sing-box")
+				if invalid then error(invalid, 0) end
+				return gen_outbound(flag, node, tag, proxy_table)
+			end)
+			if ok then return result end
+			api.log(2, api.i18n.translatef("Node [%s] is blocked: its settings are incomplete or invalid: %s", name, tostring(result)))
+			return nil
+		end
+
+		local member_tags = {} -- 分组成员的出站标签，几个分组共用同一个节点时只生成一次
 		function gen_urltest_outbound(_node)
 			local urltest_id = _node[".name"]
 			local urltest_tag = "urltest-" .. urltest_id
@@ -1583,17 +1621,10 @@ function gen_config(var)
 			local valid_node_tags = {}
 			for i = 1, #(ut_nodes or {}) do
 				local ut_node_id = ut_nodes[i]
-				local ut_node_tag = "ut-" .. ut_node_id
-				local outboundTag
-				for _, outbound in ipairs(outbounds) do
-					if string.sub(outbound.tag, 1, #ut_node_tag) == ut_node_tag then
-						outboundTag = outbound.tag
-						break
-					end
+				if member_tags[ut_node_id] == nil then
+					member_tags[ut_node_id] = gen_outbound_get_tag(flag, ut_node_id, "ut-" .. ut_node_id, { fragment = singbox_settings.fragment == "1" or nil, record_fragment = singbox_settings.record_fragment == "1" or nil }) or false
 				end
-				if not outboundTag then
-					outboundTag = gen_outbound_get_tag(flag, ut_node_id, ut_node_tag, { fragment = singbox_settings.fragment == "1" or nil, record_fragment = singbox_settings.record_fragment == "1" or nil })
-				end
+				local outboundTag = member_tags[ut_node_id]
 				-- URLTest 组内的成员标签必须唯一，复用已有出站时也需要去重。
 				if outboundTag and outboundTag ~= "block" and not valid_node_tags[outboundTag] then
 					valid_node_tags[outboundTag] = true
@@ -1610,7 +1641,7 @@ function gen_config(var)
 				outbounds = valid_nodes,
 				url = _node.urltest_url or "https://www.gstatic.com/generate_204",
 				interval = (api.format_go_time(_node.urltest_interval) ~= "0s") and api.format_go_time(_node.urltest_interval) or "3m",
-				tolerance = (_node.urltest_tolerance and tonumber(_node.urltest_tolerance) > 0) and tonumber(_node.urltest_tolerance) or 50,
+				tolerance = (tonumber(_node.urltest_tolerance) or 0) > 0 and tonumber(_node.urltest_tolerance) or 50,
 				idle_timeout = (api.format_go_time(_node.urltest_idle_timeout) ~= "0s") and api.format_go_time(_node.urltest_idle_timeout) or "30m",
 				interrupt_exist_connections = (_node.urltest_interrupt_exist_connections == "true" or _node.urltest_interrupt_exist_connections == "1") and true or false
 			}
@@ -1631,18 +1662,19 @@ function gen_config(var)
 			if api.has_landing(node) then
 				local to_node = get_node_by_id(node.to_node)
 				-- Landing Node not support use special node.
-				if not to_node or (to_node.protocol and to_node.protocol:find("^_")) then
-					api.log(2, api.i18n.translatef(to_node and "Node [%s] is blocked: its landing node [%s] is a group or network interface node." or "Node [%s] is blocked: its landing node [%s] no longer exists.",
-						node.remarks or node[".name"], to_node and to_node.remarks or node.to_node))
+				if not to_node or to_node[".type"] == "socks" or (to_node.protocol and to_node.protocol:find("^_")) then
+					api.log(2, api.i18n.translatef(not to_node and "Node [%s] is blocked: its landing node [%s] no longer exists." or to_node[".type"] == "socks" and "Node [%s] is blocked: its landing node [%s] is a Socks service."
+						or "Node [%s] is blocked: its landing node [%s] is a group or network interface node.", node.remarks or node[".name"], to_node and to_node.remarks or node.to_node))
 					return "block"
 				else
 					local chained_tag = outbound.tag .. " -> " .. to_node[".name"] .. (to_node.remarks and ":" .. to_node.remarks or "")
 					for _, o in ipairs(outbounds_table) do
 						if o.tag == chained_tag then return chained_tag, last_insert_outbound end
 					end
-					if api.is_hop_blocked(to_node, to_node.type ~= "sing-box") then return "block" end
+					local is_native = chain.is_native(to_node, "sing-box")
+					if api.is_hop_blocked(to_node, not is_native) then return "block" end
 					local to_outbound
-					if to_node.type ~= "sing-box" then
+					if not is_native then
 						local tag = to_node[".name"]
 						local new_port = api.get_new_port()
 						-- 几个节点可以共用同一个落地节点，各有自己的转发口
@@ -1668,23 +1700,24 @@ function gen_config(var)
 						end
 						to_node.address = "127.0.0.1"
 						to_node.port = new_port
-						to_outbound = gen_outbound(flag, to_node, tag, {
+						to_outbound = try_gen_outbound(flag, to_node, tag, {
 							tag = tag,
 						})
 					else
-						to_outbound = gen_outbound(flag, to_node)
+						to_outbound = try_gen_outbound(flag, to_node)
 					end
-					if to_outbound then
-						to_outbound.tag = outbound.tag .. " -> " .. to_outbound.tag
-						to_outbound["_landing"] = true
-						if to_node.type == "sing-box" then
-							local shadowtls_outbound = gen_shadowtls(to_node, to_outbound)
-							if shadowtls_outbound then table.insert(outbounds_table, shadowtls_outbound) end
-							set_detour(shadowtls_outbound or to_outbound, outbound.tag)
-						end
-						table.insert(outbounds_table, to_outbound)
-						default_outTag = to_outbound.tag
+					-- 没有落地节点的出站时不能只走到上一跳
+					if not to_outbound then return "block" end
+					to_outbound.tag = outbound.tag .. " -> " .. to_outbound.tag
+					to_outbound["_landing"] = true
+					to_outbound["_via_relay"] = not is_native or nil
+					if is_native then
+						local shadowtls_outbound = gen_shadowtls(to_node, to_outbound)
+						if shadowtls_outbound then table.insert(outbounds_table, shadowtls_outbound) end
+						set_detour(shadowtls_outbound or to_outbound, outbound.tag)
 					end
+					table.insert(outbounds_table, to_outbound)
+					default_outTag = to_outbound.tag
 				end
 			end
 			if node.chain_proxy == "3" and node.outbound_iface then
@@ -1730,7 +1763,7 @@ function gen_config(var)
 					if not exist then table.insert(outbounds, group_outbound) end
 					front_tag = group_outbound.tag
 				end
-			elseif front_node then
+			elseif front_node and front_node.protocol ~= "_shunt" then
 				front_tag = gen_outbound_get_tag(flag, front_id, front_id, {
 					fragment = proxy_table.fragment,
 					record_fragment = proxy_table.record_fragment,
@@ -1744,11 +1777,21 @@ function gen_config(var)
 			return front_tags[front_id]
 		end
 
+		-- Avoid generating duplicate nested processes
+		-- 前置相同时，共用节点已经另起的进程。作为别人的落地节点生成的出站要经过那个节点，不能复用
+		local function find_proxy_outbound(node, front_tag, as_hop)
+			local flag_proxy_tag = "socks <- " .. node[".name"]
+			for _, outbound in ipairs(outbounds) do
+				if outbound["_flag_proxy_tag"] == flag_proxy_tag and outbound["_chain_front"] == front_tag and outbound["_as_hop"] == as_hop and not outbound["_landing"] then return outbound end
+			end
+		end
+
 		function gen_outbound_get_tag(flag, node_id, tag, proxy_table)
 			if not node_id or node_id == "" or node_id == "nil" then return nil end
 			local node = get_node_by_id(node_id)
 			if not tag then tag = node[".name"] end
 			if node then
+				if node[".type"] == "socks" and api.is_socks_blocked(node[".name"], var["node"]) then return "block" end
 				local front_id, front_tag, relayed
 				-- 节点自身排在它的前置之前
 				local insert_index = #outbounds + 1
@@ -1763,14 +1806,14 @@ function gen_config(var)
 							node.remarks or node[".name"], api.get_chain_text(ids)))
 						return "block"
 					end
-					local is_native = node.type == "sing-box" or node.type == "Socks"
-					-- 另一核心的节点由自己的进程处理自身的前置；规则级前置只有这里知道，须经转发口接入
+					-- 另一核心的节点由自己的进程处理自身的前置；规则级前置只有这里知道，须由这里接入
+					local is_native = proxy_table.front_id and chain.is_native(node, "sing-box") or node.type == "sing-box" or node.type == "Socks"
 					if is_native or chain.is_external(node) or proxy_table.front_id then
 						if api.is_hop_blocked(node, not is_native) then return "block" end
 						front_tag = gen_front(front_id, proxy_table)
 						if front_tag == "block" then return "block" end
 						if not is_native then
-							node = gen_relay(node, front_tag)
+							if not find_proxy_outbound(node, front_tag, proxy_table.as_hop) then node = gen_relay(node, front_tag) end
 							relayed = true
 						end
 						-- 规则级前置只替换节点自己的前置，落地节点仍要接上
@@ -1792,39 +1835,42 @@ function gen_config(var)
 					outbound, exist = gen_urltest_outbound(node)
 					-- 没有成员时返回空值会改走默认出口甚至直连
 					if not outbound then
-						api.log(2, api.i18n.translatef("URLTest node [%s] is blocked: it has no available child nodes.", node.remarks or node_id))
+						api.log(2, api.i18n.translatef("URLTest node [%s] is blocked: it has no available child nodes.", node.remarks or node[".name"]))
 						return "block"
 					end
 					if exist and not node.chain_proxy then
 						return outbound.tag
 					end
 				elseif node.protocol == "_iface" then
-					if node.iface then
-						outbound = {
-							tag = tag,
-							type = "direct",
-							bind_interface = node.iface,
-							routing_mark = 255,
-						}
-						sys.call(string.format("mkdir -p %s && touch %s/%s", api.TMP_IFACE_PATH, api.TMP_IFACE_PATH, node.iface))
+					if (node.iface or "") == "" then
+						api.log(2, api.i18n.translatef("Node [%s] is blocked: no network interface is set.", node.remarks or node[".name"]))
+						return "block"
 					end
+					outbound = {
+						tag = tag,
+						type = "direct",
+						bind_interface = node.iface,
+						routing_mark = 255,
+					}
+					sys.call(string.format("mkdir -p %s && touch %s", api.TMP_IFACE_PATH, api.util.shellquote(api.TMP_IFACE_PATH .. "/" .. node.iface)))
+				elseif is_special and node.type == "sing-box" then
+					-- 分流节点等不能作为一个出站使用
+					api.log(2, api.i18n.translatef("Node [%s] is blocked: it has no available outbound.", node.remarks or node[".name"]))
+					return "block"
 				else
-					for _, _outbound in ipairs(outbounds) do
-						-- Avoid generating duplicate nested processes
-						-- 作为别人的落地节点生成的出站要经过那个节点，不能复用
-						if _outbound["_chain_front"] == front_tag and _outbound["_as_hop"] == proxy_table.as_hop and not _outbound["_landing"] and _outbound["_flag_proxy_tag"] and _outbound["_flag_proxy_tag"]:find("socks <- " .. node[".name"], 1, true) then
-							outbound = api.clone(_outbound)
-							outbound.tag = tag
-							break
-						end
-					end
-					if not outbound then
-						outbound = gen_outbound(flag, node, tag, relayed and { tag = front_tag } or proxy_table)
+					outbound = find_proxy_outbound(node, front_tag, proxy_table.as_hop)
+					if outbound then
+						outbound = api.clone(outbound)
+						outbound.tag = tag
+					else
+						-- 分片只作用于真正对外连接的最前一跳
+						outbound = try_gen_outbound(flag, node, tag, front_tag and { tag = relayed and front_tag or nil } or proxy_table)
 					end
 				end
 				if outbound then
 					if front_tag then
 						outbound["_chain_front"] = front_tag
+						outbound["_via_relay"] = relayed
 						-- 自动切换靠 ut- 前缀复用成员，成员标签须保留前缀
 						if not tag:find("^ut%-") then
 							outbound.tag = front_tag .. " -> " .. outbound.tag
@@ -1846,10 +1892,118 @@ function gen_config(var)
 					end
 					return default_outbound_tag
 				end
+				-- 节点存在却没有出站：返回空值会改走默认出口
+				return "block"
 			end
 		end
 
 		rules = {}
+		local rule_names = {} -- 由分流规则生成的路由规则对应的规则名
+		local exit_tags = {} -- 分流规则实际使用的出口，包含完整的链路
+		local proxied_rules = {} -- 不该直连的分流规则：目标是节点，或因目标不可用而阻断（不包括用户主动选择的阻断）
+		local chained_ids = {} -- 几条规则共用同一个目标时，只查找一次它是否用到链式节点
+
+		-- 选择下载远程规则集的出口，并返回核心启动时能否使用它。默认节点不是普通出口时选一个可用节点（urltest 优先）；
+		-- 用到链式节点时只从 exit_tags 中选，否则可能只经过链路中的一跳。没有可用的出口时返回空值
+		local function get_download_tag()
+			local outbound_map, ready_tags = {}, {}
+			for _, v in ipairs(outbounds) do outbound_map[v.tag] = v end
+			-- 规则集在入口开始监听之前下载，那时转发口、WireGuard 和 MASQUE 都还不能用
+			local function is_ready(tag)
+				if ready_tags[tag] == nil then
+					ready_tags[tag] = false
+					local v = outbound_map[tag] or {}
+					local ready = not v["_via_relay"] and v.type ~= "wireguard" and v.type ~= "masque" and (not v.detour or is_ready(v.detour))
+					for _, member in ipairs(v.outbounds or {}) do ready = ready and is_ready(member) end
+					ready_tags[tag] = ready
+				end
+				return ready_tags[tag]
+			end
+			local default_tag = COMMON.default_outbound_tag
+			if default_tag == nil and not chain_used then return nil, true end
+			local tags, other_tags, groups = {}, {}, {}
+			if default_tag and default_tag ~= "block" and default_tag ~= "direct" then
+				if is_ready(default_tag) then return default_tag, true end
+				table.insert(groups, default_tag)
+			end
+			for _, v in ipairs(outbounds) do
+				local usable
+				if chain_used then
+					usable = exit_tags[v.tag]
+				else
+					usable = not v["_flag_proxy_tag"] and not v.detour and v["_id"] and ((v.server and (v.server_port or v.server_ports)) or v.type == "urltest")
+				end
+				if usable then table.insert(v.type == "urltest" and groups or v["_flag_proxy_tag"] and other_tags or tags, v.tag) end
+			end
+			for _, list in ipairs({ groups, tags, other_tags }) do
+				for _, tag in ipairs(list) do
+					if is_ready(tag) then return tag, true end
+				end
+			end
+			local tag = groups[1] or tags[1] or other_tags[1]
+			return tag, not tag and not chain_used
+		end
+
+		-- 核心启动时只要有一个规则集用不了，就会拒绝整份配置：远程的下载不了，或者本地文件不存在。这时用固定的内容代替：
+		-- 不该直连的规则匹配全部流量，否则它们的流量会落到后面的规则而直连；其他规则不匹配。
+		-- can_download 表示启动时能下载远程规则集；can_update 表示启动后才能下载，固定的内容只用到下载完成为止
+		local function replace_rule_sets(can_download, can_update)
+			-- srs 是用 sing-box rule-set compile 转换 rule 得到的
+			local CONTENTS = {
+				all = {
+					rule = { domain_regex = {".*"}, ip_cidr = {"0.0.0.0/0", "::/0"} },
+					srs = "SRS\1\120\218\98\100\96\97\100\210\211\98\99\100\128\0\38\22\16\201\242\255\255\255\255\2\12\104\64\224\63\58\96\0\4\0\0\255\255\95\102\21\125"
+				},
+				none = {
+					rule = { domain = {"blocked.invalid"} },
+					srs = "SRS\1\120\218\98\100\96\98\96\100\0\131\6\8\35\107\213\170\85\252\41\153\57\137\101\121\153\122\41\169\217\201\249\57\73\255\25\0\1\0\0\255\255\126\146\9\229"
+				}
+			}
+			local logged = {}
+			local function is_usable(rule_set)
+				if rule_set.type == "remote" then return can_download or rule_set.initial_path ~= nil end
+				return rule_set.type ~= "local" or NO_RUN or fs.access(rule_set.path)
+			end
+			local function get_initial_path(name, format)
+				local path = CACHE_PATH .. "/singbox_" .. flag .. "_" .. name .. (format == "binary" and ".srs" or ".json")
+				fs.mkdirr(CACHE_PATH)
+				fs.writefile(path, format == "binary" and CONTENTS[name].srs or jsonc.stringify({ version = 1, rules = { CONTENTS[name].rule } }))
+				return path
+			end
+			local function replace(rule, rule_name)
+				local is_proxied = proxied_rules[rule_name] or false
+				for i, tag in ipairs(rule.rule_set or {}) do
+					local rule_set = rule_set_table[tag]
+					if not is_usable(rule_set) then
+						local name = is_proxied ~= (rule.invert or false) and "all" or "none"
+						local new_tag = tag .. "_" .. name
+						local remarks, log_key = api.uci_get_c(rule_name, "remarks") or rule_name, rule_name .. (rule_set.path or "")
+						if rule_set.type == "local" and not logged[log_key] then
+							api.log(2, api.i18n.translatef(is_proxied and "Shunt rule [%s]: the rule set file %s does not exist, so this rule matches all traffic that may belong to it." or "Shunt rule [%s]: the rule set file %s does not exist, so it is ignored.", remarks, rule_set.path))
+						elseif not can_update and not logged[log_key] then
+							api.log(2, api.i18n.translatef(is_proxied and "Shunt rule [%s]: its remote rule sets cannot be downloaded through the proxy chain, so this rule matches all traffic that may belong to them." or "Shunt rule [%s]: its remote rule sets cannot be downloaded through the proxy chain, so they are ignored.", remarks))
+						end
+						logged[log_key] = true
+						if not rule_set_table[new_tag] then
+							local new_rule_set = { type = "inline", tag = new_tag, rules = { api.clone(CONTENTS[name].rule) } }
+							if rule_set.type == "remote" and can_update then
+								new_rule_set = api.clone(rule_set)
+								new_rule_set.tag = new_tag
+								new_rule_set.initial_path = get_initial_path(name, rule_set.format)
+								new_rule_set.update_interval = "10m" -- 启动后的第一次下载失败时，核心要等到下一次更新才会重试
+							end
+							rule_set_table[new_tag] = new_rule_set
+						end
+						rule.rule_set[i] = new_tag
+					end
+				end
+			end
+			for _, rule in ipairs(rules) do replace(rule, rule_names[rule]) end
+			for _, value in ipairs(dns_domain_rules) do replace(value, value.shunt_tag) end
+			for tag, v in pairs(rule_set_table) do
+				if not is_usable(v) then rule_set_table[tag] = nil end
+			end
+		end
 
 		if node and node.protocol == "_shunt" then
 			inner_fakedns = node.fakedns or "0"
@@ -1891,6 +2045,11 @@ function gen_config(var)
 							ipv6_wireguard_tags[outbound_tag] = true
 						end
 					end
+					-- 默认节点已不存在时核心用第一个出站，用到链式节点时它可能只是链路中的一跳
+					if not outbound_tag and rule_name == "default" and chain_used then
+						api.log(2, api.i18n.translatef("Node [%s] is blocked: it no longer exists.", _node_id))
+						return "block"
+					end
 					return outbound_tag
 				end
 				return nil
@@ -1900,9 +2059,8 @@ function gen_config(var)
 			local default_node_id = node.default_node or "_direct"
 			COMMON.default_outbound_tag = gen_shunt_node("default", default_node_id)
 
-			if inner_fakedns == "1" and node["default_fakedns"] == "1" then
-				remote_dns_fake = true
-			end
+			-- 分流节点的 FakeDNS 由各条规则决定，全局选项此时在页面上不显示。默认直连时不使用，旧配置里可能还留着设置
+			remote_dns_fake = inner_fakedns == "1" and node["default_fakedns"] == "1" and COMMON.default_outbound_tag ~= "direct"
 
 			--shunt rule
 			local function foreach_shunt_rule(callback)
@@ -1934,7 +2092,7 @@ function gen_config(var)
 				if bin then
 					local geo_file = (api.uci_get_c("@global_rules[0]", "v2ray_location_asset") or "/usr/share/v2ray/"):match("^(.*)/") .. "/geosite.dat"
 					local gfw_rule
-					if sys.call('"' .. bin .. '" -type geosite -input "' .. geo_file .. '" 2>/dev/null | grep -q "^GFW$"') == 0 then
+					if sys.call(api.util.shellquote(bin) .. " -type geosite -input " .. api.util.shellquote(geo_file) .. ' 2>/dev/null | grep -q "^GFW$"') == 0 then
 						gfw_rule = "geosite:gfw"
 					elseif api.compare_versions(api.get_app_version("geoview"), ">=", "0.2.8") then
 						local output = GEO_VAR.TO_SRS_PATH .. "geosite-gfw.srs"
@@ -1968,9 +2126,14 @@ function gen_config(var)
 				end
 				local outboundTag = gen_shunt_node(e[".name"])
 				if outboundTag and e.remarks then
+					local target_id = node[e[".name"]]
 					if outboundTag == "default" then
-						outboundTag = COMMON.default_outbound_tag
+						outboundTag, target_id = COMMON.default_outbound_tag, default_node_id
+						if not outboundTag then return end -- 默认节点已不存在，核心不接受没有出口的规则
 					end
+					if outboundTag and outboundTag ~= "block" and outboundTag ~= "direct" then exit_tags[outboundTag] = true end
+					proxied_rules[e[".name"]] = chain_used and outboundTag ~= "direct" and target_id ~= "_blackhole"
+					local is_chained = chain_used and outboundTag ~= "direct" and outboundTag ~= COMMON.default_outbound_tag and api.is_rule_chained(node, e[".name"], chained_ids)
 					local protocols = nil
 					if e["protocol"] and e["protocol"] ~= "" then
 						protocols = {}
@@ -1998,6 +2161,9 @@ function gen_config(var)
 							end
 						end
 					end
+
+					-- DNS 不分入口：规则限定的入口不是发出 DNS 查询的客户端所用的入口时，这些域名不能按它解析，走链路的规则除外
+					local use_dns = not inboundTag or is_chained or inboundTag[1] ~= nil and not (dns_listen_port and inboundTag[1] == "socks-in")
 
 					local rule = {
 						action = "route",
@@ -2084,6 +2250,7 @@ function gen_config(var)
 							domain_regex = {},
 							rule_set = {},
 							fakedns = nil,
+							is_chained = is_chained,
 							invert = e.invert == "1" and true or nil
 						}
 						string.gsub(e.domain_list, '[^' .. "\r\n" .. ']+', function(w)
@@ -2126,8 +2293,13 @@ function gen_config(var)
 							domain_table.fakedns = true
 						end
 
-						if outboundTag and (rule.domain or rule.domain_suffix or rule.domain_keyword or rule.domain_regex or rule.rule_set) then
-							table.insert(dns_domain_rules, api.clone(domain_table))
+						if outboundTag and has_domain_match then
+							if use_dns then
+								table.insert(dns_domain_rules, api.clone(domain_table))
+							elseif domain_table.invert then
+								-- 反选的规则匹配其他入口的全部流量
+								table.insert(dns_domain_rules, { shunt_tag = e[".name"], outboundTag = outboundTag, domain = {}, is_chained = is_chained, fakedns = domain_table.fakedns })
+							end
 						end
 					end
 
@@ -2179,11 +2351,14 @@ function gen_config(var)
 						local resolve_rule = api.clone(rule)
 						resolve_rule.action = "resolve"
 						resolve_rule.strategy = "ipv6_only"
-						resolve_rule.server = "remote"
+						-- 走链路的规则只能用它自己的远程 DNS；没有 DNS 参数的进程没有远程 DNS
+						resolve_rule.server = not (dns_listen_port or chain_dns) and "direct" or is_chained and e[".name"] or "remote"
 						resolve_rule.outbound = nil
 						table.insert(rules, resolve_rule)
+						rule_names[resolve_rule] = e[".name"]
 					end
 					table.insert(rules, rule)
+					rule_names[rule] = e[".name"]
 				end
 			end)
 
@@ -2229,6 +2404,13 @@ function gen_config(var)
 			end
 		end
 
+		local is_ready
+		COMMON.download_tag, is_ready = get_download_tag()
+		if (next(GEO_VAR.SITE_TAGS) or next(GEO_VAR.IP_TAGS)) and not NO_RUN then
+			convert_geofile() -- geo 规则先转换成本地规则集
+		end
+		replace_rule_sets(is_ready or not (chain_used or version_ge_1_14_0), COMMON.download_tag and version_ge_1_14_0)
+
 		for index, value in ipairs(rules) do
 			table.insert(route.rules, rules[index])
 		end
@@ -2238,7 +2420,7 @@ function gen_config(var)
 		route.final = COMMON.default_outbound_tag
 	end
 
-	if dns_listen_port then
+	if dns_listen_port or chain_dns then
 		dns = {
 			servers = {},
 			rules = {},
@@ -2385,23 +2567,40 @@ function gen_config(var)
 				server_port = port,
 				detour = "direct",
 			})
+		else
+			table.insert(dns.servers, { type = "local", tag = "direct" })
 		end
 
 		local default_dns_flag = "remote"
 		if dns_socks_address and dns_socks_port then
 		else
-			if node_id and redir_port then
+			if node_id and (redir_port or chain_dns) then
 				local node = get_node_by_id(node_id)
-				if node and node.protocol == "_shunt" then
-					if node.default_node == "_direct" then
-						default_dns_flag = "direct"
-					end
+				if node and node.protocol == "_shunt" and COMMON.default_outbound_tag == "direct" then
+					default_dns_flag = "direct"
 				end
 			else default_dns_flag = "direct"
 			end
 		end
 		dns.final = default_dns_flag
 		dns.strategy = "prefer_ipv6"
+
+		-- 复制一条规则，只用于指定类型的查询。反选作用于规则的全部条件，因此查询类型要放在它外面
+		local function clone_for_query_type(rule, query_type)
+			rule = api.clone(rule)
+			if not rule.invert then
+				rule.query_type = query_type
+				return rule
+			end
+			local match = {}
+			for _, key in ipairs({"domain", "domain_suffix", "domain_keyword", "domain_regex", "rule_set", "invert"}) do
+				match[key], rule[key] = rule[key], nil
+			end
+			rule.type = "logical"
+			rule.mode = "and"
+			rule.rules = { { query_type = query_type }, match }
+			return rule
+		end
 
 		--按分流顺序DNS
 		if dns_domain_rules and #dns_domain_rules > 0 then
@@ -2427,11 +2626,9 @@ function gen_config(var)
 					if value.outboundTag == "direct" then
 						local block_rule
 						if direct_strategy == "ipv4_only" then
-							block_rule = api.clone(dns_rule)
-							block_rule.query_type = { "AAAA" }
+							block_rule = clone_for_query_type(dns_rule, { "AAAA" })
 						elseif direct_strategy == "ipv6_only" then
-							block_rule = api.clone(dns_rule)
-							block_rule.query_type = { "A" }
+							block_rule = clone_for_query_type(dns_rule, { "A" })
 						end
 						if block_rule then
 							block_rule.action = "predefined"
@@ -2447,11 +2644,9 @@ function gen_config(var)
 						if true then
 							local block_rule
 							if remote_strategy == "ipv4_only" then
-								block_rule = api.clone(dns_rule)
-								block_rule.query_type = { "AAAA" }
+								block_rule = clone_for_query_type(dns_rule, { "AAAA" })
 							elseif remote_strategy == "ipv6_only" then
-								block_rule = api.clone(dns_rule)
-								block_rule.query_type = { "A" }
+								block_rule = clone_for_query_type(dns_rule, { "A" })
 							end
 							if block_rule then
 								block_rule.action = "predefined"
@@ -2464,7 +2659,11 @@ function gen_config(var)
 						end
 						dns_rule.client_subnet = remote_dns_client_ip
 						local ipv4_remote_dns = remote_server.server and api.is_ip(remote_server.server) and not api.is_ipv6(remote_server.server)
-						if value.outboundTag ~= COMMON.default_outbound_tag and (remote_server.address or remote_server.server) and not (ipv6_wireguard_tags[value.outboundTag] and ipv4_remote_dns) then
+						local is_unreachable = ipv6_wireguard_tags[value.outboundTag] and ipv4_remote_dns
+						if is_unreachable and value.is_chained then
+							api.log(2, api.i18n.translatef("Shunt rule [%s]: its node only has an IPv6 address and cannot reach the IPv4 remote DNS, so its domain names cannot be resolved. Use an IPv6 remote DNS.", api.uci_get_c(value.shunt_tag, "remarks") or value.shunt_tag))
+						end
+						if value.outboundTag ~= COMMON.default_outbound_tag and (remote_server.address or remote_server.server) and (not is_unreachable or value.is_chained) then
 							local remote_dns_server = api.clone(remote_server)
 							remote_dns_server.tag = value.shunt_tag
 							local is_local = (remote_server.address and api.is_local_ip(remote_server.address)) or
@@ -2474,14 +2673,7 @@ function gen_config(var)
 							dns_rule.server = remote_dns_server.tag
 						end
 						if value.fakedns then
-							local fakedns_dns_rule = api.clone(dns_rule)
-							if remote_strategy == "ipv4_only" then
-								fakedns_dns_rule.query_type = { "A" }
-							elseif remote_strategy == "ipv6_only" then
-								fakedns_dns_rule.query_type = { "AAAA" }
-							else
-								fakedns_dns_rule.query_type = { "A", "AAAA" }
-							end
+							local fakedns_dns_rule = clone_for_query_type(dns_rule, remote_strategy == "ipv4_only" and { "A" } or remote_strategy == "ipv6_only" and { "AAAA" } or { "A", "AAAA" })
 							fakedns_dns_rule.server = fakedns_tag
 							fakedns_dns_rule.rewrite_ttl = 1
 							fakedns_dns_rule.disable_cache = true
@@ -2538,21 +2730,23 @@ function gen_config(var)
 			remote_server.type = "hosts"
 			remote_server.predefined = { ["blocked.invalid"] = "127.0.0.1" }
 		end
-		local dns_in_inbound = {
-			type = "direct",
-			tag = "dns-in",
-			listen = "127.0.0.1",
-			listen_port = tonumber(dns_listen_port),
-		}
-		table.insert(inbounds, dns_in_inbound)
-		table.insert(route.rules, {
-			action = "sniff",
-			inbound = dns_in_inbound.tag
-		})
-		table.insert(route.rules, 1, {
-			action = "hijack-dns",
-			inbound = dns_in_inbound.tag
-		})
+		if dns_listen_port then
+			local dns_in_inbound = {
+				type = "direct",
+				tag = "dns-in",
+				listen = "127.0.0.1",
+				listen_port = tonumber(dns_listen_port),
+			}
+			table.insert(inbounds, dns_in_inbound)
+			table.insert(route.rules, {
+				action = "sniff",
+				inbound = dns_in_inbound.tag
+			})
+			table.insert(route.rules, 1, {
+				action = "hijack-dns",
+				inbound = dns_in_inbound.tag
+			})
+		end
 	end
 
 	if not dns then
@@ -2611,6 +2805,28 @@ function gen_config(var)
 		})
 	end
 
+	-- 规则集同时含有域名和 IP 时，核心会把每个域名都先交给这条规则的 DNS 查询，再核对结果中的 IP：走链路的域名会被直连 DNS 查询，
+	-- 阻断规则则匹配全部域名。1.14 起只要有规则限定了 query_type 就只比较域名
+	local has_rule_set, has_query_type
+	for _, rule in ipairs(dns.rules) do
+		for _, match in ipairs(rule.rules or { rule }) do
+			has_rule_set = has_rule_set or match.rule_set ~= nil
+			has_query_type = has_query_type or match.query_type ~= nil
+		end
+	end
+	if has_rule_set and not (has_query_type and version_ge_1_14_0) then
+		if chain_used and version_ge_1_14_0 then
+			table.insert(dns.rules, { query_type = { "A", "AAAA" }, action = "route", server = dns.final }) -- 与默认的 DNS 相同
+		else
+			-- 改为把规则集中的 IP 与来源地址比较。来源是路由器自己，规则集含有 127.0.0.0/8 时会匹配全部域名，所以只在没有其他办法时使用
+			for _, rule in ipairs(dns.rules) do
+				for _, match in ipairs((chain_used or rule.action == "predefined") and (rule.rules or { rule }) or {}) do
+					if match.rule_set then match.rule_set_ip_cidr_match_source = true end
+				end
+			end
+		end
+	end
+
 	if COMMON.default_outbound_tag == "block" then
 		route.final = nil
 		table.insert(route.rules, {
@@ -2621,32 +2837,18 @@ function gen_config(var)
 	if next(rule_set_table) then
 		route.rule_set = {}
 		for k, v in pairs(rule_set_table) do
+			-- 1.14 之前没有单独的 HTTP 客户端，不指定出口时使用第一个出站
+			if chain_used and v.type == "remote" and not version_ge_1_14_0 then v.download_detour = COMMON.download_tag end
 			table.insert(route.rule_set, v)
 		end
 	end
 
 	local http_clients
 	if outbounds then
-		local proxy_tag = COMMON.default_outbound_tag
-		if proxy_tag == "block" or proxy_tag == "direct" then  -- 如默认节点是特殊节点，则选一个可用节点作为出口(urltest优先)
-			local first_node
-			for _, v in ipairs(outbounds) do
-				if not v["_flag_proxy_tag"] and not v.detour and v["_id"] and ((v.server and (v.server_port or v.server_ports)) or v.type == "urltest") then
-					first_node = first_node or v.tag
-					if v.type == "urltest" then
-						proxy_tag = v.tag
-						break
-					end
-				end
-			end
-			if proxy_tag == COMMON.default_outbound_tag then
-				proxy_tag = first_node
-			end
-		end
 		http_clients = {
 			{
 				tag = "remote_http_client",
-				detour = proxy_tag
+				detour = COMMON.download_tag
 			},
 			{
 				tag = "direct_http_client",
@@ -2730,8 +2932,10 @@ function gen_proto_config(var)
 		}
 		if local_socks_username and local_socks_password and local_socks_username ~= "" and local_socks_password ~= "" then
 			inbound.users = {
-				username = local_socks_username,
-				password = local_socks_password
+				{
+					username = local_socks_username,
+					password = local_socks_password
+				}
 			}
 		end
 		table.insert(inbounds, inbound)
@@ -2794,8 +2998,5 @@ if arg[1] then
 			var = jsonc.parse(arg[2])
 		end
 		print(func(var))
-		if (next(GEO_VAR.SITE_TAGS) or next(GEO_VAR.IP_TAGS)) and not NO_RUN then
-			convert_geofile()
-		end
 	end
 end

@@ -77,6 +77,13 @@ factor() {
 	fi
 }
 
+# 规则的注释中不能有引号、反斜杠和换行，也不能超过 128 字节，否则整条规则加载失败；太长时用 $2 代替
+nft_comment() {
+	local text=$(printf '%s' "$1" | tr -d '"\\\r\n')
+	[ -n "$text" ] && [ "$(printf '%s' "$text" | wc -c)" -le 128 ] || text="$2"
+	printf '%s\n' "$text"
+}
+
 insert_rule_before() {
 	[ $# -ge 4 ] || {
 		return 1
@@ -199,12 +206,13 @@ insert_nftset() {
 	local nftset_name="${1}"; shift
 	[ -n "$nftset_name" ] || return 0
 
+	# 内容会作为 nft 的命令解析，只保留 IP 地址；有一项写错时整批都加载不了
 	awk -v n="$nftset_name" -v t="$NFTABLE_NAME" '
 		BEGIN {
-			RS = "[ \t\n\r]+"
+			RS = "[ \t\n\r,]+"
 			ORS = ""
 		}
-		$0 != "" {
+		/^[0-9A-Fa-f.:\/-]+$/ && /[.:]/ {
 			if (!first) {
 				printf "add element %s %s { \n", t, n
 				first = 1
@@ -231,6 +239,7 @@ dns_nftsets_need_interval() {
 	for section in $(printf '%s\n' "$config" | awk -F '[.=]' 'NF == 3 && $3 == "acl_rule" { print $2 }'); do
 		[ "$(config_n_get "$section" enabled)" = "1" ] || continue
 		[ "$(config_n_get "$section" dns_shunt)" = "chinadns-ng" ] || continue
+		[ "$(config_n_get "$section" mode 0)" != "0" ] || continue
 		[ "$(config_n_get "$section" use_global_config 0)" != "1" ] || continue
 		node=$(config_n_get "$section" node)
 		[ -n "$node" ] && [ "$node" != "default" ] || continue
@@ -316,10 +325,12 @@ load_acl() {
 	{ [ "$ENABLED_ACLS" = "1" ] || { [ "$ENABLED_DEFAULT_ACL" = "1" ] && [ "$CLIENT_PROXY" = "1" ]; }; } && log_i18n 1 "Access Control:"
 	[ "$ENABLED_ACLS" = 1 ] && {
 		[ "$ACL_APP_STARTED" = "1" ] || acl_app
-		for sid in $(ls -F ${TMP_ACL_PATH} | grep '/$' | awk -F '/' '{print $1}' | grep -v 'default'); do
-			eval "$(uci -q show "${CONFIG}.${sid}" | cut -d'.' -sf 3-)"
+		# 按页面上的顺序匹配，目录由 acl_app 为已启用的规则创建
+		for sid in $(uci -X show ${CONFIG} | grep "=acl_rule" | cut -d '.' -sf 2 | cut -d '=' -sf 1); do
+			[ -d "${TMP_ACL_PATH}/${sid}" ] || continue
+			load_acl_config "$sid"
+			remarks=$(nft_comment "$remarks" "$sid")
 
-			mode=${mode:-0}
 			tcp_no_redir_ports=${tcp_no_redir_ports:-default}
 			udp_no_redir_ports=${udp_no_redir_ports:-default}
 			use_global_config=${use_global_config:-0}
@@ -414,7 +425,7 @@ load_acl() {
 					[ -z "${device}" ] && device=$(ubus call "network.interface.${interface}" status 2>/dev/null | jsonfilter -e '@.device' 2>/dev/null)
 					[ -z "${device}" ] && [ -d "/sys/class/net/${interface}" ] && device="${interface}"
 					[ -z "${device}" ] && device="${interface}"
-					_ipt_source="iifname ${device} "
+					_ipt_source="iifname \"${device}\" "
 					msg="$(i18n "Source iface [%s]," "${device}")"
 				else
 					msg="$(i18n "Source iface [%s]," "$(i18n "All")")"
@@ -516,8 +527,8 @@ load_acl() {
 								}
 							done
 							if [ -n "$GEOIP_CODE" ]; then
-								get_geoip $GEOIP_CODE ipv4 | insert_nftset $shunt_set_name_static
-								get_geoip $GEOIP_CODE ipv6 | insert_nftset $shunt6_set_name_static
+								get_geoip "$GEOIP_CODE" ipv4 | insert_nftset $shunt_set_name_static
+								get_geoip "$GEOIP_CODE" ipv6 | insert_nftset $shunt6_set_name_static
 							fi
 						}
 					}
@@ -677,8 +688,8 @@ load_acl() {
 				[ "$_ipv4" != "1" ] && nft "add rule $NFTABLE_NAME PSW_MANGLE_V6 meta l4proto udp ${_ipt_source} counter return comment \"$remarks\"" 2>/dev/null
 				unset nft_chain nft_j _ipt_source msg msg2 _ipv4
 			done
-			unset enabled sid remarks sources use_global_config use_direct_list use_proxy_list use_block_list use_gfw_list chn_list tcp_proxy_mode udp_proxy_mode dns_redirect_port tcp_no_redir_ports udp_no_redir_ports tcp_proxy_drop_ports udp_proxy_drop_ports tcp_redir_ports udp_redir_ports node interface
-			unset tcp_port udp_port node_remark _acl_list use_shunt_node dns_redirect use_fakedns
+			unset $ACL_OPTIONS sid
+			unset tcp_port udp_port node_remark _acl_list use_shunt_node dns_redirect dns_redirect_port use_fakedns
 		done
 	}
 
@@ -920,6 +931,7 @@ filter_server_port() {
 		*,*) _port_expr="{ $port }" ;;
 		*)   _port_expr="$port" ;;
 	esac
+	is_valid_endpoint "$address" "$port" || return 1
 	for _ver in 4 6; do
 		[ "$_ver" = "4" ] && _ip_type="ip"
 		[ "$_ver" = "6" ] && _ip_type="ip6" && _nft_output_chain="PSW_OUTPUT_MANGLE_V6"
@@ -1173,8 +1185,8 @@ add_firewall_rule() {
 		[ "$USE_GEOVIEW" = "1" ] && {
 			local GEOIP_CODE=$(cat $USER_RULES_PATH/direct_ip | tr -s "\r\n" "\n" | sed -e "/^$/d" | grep -E "^geoip:" | grep -v "^geoip:private" | sed -E 's/^geoip:(.*)/\1/' | sed ':a;N;$!ba;s/\n/,/g')
 			if [ -n "$GEOIP_CODE" ]; then
-				get_geoip $GEOIP_CODE ipv4 | insert_nftset $NFTSET_WHITE_STATIC
-				get_geoip $GEOIP_CODE ipv6 | insert_nftset $NFTSET_WHITE6_STATIC
+				get_geoip "$GEOIP_CODE" ipv4 | insert_nftset $NFTSET_WHITE_STATIC
+				get_geoip "$GEOIP_CODE" ipv6 | insert_nftset $NFTSET_WHITE6_STATIC
 				log_i18n 2 "[%s] Parsed and added direct list GeoIP entries to %s." "$?" "NFTSET"
 			fi
 		}
@@ -1187,8 +1199,8 @@ add_firewall_rule() {
 		[ "$USE_GEOVIEW" = "1" ] && {
 			local GEOIP_CODE=$(cat $USER_RULES_PATH/proxy_ip | tr -s "\r\n" "\n" | sed -e "/^$/d" | grep -E "^geoip:" | grep -v "^geoip:private" | sed -E 's/^geoip:(.*)/\1/' | sed ':a;N;$!ba;s/\n/,/g')
 			if [ -n "$GEOIP_CODE" ]; then
-				get_geoip $GEOIP_CODE ipv4 | insert_nftset $NFTSET_BLACK_STATIC
-				get_geoip $GEOIP_CODE ipv6 | insert_nftset $NFTSET_BLACK6_STATIC
+				get_geoip "$GEOIP_CODE" ipv4 | insert_nftset $NFTSET_BLACK_STATIC
+				get_geoip "$GEOIP_CODE" ipv6 | insert_nftset $NFTSET_BLACK6_STATIC
 				log_i18n 2 "[%s] Parsed and added proxy list GeoIP entries to %s." "$?" "NFTSET"
 			fi
 		}
@@ -1201,8 +1213,8 @@ add_firewall_rule() {
 		[ "$USE_GEOVIEW" = "1" ] && {
 			local GEOIP_CODE=$(cat $USER_RULES_PATH/block_ip | tr -s "\r\n" "\n" | sed -e "/^$/d" | grep -E "^geoip:" | grep -v "^geoip:private" | sed -E 's/^geoip:(.*)/\1/' | sed ':a;N;$!ba;s/\n/,/g')
 			if [ -n "$GEOIP_CODE" ]; then
-				get_geoip $GEOIP_CODE ipv4 | insert_nftset $NFTSET_BLOCK_STATIC
-				get_geoip $GEOIP_CODE ipv6 | insert_nftset $NFTSET_BLOCK6_STATIC
+				get_geoip "$GEOIP_CODE" ipv4 | insert_nftset $NFTSET_BLOCK_STATIC
+				get_geoip "$GEOIP_CODE" ipv6 | insert_nftset $NFTSET_BLOCK6_STATIC
 				log_i18n 2 "[%s] Parsed and added block list GeoIP entries to %s." "$?" "NFTSET"
 			fi
 		}
@@ -1224,8 +1236,8 @@ add_firewall_rule() {
 			}
 		done
 		if [ -n "$GEOIP_CODE" ]; then
-			get_geoip $GEOIP_CODE ipv4 | insert_nftset $NFTSET_SHUNT_STATIC
-			get_geoip $GEOIP_CODE ipv6 | insert_nftset $NFTSET_SHUNT6_STATIC
+			get_geoip "$GEOIP_CODE" ipv4 | insert_nftset $NFTSET_SHUNT_STATIC
+			get_geoip "$GEOIP_CODE" ipv6 | insert_nftset $NFTSET_SHUNT6_STATIC
 			log_i18n 2 "[%s] Parsed and added shunt node GeoIP entries to %s." "$?" "NFTSET"
 		fi
 	}
@@ -1755,8 +1767,9 @@ flush_include() {
 	echo '#!/bin/sh' >$FWI
 }
 
+# 停止系统防火墙会删除全部规则，再次启动时由它运行的脚本用快照恢复。参数是快照的位置
 gen_include() {
-	local nft_chain_file=$TMP_PATH/PSW_RULE.nft
+	local nft_chain_file=${1:-$TMP_PATH/PSW_RULE.nft}
 	local tmp_file="${nft_chain_file}.$$"
 	nft list table $NFTABLE_NAME > "$tmp_file" && mv -f "$tmp_file" "$nft_chain_file" || {
 		rm -f "$tmp_file"
@@ -1828,7 +1841,7 @@ blackhole() {
 			mkdir -p "$TMP_PATH2"
 			: > "$TMP_PATH2/.blackhole_flush_sets"
 		fi
-		flush_include 2>/dev/null || :
+		gen_include "$TMP_PATH2/.blackhole.nft" 2>/dev/null || flush_include 2>/dev/null || :
 		log_i18n 0 "Switched %s proxy rules to blackhole during reload." "nftables"
 	else
 		# 用到链式节点时保留原来的规则：核心停止后流量同样会中断，新规则加载时一并替换
@@ -1888,6 +1901,8 @@ blackhole)
 	blackhole
 	;;
 remove_blackhole)
+	# 没有加载新规则时，防火墙脚本还会恢复阻断规则，先清空
+	! grep -qF "/.blackhole.nft" "$FWI" 2>/dev/null || flush_include
 	clear_blackhole_nftables
 	;;
 stop)
