@@ -78,10 +78,6 @@ git clone -b release https://github.com/SienFeng/openwrt-passwall package/passwa
 
 然后在 `make menuconfig` 的 `LuCI → Applications` 中选择 `luci-app-passwall`。
 
-## 反馈
-
-遇到问题请提交到[本仓库的 Issues](https://github.com/SienFeng/openwrt-passwall/issues)，并附上插件版本、系统版本和日志。请先删除日志里的服务器地址、密码等个人信息。
-
 ## 许可证
 
 本项目采用 [GPLv3](LICENSE) 许可证。感谢 PassWall 官方团队和所有贡献者，官方名称与标识的使用说明见 [BRANDING.md](BRANDING.md)。
