@@ -3137,3 +3137,15 @@ msgstr "代理核心在 10 秒内未能监听端口：%s。"
 
 msgid "Proxy core failed to start. Stopping the service."
 msgstr "代理核心启动失败，正在停止服务。"
+
+msgid "Invalid value of %s."
+msgstr "字段 %s 的内容无效。"
+
+msgid "The plugin %s is not in the list of common plugins. Add the node manually if you need it."
+msgstr "插件 %s 不是常见的插件，需要使用时请手动添加节点。"
+
+msgid "Subscription [%s] does not exist, skipped."
+msgstr "订阅 [%s] 不存在，已跳过。"
+
+msgid "The changes have been undone."
+msgstr "本次的改动已全部撤销。"

@@ -367,9 +367,9 @@ end
 function curl_base(url, file, args, direct)
 	if not args then args = {} end
 	if file then
-		args[#args + 1] = "-o " .. file
+		args[#args + 1] = "-o " .. util.shellquote(file)
 	end
-	local cmd = string.format('curl %s "%s"', table_join(args), url)
+	local cmd = string.format("curl %s %s", table_join(args), util.shellquote(url))
 	if direct then return exec_call_as_direct(cmd) end
 	return exec_call(cmd)
 end
@@ -580,24 +580,30 @@ function is_special_node(e)
 	return is_normal_node(e) == false
 end
 
+-- 去掉包着整个地址的方括号。luci.ip 只读取前 93 个字符，更长的内容不会检查，因此直接排除
+local function strip_brackets(val)
+	val = val:match("^%[(.*)%]$") or val
+	return #val <= 93 and val or ""
+end
+
 function is_ip(val)
-	val = trim(val):lower()
-	local str = val:match("%[(.-)%]") or val
-	return datatypes.ipaddr(str) or false
+	return datatypes.ipaddr(strip_brackets(trim(val):lower())) or false
 end
 
 function is_ipv6(val)
-	val = trim(val):lower()
-	local str = val:match("%[(.-)%]") or val
-	return datatypes.ip6addr(str) or false
+	return datatypes.ip6addr(strip_brackets(trim(val):lower())) or false
 end
 
 function is_local_ip(ip)
 	ip = trim(ip):lower()
 	ip = ip:gsub("^[%w%d]+://", "")   -- 去掉协议头
-		:gsub("/.*$", "")          -- 去掉路径
-		:gsub("^%[", ""):gsub("%]$", "") -- 去掉IPv6方括号
-		:gsub(":%d+$", "")         -- 去掉端口
+		:gsub("[/,].*$", "")       -- 去掉路径和逗号后面的解析结果
+	ip = ip:match("^%[(.-)%]") or ip   -- 去掉IPv6方括号和后面的端口
+	if not is_ip(ip) then
+		ip = ip:gsub("[:#]%d+$", "")  -- 去掉端口
+	end
+	-- 域名也可能以 10. 或 fd 开头，当成本地地址会让远程 DNS 不走代理
+	if not is_ip(ip) then return false end
 	return ip:match("^127%.") or ip:match("^10%.") or
 		ip:match("^172%.1[6-9]%.") or ip:match("^172%.2[0-9]%.") or
 		ip:match("^172%.3[0-1]%.") or ip:match("^192%.168%.") or
@@ -605,8 +611,8 @@ function is_local_ip(ip)
 end
 
 function is_ipv6addrport(val)
-	local address, port = val:match("%[(.-)%]:([0-9]+)$")
-	if address and datatypes.ip6addr(address) and datatypes.port(port) then
+	local address, port = val:match("^%[(.-)%]:([0-9]+)$")
+	if address and datatypes.ip6addr(strip_brackets(address)) and datatypes.port(port) then
 		return true
 	end
 	return false
@@ -614,7 +620,7 @@ end
 
 function get_ipv6_only(val)
 	local result = ""
-	local inner = val:match("%[(.-)%]") or val
+	local inner = strip_brackets(val)
 	if datatypes.ip6addr(inner) then
 		result = inner
 	end

@@ -95,14 +95,14 @@ local serial = 0
 api.gen_random_char = function() serial = serial + 1; return "id" .. serial end
 local function part(text, from, to) local a = assert(text:find(from, 1, true)); return text:sub(a, assert(text:find(to, a, true)) - 1) end
 local script = part(src, "local nodes_table = {}", "-- 取机场信息") .. part(src, "local function save_server()", "-- 账户信息只在实际变化时写回")
-	.. part(src, "local function match_nodes", "\nlocal function parse_link") .. "\nreturn truncate_nodes, update_node"
+	.. part(src, "local function match_nodes", "\nlocal function parse_link") .. "\nreturn truncate_nodes, update_node, save_server"
 f = assert(io.open("luci-app-passwall/luasrc/controller/passwall.lua"))
 local controller = part(f:read("*a"), "function delete_select_nodes()", "\nfunction get_node()")
 f:close()
 local function run(code, extra)
 	H.logs = {}
 	local env = { api = api, uci = api.uci, tinsert = table.insert, c_config = "passwall", datatypes = api.datatypes, log = api.log, uci_save = function() end,
-		uci_get = api.uci_get_c, uci_set = api.uci_set_c, uci_del = api.uci_del_c, uci_foreach = api.uci_foreach_c }
+		uci_get = api.uci_get_c, uci_set = api.uci_set_c, uci_set_s = api.uci_set_s, uci_del = api.uci_del_c, uci_foreach = api.uci_foreach_c }
 	for k, v in pairs(extra or {}) do env[k] = v end
 	return setfenv(assert(loadstring(code)), setmetatable(env, { __index = _G }))()
 end
@@ -111,7 +111,9 @@ local function clear(group) (run(script))(group) end
 local function update(remark, ...)
 	local cfg
 	api.uci_foreach_c("subscribe_list", function(o) if o.remark == remark then cfg = o end end)
-	select(2, run(script, { nodeResult = { { remark = remark, list = { ... }, sub_cfg = cfg } } }))(0)
+	local _, update_node, save_server = run(script, { nodeResult = { { remark = remark, list = { ... }, sub_cfg = cfg } } })
+	update_node(0)
+	save_server()
 end
 local function delete(ids) run(controller .. "\ndelete_select_nodes()", { http = { formvalue = function(k) return k == "ids" and ids or nil end } }) end
 
@@ -584,6 +586,304 @@ do
 			end
 		end
 	end
+end
+
+-- 地址校验必须对整个字符串进行，不能只看其中一段。datatypes 与 LuCI 一致：接受前缀长度，只读取前 93 个字符
+local DATATYPES = {}
+function DATATYPES.ip4addr(s)
+	local a, b, c, d, bits = s:sub(1, 93):match("^(%d+)%.(%d+)%.(%d+)%.(%d+)/?(%d*)$")
+	return a ~= nil and math.max(a, b, c, d) < 256 and tonumber(bits ~= "" and bits or 0) <= 32
+end
+function DATATYPES.ip6addr(s)
+	local ip, bits = s:sub(1, 93):match("^([%x:%.]+)/?(%d*)$")
+	return ip ~= nil and (ip:find("::", 1, true) or select(2, ip:gsub(":", "")) == 7) and tonumber(bits ~= "" and bits or 0) <= 128
+end
+function DATATYPES.ipaddr(s) return DATATYPES.ip4addr(s) or DATATYPES.ip6addr(s) end
+function DATATYPES.port(s) return tonumber(s) ~= nil and tonumber(s) <= 65535 end
+function DATATYPES.hostname(s)
+	return #s < 254 and (s:match("^[a-zA-Z_]+$") or s:match("^[a-zA-Z0-9_][a-zA-Z0-9_%-%.]*[a-zA-Z0-9]$") and s:match("[^0-9%.]")) ~= nil
+end
+f = assert(io.open("luci-app-passwall/luasrc/passwall/api.lua"))
+local real = setmetatable({ trim = api.trim, datatypes = DATATYPES }, { __index = _G })
+setfenv(assert(loadstring(part(f:read("*a"), "-- 去掉包着整个地址的方括号", "\nfunction is_mac("))), real)()
+f:close()
+for _, v in ipairs({ "192.0.2.1", " 192.0.2.1 ", "192.0.2.0/24", "2001:db8::1", "[2001:DB8::1]", "::ffff:192.0.2.1" }) do eq("是地址：" .. v, tostring(real.is_ip(v) ~= false), "true") end
+for _, v in ipairs({ "$(id)[::1]", "[::1]$(id)", "x[2001:db8::1]y", "[::1", "", "example.com", "192.0.2.1/" .. ("0"):rep(81) .. "24$(id)", "[2001:db8::1/" .. ("0"):rep(78) .. "64]$(id)" }) do
+	eq("不是地址：" .. v, tostring(real.is_ip(v)) .. tostring(real.is_ipv6(v)) .. real.get_ipv6_only(v) .. real.get_ipv6_full(v), "falsefalse")
+end
+eq("带端口的 IPv6 地址", tostring(real.is_ipv6addrport("[2001:db8::1]:443")) .. tostring(real.is_ipv6addrport("x[2001:db8::1]:443")), "truefalse")
+-- 域名以 10.、fd 开头时不是本地地址，否则远程 DNS 会直连
+for _, v in ipairs({ "10.0.0.1", "tcp://10.0.0.1:53", "10.0.0.1#53", "https://10.0.0.1/dns-query,192.0.2.1", "tcp://10.0.0.1:53,192.0.2.1", "172.16.0.1", "192.168.1.1:5353", "::1", "fd00::1", "fd00::1#53", "[fd00::1]", "tcp://[fe80::1]:53" }) do
+	eq("本地地址：" .. v, not real.is_local_ip(v), false)
+end
+for _, v in ipairs({ "10.example.com", "fd.example.com", "fc2.example.com", "https://feb.example.com/dns-query", "https://fd.example.com/dns-query,192.0.2.1", "127.example.com:853", "192.0.2.1", "2001:db8::1" }) do
+	eq("不是本地地址：" .. v, not real.is_local_ip(v), true)
+end
+
+-- 运行整个 subscribe.lua。下载由真实的 shell 拆分参数后从 feed 取内容；配置的提交和撤销与真实流程一样，未提交的改动另外比较
+local function parse_json(text)
+	local at = 1
+	local function skip() at = text:find("[^%s]", at) or #text + 1 end
+	local value
+	local function list(close, item)
+		local t = {}
+		at = at + 1; skip()
+		if text:sub(at, at) == close then at = at + 1; return t end
+		while true do
+			item(t); skip()
+			local c = text:sub(at, at); at = at + 1
+			if c == close then return t elseif c ~= "," then error("json") end
+			skip()
+		end
+	end
+	local function str()
+		local out = {}
+		at = at + 1
+		while true do
+			local c = text:sub(at, at)
+			if c == "" then error("json") elseif c == '"' then at = at + 1; return table.concat(out) end
+			if c == "\\" then
+				local e = text:sub(at + 1, at + 1)
+				if e == "u" then
+					out[#out + 1], at = string.char(tonumber(text:sub(at + 2, at + 5), 16)), at + 6
+				else
+					out[#out + 1], at = ({ n = "\n", r = "\r", t = "\t" })[e] or e, at + 2
+				end
+			else
+				out[#out + 1], at = c, at + 1
+			end
+		end
+	end
+	function value()
+		skip()
+		local c = text:sub(at, at)
+		if c == "{" then return list("}", function(t) local k = str(); skip(); at = at + 1; t[k] = value() end) end
+		if c == "[" then return list("]", function(t) t[#t + 1] = value() end) end
+		if c == '"' then return str() end
+		local word = text:match("^[%w%.%+%-]+", at) or error("json")
+		at = at + #word
+		if word == "true" then return true elseif word == "false" then return false elseif word == "null" then return nil end
+		return tonumber(word) or error("json")
+	end
+	local ok, result = pcall(function() local v = value(); skip(); if at <= #text then error("json") end; return v end)
+	if ok then return result end
+end
+local CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local function b64(s)
+	return (s:gsub("..?.?", function(c)
+		local a, b, d = c:byte(1, 3)
+		local n, out = a * 65536 + (b or 0) * 256 + (d or 0), ""
+		for i = 3, 0, -1 do local v = math.floor(n / 64 ^ i) % 64; out = out .. CHARS:sub(v + 1, v + 1) end
+		return out:sub(1, #c + 1) .. ("="):rep(3 - #c)
+	end))
+end
+local function unb64(s)
+	return (s:gsub("=", ""):gsub("..?.?.?", function(c)
+		local n = 0
+		for i = 1, 4 do n = n * 64 + CHARS:find(c:sub(i, i), 1, true) - 1 end
+		return string.char(math.floor(n / 65536), math.floor(n / 256) % 256, n % 256):sub(1, #c - 1)
+	end))
+end
+local function start(args, o)
+	o = o or {}
+	local R = { commands = {}, reverted = {}, files = o.files or {}, saved = H.dump(), curl = {} }
+	local cursor, undo = api.uci, {}
+	local function replace(t, values) for k, v in pairs(values) do undo[#undo + 1] = { t, k, rawget(t, k) }; t[k] = v end end
+	local function revert(_, config) R.reverted[#R.reverted + 1] = config; H.load(R.saved); return not o.no_revert end
+	local function commit() R.saved = H.dump() end
+	local writes, section, set = 0, cursor.section, cursor.set
+	local function checked(write)
+		return function(...)
+			writes = writes + 1
+			if writes == o.fail then
+				if o.reject then return false end
+				error("写入出错", 0)
+			end
+			write(...)
+			return true
+		end
+	end
+	R.writes = function() return writes end
+	local function remove(...) for _, path in ipairs({ ... }) do R.files[path:gsub("^'(.*)'$", "%1")] = nil end end
+	replace(cursor, { revert = revert, section = checked(section), set = checked(set) })
+	replace(require "luci.jsonc", { parse = parse_json })
+	replace(require "luci.util", { shellquote = function(s) return "'" .. s:gsub("'", "'\\''") .. "'" end })
+	replace(api.nixio, { bin = { b64encode = b64, b64decode = unb64 }, open_flags = function() end,
+		open = function() return { lock = function() return true end, read = function() end, write = function() end, seek = function() end, close = function() end } end })
+	replace(api.fs, { access = function(path) return R.files[path] ~= nil end, readfile = function(path) return R.files[path] end, unlink = function(path) R.files[path] = nil end,
+		writefile = function(path, text) R.files[path] = text; return #text end, stat = function(path) return R.files[path] and "reg" end })
+	replace(api, { is_ip = real.is_ip, is_ipv6 = real.is_ipv6, get_ipv6_full = real.get_ipv6_full, get_ipv6_only = real.get_ipv6_only })
+	replace(api.datatypes, DATATYPES)
+	replace(api, { uci_save_c = commit, uci_save_s = function() commit(); R.server = true end, remove = remove, finded_com = function(name) return "/usr/bin/" .. name end, is_finded = function() return true end,
+		get_version = function() return o.version or "26.12.31-1" end, md5_string = function(text) return "md5" .. #text .. text:sub(-40) end, exec_call = function(cmd)
+			local f = io.popen("curl() { for a; do printf '%s\\n' \"$a\"; done; }; " .. cmd)
+			local list, file = {}, nil
+			for line in f:lines() do if list[#list] == "-o" then file = line end; list[#list + 1] = line end
+			f:close()
+			R.curl[#R.curl + 1] = list
+			local feed = o.feed and o.feed[list[#list]]
+			if type(feed) == "function" then feed = feed() end
+			if not feed then return 22, "\n404" end
+			R.files[file] = feed
+			return 0, (o.headers or "HTTP/1.1 200 OK") .. "\r\n\r\n200"
+		end })
+	local env = setmetatable({ arg = args }, { __index = _G })
+	env.luci = { sys = { call = function(cmd) R.commands[#R.commands + 1] = cmd; return 0 end, exec = function() return "" end } }
+	env.os = setmetatable({ exit = function(code) error("exit " .. code, 0) end }, { __index = os })
+	env.io = { open = function(path) local text = R.files[path]; return text and { read = function() return text end, close = function() end } end }
+	env.loadfile = function(path) return setfenv(assert(loadfile("luci-app-passwall/root" .. path)), env) end
+	H.logs = {}
+	local ok, err = pcall(setfenv(assert(loadstring(src:gsub("^#![^\n]*", "--"))), env))
+	for i = #undo, 1, -1 do undo[i][1][undo[i][2]] = undo[i][3] end
+	R.ok, R.error = ok, err
+	R.clean = H.encode(H.dump()) == H.encode(R.saved)
+	R.restart = (R.commands[#R.commands] or ""):find("passwall restart", 1, true) ~= nil
+	return R
+end
+local UUID = "11111111-1111-1111-1111-111111111111"
+local function vmess(name, extra)
+	local t = { v = "2", ps = name, add = "n" .. name:gsub(".", function(c) return ("%02x"):format(c:byte()) end) .. ".example.com", port = "443", id = UUID, aid = "0", net = "tcp", type = "none", host = "", path = "", tls = "" }
+	for k, v in pairs(extra or {}) do t[k] = v end
+	return "vmess://" .. b64(H.encode(t))
+end
+local function links(...) return b64(table.concat({ ... }, "\n")) end
+local function named(name) local found; api.uci_foreach_c("nodes", function(n) if n.remarks == name then found = n end end) return found end
+local function names()
+	local list = {}
+	api.uci_foreach_c("nodes", function(n) if n.add_mode == "2" then list[#list + 1] = tostring(n.remarks) end end)
+	table.sort(list)
+	return table.concat(list, ",")
+end
+-- 两个机场；主节点带有订阅组写入的前置，服务端也用到其中一个节点
+local function airports(extra)
+	local t = { p = manual("p"), A = { [".type"] = "subscribe_list", remark = "机场A", url = "https://a.example.com/sub" }, B = { [".type"] = "subscribe_list", remark = "机场B", url = "https://b.example.com/sub" },
+		["@global[0]"] = { [".type"] = "global" }, ["@global_subscribe[0]"] = { [".type"] = "global_subscribe", ss_type = "sing-box", hysteria2_type = "hysteria2" }, V = { [".type"] = "server", remarks = "V" } }
+	for id, values in pairs(extra or {}) do t[id] = t[id] or {}; for k, v in pairs(values) do t[id][k] = v end end
+	H.load(t)
+	local R = start({ "start", "all", "manual" }, { feed = { ["https://a.example.com/sub"] = links(vmess("甲"), vmess("乙")), ["https://b.example.com/sub"] = links(vmess("丙")) } })
+	api.uci_set_c("@global[0]", "node", named("甲")[".name"]); api.uci_set_c("V", "outbound_node", named("丙")[".name"])
+	return R
+end
+local function subscribe(a, o)
+	o = o or {}
+	o.feed = { ["https://a.example.com/sub"] = a, ["https://b.example.com/sub"] = o.b or links(vmess("丙"), vmess("丁")) }
+	return start({ "start", o.ids or "all", o.mode or "manual" }, o)
+end
+local function main_node() return api.uci_get_c(api.uci_get_c("@global[0]", "node") or "", "remarks") or "悬空" end
+
+do
+	local R = airports()
+	eq("完整运行一次订阅", names() .. " " .. tostring(R.ok) .. " " .. tostring(R.clean) .. " " .. tostring(R.restart), "丙,乙,甲 true true true")
+
+	-- 内容异常的节点单独跳过，不影响同一订阅里的其他节点和别的订阅组，也不留下没有提交的改动
+	for name, extra in pairs({ ["tfo 为 true"] = { tfo = true }, ["tfo 为 false"] = { tfo = false }, ["host 为 false"] = { host = false }, ["aid 为 true"] = { aid = true }, ["sni 为 true"] = { sni = true, tls = "tls" }, ["add 为 true"] = { add = true },
+		["port 为 true"] = { port = true }, ["fp 为 true"] = { fp = true, tls = "tls" }, ["scy 为 true"] = { scy = true }, ["ps 为 true"] = { ps = true }, ["ps 为数组"] = { ps = { "x", "y" } }, ["ps 为对象"] = { ps = { a = "b" } }, ["id 为数组"] = { id = { "x" } }, ["id 为 false"] = { id = false },
+		["host 为数组"] = { host = { "a", true }, net = "ws" }, ["path 为对象"] = { path = { a = { b = "c" } }, net = "ws" }, ["alpn 为数组"] = { alpn = { "h2" }, tls = "tls" }, ["port 为小数"] = { port = 443.5 }, ["port 过大"] = { port = 70000 }, ["port 为 0"] = { port = 0 }, ["port 含命令"] = { port = "443;reboot" },
+		["port 换行"] = { port = "443\n80" }, ["ps 换行"] = { ps = "坏\nx.address='192.0.2.9'" }, ["host 换行"] = { host = "a\n=acl_rule", net = "ws" }, ["地址含命令"] = { add = "$(id)[::1]" }, ["地址为网段"] = { add = "192.0.2.0/24" }, ["sni 含命令"] = { sni = "a$(id)", tls = "tls" } }) do
+		airports()
+		local R = subscribe(links(vmess("甲"), vmess("坏", extra), vmess("戊")))
+		local others = names():gsub("坏[^,]*,", ""):gsub("443[^,]*,", ""):gsub("true:443,", "")
+		eq("字段异常：" .. name, tostring(R.ok) .. " " .. main_node() .. " 未提交=" .. tostring(not R.clean) .. " 中断=" .. tostring(has_log("订阅过程中发生错误")), "true 甲 未提交=false 中断=false")
+		eq("  其他节点照常更新", tostring(named("戊") ~= nil) .. tostring(named("丁") ~= nil) .. tostring(named("乙")), "truetruenil")
+		api.uci_foreach_c("nodes", function(n)
+			for k, v in pairs(n) do
+				for _, item in ipairs(type(v) == "table" and v or { v }) do
+					if type(item) ~= "string" or item:find("%c") or (k == "address" or k == "port" or k == "tls_serverName") and item:find("[;$(/]") then eq("  写入的内容合法：" .. k, tostring(item), "") end
+				end
+			end
+		end)
+	end
+	-- 写法不同但内容正常的照样导入
+	for name, t in pairs({ ["端口为数字"] = { { port = 8443 }, "port", "8443" }, ["端口前后有空格"] = { { port = " 8443 " }, "port", "8443" }, ["没有开启 tfo"] = { { tfo = false }, "tcp_fast_open", nil }, ["开启 tfo"] = { { tfo = true }, "tcp_fast_open", "1" },
+		["地址末尾有换行"] = { { add = " 192.0.2.9\n" }, "address", "192.0.2.9" }, ["IPv6 地址"] = { { add = "2001:db8::1" }, "address", "2001:db8::1" }, ["多行的 ECH"] = { { tls = "tls", ech = "-----BEGIN ECH CONFIGS-----\r\nAEX+\n-----END ECH CONFIGS-----\n" }, "ech_config", "-----BEGIN ECH CONFIGS-----\\nAEX+\\n-----END ECH CONFIGS-----" } }) do
+		airports(); subscribe(links(vmess("甲"), vmess("好", t[1]))); eq(name, tostring((named("好") or {})[t[2]]), tostring(t[3]))
+	end
+
+	-- 写入途中出错：两份配置都撤销，不留下半成品，也不重启
+	local function change(o) o.b = links(vmess("丁")); return subscribe(links(vmess("甲"), vmess("戊")), o) end
+	airports(); local writes = change({}).writes()
+	eq("更新时的写入次数", writes > 5, true)
+	for _, reject in ipairs({ false, true }) do
+		for i = 1, writes do
+			airports()
+			local before = H.encode(H.dump())
+			local R = change({ fail = i, reject = reject })
+			eq(("第 %d 次写入%s"):format(i, reject and "被拒绝" or "出错"), ("%s %s 撤销=%s 重启=%s 服务端=%s"):format(tostring(R.ok), tostring(H.encode(H.dump()) == before), R.reverted[2] or "", tostring(R.restart), tostring(R.server)),
+				("true true 撤销=passwall 重启=false 服务端=nil"))
+			eq("  写日志", has_log("订阅过程中发生错误"), true)
+			if i == writes then eq("  服务端的改动也撤销", R.reverted[3], "passwall_server") end
+		end
+	end
+	airports(); R = change({ fail = 1, no_revert = true })
+	eq("ubus 不可用时用命令行撤销", R.commands[#R.commands], "uci -q revert passwall")
+	airports(); local R = subscribe(links(vmess("甲")), { b = links(vmess("己")) })
+	eq("服务端的改动在节点之后提交", tostring(R.server) .. " " .. tostring(api.get_lost_node(api.uci_get_c("V"), "outbound_node") ~= nil), "true true")
+
+	-- ssd：内容无效、缺少字段，或只是节点名里有 ssd://，都不影响其他节点和订阅组
+	local function ssd(t) return "ssd://" .. b64(type(t) == "table" and H.encode(t) or t) end
+	local function airport(extra) local t = { airport = "别的名字", port = 8388, encryption = "aes-128-gcm", password = "pw", servers = { { server = "s1.example.com", remarks = "甲" }, { server = "s2.example.com", remarks = "乙", port = 8389 } } }; for k, v in pairs(extra or {}) do t[k] = v end return t end
+	for name, t in pairs({ ["内容无效"] = { ssd("not json"), "丁,丙,乙,甲" }, ["没有服务器"] = { ssd({ airport = "x", port = 1 }), "丁,丙,乙,甲" }, ["服务器不是列表"] = { ssd({ airport = "x", servers = "y" }), "丁,丙,乙,甲" },
+		["其中一项无效"] = { ssd(airport({ servers = { "x", { server = true, remarks = "坏" }, { server = "s1.example.com", remarks = "甲" } } })), "丁,丙,甲" }, ["分行"] = { (ssd(airport()):gsub(("."):rep(40), "%0\n")), "丁,丙,乙,甲" },
+		["节点名里有 ssd://"] = { links("trojan://pw@a.example.com:443#ssd://x", vmess("甲")), "ssd://x,丁,丙,甲" }, ["与其他链接混在一起"] = { links(vmess("戊"), ssd(airport())), "丁,丙,乙,戊,甲" } }) do
+		airports(); local R = subscribe(t[1]); eq("ssd：" .. name, names() .. " " .. tostring(has_log("订阅过程中发生错误")) .. tostring(R.clean), t[2] .. " falsetrue")
+	end
+	for core, want in pairs({ ["sing-box"] = "aes-128-gcm/1/obfs-local", ["xray"] = "aes-128-gcm/nil/nil", ["shadowsocks-rust"] = "aes-128-gcm/1/obfs-local" }) do
+		airports({ ["@global_subscribe[0]"] = { ss_type = core } })
+		subscribe(ssd(airport({ servers = { { server = "s1.example.com", remarks = "甲", plugin = "simple-obfs", plugin_options = "obfs=http;obfs-host=o.example.com" } } })))
+		local n = named("甲")
+		eq("ssd 的插件：" .. core, table.concat({ tostring(n.method), tostring(n.plugin_enabled), tostring(n.plugin) }, "/") .. " " .. tostring(n.tcp_guise or n.plugin_opts), want .. " " .. (core == "xray" and "http" or "obfs=http;obfs-host=o.example.com"))
+	end
+	-- 分组固定为订阅组的备注，多次更新不会越来越多，也能清空
+	airports(); for _ = 1, 3 do subscribe(ssd(airport())) end
+	eq("ssd 连续更新", names() .. " " .. named("甲").group, "丁,丙,乙,甲 机场A")
+	start({ "truncate", "机场A" }); eq("  清空该组", names(), "丁,丙")
+
+	-- 插件由 sslocal 以 root 运行，订阅只能指定常见的插件
+	airports({ ["@global_subscribe[0]"] = { ss_type = "shadowsocks-rust" } })
+	local function ss(name, plugin) return "ss://" .. b64("aes-128-gcm:pw") .. "@s.example.com:8388/?plugin=" .. api.UrlEncode(plugin) .. "#" .. name end
+	subscribe(links(ss("一", "reboot"), ss("二", "v2ray-plugin;tls;host=o.example.com"), ss("三", "$(id);x"), ss("四", "/tmp/x;y"), ss("五", "xray-plugin;mode=grpc"), ss("六", "simple-obfs;obfs=http;obfs-host=o.example.com")))
+	eq("订阅指定的插件", names(), "丁,丙,二,五,六"); eq("  写日志", has_log("reboot"), true)
+
+	-- hysteria2 在地址里写多个端口
+	for port, want in pairs({ ["443"] = "443 nil", ["443,5000-6000"] = "443 5000-6000", ["5000-6000"] = "5000 5000-6000", ["5000-6000,7000"] = "5000 5000-6000,7000", ["443,8443"] = "443 8443" }) do
+		airports(); subscribe(links(("hysteria2://pw@h.example.com:%s/?sni=s.example.com#目标"):format(port)))
+		local n = named("目标"); eq("hysteria2 端口 " .. port, n.port .. " " .. tostring(n.hysteria2_hop), want)
+	end
+	airports({ ["@global_subscribe[0]"] = { hysteria2_type = "sing-box" } }); subscribe(links("hysteria2://pw@h.example.com:443,8443/?sni=s.example.com#目标", "hysteria2://pw@h.example.com:443?mport=x;reboot#坏", "hysteria2://pw@h.example.com:443?mport=5000-99999#坏"))
+	eq("sing-box 只认端口范围", tostring(named("目标").hysteria2_hop), "8443-8443"); eq("端口跳跃内容不合法", named("坏"), nil)
+	airports(); subscribe(links("hysteria2://pw@h.example.com:443,5000-6000/?mport=7000-8000#目标")); eq("两种写法都有", named("目标").hysteria2_hop, "5000-6000,7000-8000")
+
+	-- 流量信息的响应头不区分大小写；每个订阅只看自己的响应头
+	for _, name in ipairs({ "subscription-userinfo", "Subscription-Userinfo", "SUBSCRIPTION-USERINFO" }) do
+		airports(); subscribe(links(vmess("甲")), { headers = "HTTP/1.1 200 OK\r\n" .. name .. ": upload=0; download=0; total=1073741824; expire=1798675200" })
+		eq("响应头 " .. name, api.uci_get_c("A", "rem_traffic"), "1.00GB")
+	end
+
+	-- 取不到版本号、编号不存在时，其他订阅照常更新；地址、用户代理按原样交给 curl
+	for _, version in ipairs({ "", "26.12.31-1" }) do
+		airports(); local R = subscribe(links(vmess("戊")), { version = version })
+		eq("插件版本号为“" .. version .. "”", names() .. " " .. table.concat(R.curl[1], " "):match("%-%-user%-agent (%S+)"), "丁,丙,戊 passwall" .. (version ~= "" and "/26.12.31" or ""))
+	end
+	airports(); subscribe(links(vmess("戊")), { ids = "gone,A" }); eq("编号不存在", names() .. tostring(has_log("gone")), "丙,戊true")
+	airports(); R = subscribe(links(vmess("戊")), { b = function() api.uci_del_c("B"); return links(vmess("丁")) end })
+	eq("下载期间删除了订阅", names() .. " " .. tostring(api.uci_get_c("B")) .. " " .. tostring(has_log("订阅过程中发生错误")), "丙,戊 nil false")
+	airports(); api.uci_set_c("A", "url", "https://a.example.com/sub?a=1&b=$(echo x)`id`\"'$HOME"); api.uci_set_c("A", "user_agent", "a\"; echo x; \"$(id) 'b'")
+	local R = start({ "start", "A", "manual" }, { feed = { ["https://a.example.com/sub?a=1&b=$(echo x)`id`\"'$HOME"] = links(vmess("戊")) } })
+	local agent; for i, v in ipairs(R.curl[1]) do if v == "--user-agent" then agent = R.curl[1][i + 1] end end
+	eq("地址和用户代理按原样传递", names() .. " " .. tostring(agent), "丙,戊 a\"; echo x; \"$(id) 'b'")
+
+	-- 本地文件只读取，不修改
+	local text = links(vmess("戊")) .. "\n\n  \n"
+	airports(); api.uci_set_c("A", "url", "/root/my file.txt"); R = start({ "start", "A", "manual" }, { files = { ["/root/my file.txt"] = text } })
+	eq("读取本地文件", names() .. tostring(R.files["/root/my file.txt"] == text) .. #R.commands, "丙,戊true1")
+
+	-- 手动添加链接、清空订阅出错时同样撤销；临时文件总是删除
+	airports(); R = start({ "add", "default" }, { files = { ["/tmp/links.conf"] = vmess("新") .. "\n" .. vmess("坏", { ps = { "x" }, port = true }) .. "\nssd://x" } })
+	eq("添加链接", tostring(named("新") ~= nil) .. tostring(R.ok) .. tostring(R.clean) .. tostring(R.files["/tmp/links.conf"]), "truetruetruenil")
+	airports(); local before = H.encode(H.dump()); R = start({ "add", "default" }, { files = { ["/tmp/links.conf"] = vmess("新") }, fail = 1 })
+	eq("添加链接出错", tostring(R.ok) .. tostring(H.encode(H.dump()) == before) .. tostring(R.files["/tmp/links.conf"]), "truetruenil")
+	airports({ m = manual("m", { chain_proxy = "1" }) }); api.uci_set_c("m", "preproxy_node", named("乙")[".name"]); before = H.encode(H.dump())
+	R = start({ "truncate" }, { fail = 1 }); eq("清空订阅出错", tostring(R.ok) .. tostring(H.encode(H.dump()) == before), "truetrue")
 end
 
 print(("subscribe_test: %d 项，失败 %d"):format(total, failed))

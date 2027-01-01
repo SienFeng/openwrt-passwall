@@ -85,7 +85,7 @@ end
 
 local function host_format(host)
 	if not host then return "" end
-	local str = host:match("%[(.-)%]") or host
+	local str = host:match("^%[(.*)%]$") or host
 	if api.datatypes.ip6addr(str) then
 		return "[" .. str .. "]"
 	end
@@ -840,7 +840,10 @@ function parseClashNode(raw, remark, auto_dns)
 end
 
 function parse_clash_sub_info(headers)
-	local userinfo = headers:match("[Ss]ubscription%-userinfo:%s*([^\r\n]+)")
+	local userinfo
+	for name, value in ("\n" .. headers):gmatch("\n([%w%-]+):%s*([^\r\n]*)") do
+		if name:lower() == "subscription-userinfo" then userinfo = userinfo or value end
+	end
 	if not userinfo then return nil end
 
 	local upload = tonumber(userinfo:match("upload=(%d+)")) or 0

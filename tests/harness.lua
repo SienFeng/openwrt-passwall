@@ -151,6 +151,9 @@ function H.load(sections)
 	end
 end
 
+-- 当前的全部配置，可以再交给 H.load
+function H.dump() return deep(db) end
+
 -- core: "xray" | "sing-box"；返回配置表和 JSON 文本
 function H.gen(core, node, extra)
 	H.calls, H.logs, port, last = {}, {}, 0, nil

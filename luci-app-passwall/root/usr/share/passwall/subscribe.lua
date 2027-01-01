@@ -17,7 +17,16 @@ local base64Decode = api.base64Decode
 local jsonParse, jsonStringify = api.jsonc.parse, api.jsonc.stringify
 local UrlEncode, UrlDecode = api.UrlEncode, api.UrlDecode
 local fs = api.fs
-local uci, uci_get, uci_set, uci_del, uci_foreach, uci_save = api.uci, api.uci_get_c, api.uci_set_c, api.uci_del_c, api.uci_foreach_c, api.uci_save_c
+local uci, uci_get, uci_del, uci_foreach, uci_save = api.uci, api.uci_get_c, api.uci_del_c, api.uci_foreach_c, api.uci_save_c
+-- 有一项写不进去就报错，由最外层撤销全部改动，不能只保存一半。写入空值等于删除，原来就没有这一项时也返回 false
+local function checked(set)
+	return function(id, option, value)
+		if set(id, option, value) == false and (type(value) == "number" or #value > 0) then
+			error("uci set " .. id .. "." .. option)
+		end
+	end
+end
+local uci_set, uci_set_s = checked(api.uci_set_c), checked(api.uci_set_s)
 
 -- these global functions are accessed all the time by the event handler
 -- so caching them is worth the effort
@@ -181,7 +190,7 @@ do
 	-- keep：前置节点、落地节点、设了前置的目标节点，以及原来带有链式设置、已经丢失的节点。
 	-- 找不到替代时保留引用，由生成配置时阻断，避免流量直连、链路悄悄变短或换成别的节点
 	local function save_lost_node(config, id, option, set)
-		api.save_lost_node(id, option, config.currentNode, set, group_names)
+		api.save_lost_node(id, option, config.currentNode, set or uci_set, group_names)
 		log(1, api.i18n.translatef("[%s] The original node no longer exists. The setting is kept and chains using it are blocked. It is restored automatically once a subscription contains the original node again, or you can select another node.", config.remarks))
 	end
 
@@ -360,16 +369,16 @@ do
 				keep = true,
 				currentNode = section,
 				lost = function(o)
-					save_lost_node(o, id, option, api.uci_set_s)
 					server_changed = true
+					save_lost_node(o, id, option, uci_set_s)
 				end,
 				set = function(o, server)
 					-- 只能使用同一核心的节点
 					if uci_get(server, "type") ~= section.type then return o.lost(o) end
 					if server == t[option] and not t[option .. "_lost"] then return end
-					api.uci_set_s(id, option, server)
-					if t[option .. "_lost"] then api.uci_del_s(id, option .. "_lost") end
 					server_changed = true
+					uci_set_s(id, option, server)
+					if t[option .. "_lost"] then api.uci_del_s(id, option .. "_lost") end
 				end
 			}
 		end
@@ -672,6 +681,14 @@ local function node_address(url, default_port)
 		address, port = host:match("^([^:]+):(.*)$")
 	end
 	return address or url.hostname or host, (port and port ~= "") and port or default_port
+end
+
+-- 端口写成 443,5000-6000 或 5000-6000 时，取第一个作为节点的端口，其余的用于端口跳跃
+local function split_ports(ports, hop)
+	local first = ports:match("^(%d+)%s*[,:-]")
+	if not first then return ports, hop end
+	ports = ports:match("^%d+%s*,(.*)$") or ports
+	return first, hop and hop ~= "" and ports .. "," .. hop or ports
 end
 
 local function parse_host_port(host_port, default_port)
@@ -1339,18 +1356,6 @@ local function processData(szType, content, add_mode, group, sub_cfg)
 			end
 		end
 
-	elseif szType == "ssd" then
-		result = set_ss_implementation(sub_ss_type, result)
-		if not result then return nil end
-		result.address = content.server
-		result.port = content.port
-		result.password = content.password
-		result.method = content.encryption
-		result.ss_method = content.encryption
-		result.plugin = content.plugin
-		result.plugin_opts = content.plugin_options
-		result.group = content.airport
-		result.remarks = content.remarks
 	elseif szType == "vless" then
 		if sub_vless_type == "sing-box" and has_singbox then
 			result.type = 'sing-box'
@@ -1509,7 +1514,7 @@ local function processData(szType, content, add_mode, group, sub_cfg)
 		result.alpn = params.alpn
 		result.hysteria_up_mbps = params.upmbps or sub_hy_up_mbps
 		result.hysteria_down_mbps = params.downmbps or sub_hy_down_mbps
-		result.hysteria_hop = params.mport
+		result.port, result.hysteria_hop = split_ports(result.port, params.mport)
 		result.tls_CertByName = params.vcn
 
 	elseif szType == 'hysteria2' or szType == 'hy2' then
@@ -1525,7 +1530,7 @@ local function processData(szType, content, add_mode, group, sub_cfg)
 		result.tls_CertByName = params.vcn
 		result.hysteria2_up_mbps = params.upmbps or (sub_cfg and sub_hy_up_mbps or nil)
 		result.hysteria2_down_mbps = params.downmbps or (sub_cfg and sub_hy_down_mbps or nil)
-		result.hysteria2_hop = params.mport
+		result.port, result.hysteria2_hop = split_ports(result.port, params.mport)
 		result.hysteria2_hop_interval = params.hopinterval or params["hop-interval"]
 		if params.ech and params.ech ~= "" then
 			result.ech = "1"
@@ -1854,6 +1859,103 @@ local function processData(szType, content, add_mode, group, sub_cfg)
 	return result
 end
 
+-- 一个 ssd 链接里有一组 Shadowsocks 节点，逐个换成 SIP002 链接
+local function expand_ssd(content)
+	local info = jsonParse(base64Decode(content))
+	local links = {}
+	for _, server in ipairs(info.servers) do
+		local function get(key)
+			local value = type(server) == "table" and server[key] or info[key]
+			return (type(value) == "string" or type(value) == "number") and tostring(value) or ""
+		end
+		local address, plugin = get("server"), get("plugin")
+		if datatypes.ip6addr(address) then address = "[" .. address .. "]" end
+		if plugin ~= "" then plugin = "/?plugin=" .. UrlEncode(plugin .. ";" .. get("plugin_options")) end
+		local userinfo = api.base64Encode(get("encryption") .. ":" .. get("password")):gsub("%+", "-"):gsub("/", "_"):gsub("=", "")
+		links[#links + 1] = "ss://" .. userinfo .. "@" .. address .. ":" .. get("port") .. plugin .. "#" .. UrlEncode(get("remarks"))
+	end
+	return links
+end
+
+local LIST_FIELDS = { http_host = true, tcp_guise_http_host = true, tcp_guise_http_path = true, wireguard_local_address = true, masque_warp_address = true }
+local FLAG_FIELDS = { tcp_fast_open = true, uot = true }
+-- 常见的 SIP003 插件。sslocal 以 root 运行节点指定的程序，因此不接受其他名称；确实需要时可以在节点页面上手动填写
+local SS_PLUGINS = {}
+for name in ("obfs-local v2ray-plugin xray-plugin shadow-tls ck-client gq-client gost-plugin kcptun kcptun-client simple-tls qtun-client mtt-client restls"):gmatch("%S+") do
+	SS_PLUGINS[name] = true
+end
+
+-- 订阅和链接的内容来自外部，写入配置前统一各字段的类型，并检查会用在命令里的内容。不能使用时返回原因。
+-- 脚本按行读取配置，所以任何字段都不能含有换行等控制字符
+local function check_node(node)
+	local function invalid(key) return api.i18n.translatef("Invalid value of %s.", key) end
+	-- 返回可以写入的值，不能使用时返回 nil。首尾的换行多半是生成链接时带上的，去掉即可
+	local function clean(value)
+		if type(value) == "number" then return value end
+		if type(value) ~= "string" then return nil end
+		value = value:gsub("^%c+", ""):gsub("%c+$", "")
+		if not value:find("%c") then return value end
+	end
+	if type(node.remarks) == "string" then
+		node.remarks = node.remarks:gsub("%c+", " ")
+	elseif type(node.remarks) ~= "number" then
+		node.remarks = "NULL"
+	end
+	node.remarks = tostring(node.remarks)
+	if type(node.ech_config) == "string" then
+		-- PEM 格式有多行，与节点页面一样换行写成 \n
+		node.ech_config = api.trim(node.ech_config):gsub("\r\n?", "\n"):gsub("\n", "\\n")
+	end
+	for key, value in pairs(node) do
+		if value == false then
+			node[key] = nil
+		elseif value == true and FLAG_FIELDS[key] then
+			node[key] = "1"
+		elseif type(value) == "table" and LIST_FIELDS[key] then
+			local list = {}
+			for i = 1, #value do
+				if value[i] then
+					list[#list + 1] = clean(value[i])
+					if not clean(value[i]) then return invalid(key) end
+				end
+			end
+			node[key] = list
+		else
+			node[key] = clean(value)
+			if not node[key] then return invalid(key) end
+		end
+	end
+	for _, key in ipairs({ "address", "download_address" }) do
+		local value = api.trim(tostring(node[key] or ""))
+		if value:find("/") or value ~= "" and not datatypes.hostname(value) and not api.is_ip(value) then return invalid(key) end
+		if type(node[key]) == "string" then node[key] = value end
+	end
+	for _, key in ipairs({ "tls_serverName", "shadowtls_serverName" }) do
+		if tostring(node[key] or ""):find("[\"'`$\\;|&<>(){}]") then return invalid(key) end
+	end
+	if node.plugin and node.plugin ~= "" and not SS_PLUGINS[node.plugin] then
+		return api.i18n.translatef("The plugin %s is not in the list of common plugins. Add the node manually if you need it.", node.plugin)
+	end
+	local hop_key = node.hysteria2_hop and "hysteria2_hop" or node.hysteria_hop and "hysteria_hop"
+	local hop = {}
+	for part in tostring(node[hop_key] or ""):gsub("%s+", ""):gmatch("[^,]+") do
+		local first, last = part:match("^(%d+)[-:](%d+)$")
+		first = first or part:match("^%d+$")
+		if not first or tonumber(last or first) > 65535 or tonumber(first) > tonumber(last or first) then return invalid(hop_key) end
+		hop[#hop + 1] = part
+		hop.has_range = hop.has_range or last ~= nil
+	end
+	if hop_key then
+		-- sing-box 的端口跳跃只能使用范围
+		node[hop_key] = table.concat(hop, ","):gsub("%d+", node.type == "sing-box" and not hop.has_range and "%0-%0" or "%0")
+	end
+	local port = api.trim(tostring(node.port or ""))
+	if port ~= "" or #hop == 0 then
+		if not port:match("^%d+$") or tonumber(port) < 1 or tonumber(port) > 65535 then return invalid("port") end
+		if type(node.port) == "string" then node.port = port end
+	end
+end
+
 local function curl(url, file, ua, mode)
 	if not url or url == "" then return 22, 404 end
 	local curl_args = {
@@ -1867,8 +1969,11 @@ local function curl(url, file, ua, mode)
 	}
 
 	ua = (ua and ua ~= "") and ua or "passwall"
-	ua = (ua == "passwall") and ("passwall/" .. api.get_version():match("^([^-]+)")) or ua
-	curl_args[#curl_args + 1] = '--user-agent "' .. ua .. '"'
+	if ua == "passwall" then
+		local version = api.get_version():match("^([^-]+)")
+		ua = version and "passwall/" .. version or ua
+	end
+	curl_args[#curl_args + 1] = "--user-agent " .. api.util.shellquote(ua)
 
 	local cookie_file = "/tmp/cookie_" .. api.gen_random_char(5)
 	curl_args[#curl_args + 1] = '-c "' .. cookie_file .. '" -b "' .. cookie_file .. '"'
@@ -1882,22 +1987,12 @@ local function curl(url, file, ua, mode)
 		return_code, result = api.curl_auto(url, file, curl_args)
 	end
 
-	if result and result ~= "" then
-		local body, code = result:match("^(.-)%s*([0-9]+)$")
-		if code then
-			http_code = tonumber(code) or 0
-			header_str = body
-		else
-			http_code = tonumber(result:match("(%d+)%s*$")) or 0
-		end
-	end
-	if header_str ~= "" then
-		header_str = header_str:gsub("\r", "")
-	end
+	local body, http_code = (result or ""):match("^(.-)%s*([0-9]+)$")
+	local header_str = (body or ""):gsub("\r", "")
 
 	api.remove(cookie_file)
 
-	return return_code, http_code, header_str
+	return return_code, tonumber(http_code) or 0, header_str
 end
 
 local function save_server()
@@ -2219,7 +2314,7 @@ end
 local function update_subscribe_info()
 	local changed = {}
 	for cfgid, info in pairs(subscribe_info) do
-		for key, value in pairs(info) do
+		for key, value in pairs(uci_get(cfgid) and info or {}) do
 			value = value and value ~= "" and value or nil
 			if uci_get(cfgid, key) ~= value then
 				if value then
@@ -2367,7 +2462,8 @@ local function update_node(manual)
 		group[v["remark"]:lower()] = true
 	end
 
-	local old_nodes, matched = {}, {}
+	-- 全部新节点先在内存里组装好，再开始改动配置
+	local old_nodes, matched, created = {}, {}, {}
 	if manual == 0 and next(group) then
 		uci_foreach("nodes", function(node)
 			-- 如果未发现新节点或手动导入的节点就不要删除了...
@@ -2376,7 +2472,6 @@ local function update_node(manual)
 				old_nodes[key] = old_nodes[key] or {}
 				tinsert(old_nodes[key], node)
 				if get_manual_sign(node) ~= "" then old_nodes[key].chained = true end
-				uci_del(node['.name'])
 			end
 		end)
 		for key, olds in pairs(old_nodes) do
@@ -2450,8 +2545,7 @@ local function update_node(manual)
 				if type(value) == "number" then value = value .. "" end
 				values[key] = #value > 0 and value or nil
 			end
-			-- 整个节点创建时只传一次字段表；ubus UCI 合并为一次请求，原生 UCI 也支持此接口。
-			uci:section(c_config, "nodes", id, values)
+			created[#created + 1] = { id = id, values = values }
 		end
 		if kept > 0 then
 			log(1, api.i18n.translatef("Subscription: [%s] Kept the chained proxy settings made manually on %d nodes.", remark, kept))
@@ -2467,6 +2561,13 @@ local function update_node(manual)
 			if #dropped > 10 then names = api.i18n.translatef("%s and others, %d in total", names, #dropped) end
 			log(1, api.i18n.translatef("Subscription: [%s] The chained proxy settings made manually on these nodes were not kept, because the corresponding nodes could not be identified after the update: %s", remark, names))
 		end
+	end
+	for _, olds in pairs(old_nodes) do
+		for _, old in ipairs(olds) do uci_del(old[".name"]) end
+	end
+	for _, node in ipairs(created) do
+		-- 整个节点创建时只传一次字段表；ubus UCI 合并为一次请求，原生 UCI 也支持此接口。
+		if uci:section(c_config, "nodes", node.id, node.values) == false then error("uci add " .. node.id) end
 	end
 	load_nodes_table()
 	if next(CONFIG) then
@@ -2491,7 +2592,6 @@ local function update_node(manual)
 			end
 		end
 	end
-	save_server()
 
 	return true
 end
@@ -2503,59 +2603,46 @@ local function parse_link(raw, add_mode, group, sub_cfg)
 			cfgid = sub_cfg[".name"]
 		end
 		local keyword_filter = add_mode == "2" and prepare_keyword_filter(sub_cfg)
-		local nodes, szType
 		local node_list = {}
-		-- SSD 似乎是这种格式 ssd:// 开头的
-		if raw:find('ssd://') then
-			szType = 'ssd'
-			local nEnd = select(2, raw:find('ssd://'))
-			nodes = base64Decode(raw:sub(nEnd + 1, #raw))
-			nodes = jsonParse(nodes)
-			local extra = {
-				airport = nodes.airport,
-				port = nodes.port,
-				encryption = nodes.encryption,
-				password = nodes.password
-			}
-			local servers = {}
-			-- SS里面包着 干脆直接这样
-			for _, server in ipairs(nodes.servers) do
-				tinsert(servers, setmetatable(server, { __index = extra }))
-			end
-			nodes = servers
-		else
-			-- ssd 外的格式
-			if add_mode == "1" then
-				nodes = split(raw, "\n")
+		local text = add_mode == "1" and raw or base64Decode(raw)
+		-- 整段内容是一个 ssd 链接时，里面的 Base64 可能分成几行
+		if text:find("^%s*ssd://") and not text:find("\n%s*[%w%+%.%-]+://") then
+			text = text:gsub("%s+", "")
+		end
+		local nodes = {}
+		for _, line in ipairs(split(text:gsub("\r\n", "\n"), "\n")) do
+			local link = api.trim(line)
+			if link:find("^ssd://") then
+				local ok, links = pcall(expand_ssd, link:sub(7))
+				if not ok then
+					log(2, link, api.i18n.translate("Parsing error, skip this node."))
+				end
+				for _, v in ipairs(ok and links or {}) do tinsert(nodes, v) end
 			else
-				nodes = split(base64Decode(raw):gsub("\r\n", "\n"), "\n")
+				tinsert(nodes, line)
 			end
 		end
 
 		for _, v in ipairs(nodes) do
-			if v and (szType == 'ssd' or not string.match(v, "^%s*$")) then
+			if v and not string.match(v, "^%s*$") then
 				xpcall(function ()
 					local result
-					if szType == 'ssd' then
-						result = processData(szType, v, add_mode, group, sub_cfg)
-					elseif not szType then
-						local node = api.trim(v)
-						-- 只在第一个 :// 处拆分，参数和备注里也可能有网址。
-						local dat = { node:match("^(.-)://(.+)$") }
-						if dat[1] and dat[2] then
-							if dat[1] == 'vmess' or dat[1] == 'ssr' then
-								local link = api.trim(dat[2]:gsub("#.*$", ""))
-								result = processData(dat[1], base64Decode(link), add_mode, group, sub_cfg)
-							else
-								local link = dat[2]:gsub("&amp;", "&"):gsub("%s*#%s*", "#")  -- 一些奇葩的链接用"&amp;"当做"&"，"#"前后带空格
-								result = processData(dat[1], link, add_mode, group, sub_cfg)
-							end
+					local node = api.trim(v)
+					-- 只在第一个 :// 处拆分，参数和备注里也可能有网址。
+					local dat = { node:match("^(.-)://(.+)$") }
+					if dat[1] and dat[2] then
+						if dat[1] == 'vmess' or dat[1] == 'ssr' then
+							local link = api.trim(dat[2]:gsub("#.*$", ""))
+							result = processData(dat[1], base64Decode(link), add_mode, group, sub_cfg)
+						else
+							local link = dat[2]:gsub("&amp;", "&"):gsub("%s*#%s*", "#")  -- 一些奇葩的链接用"&amp;"当做"&"，"#"前后带空格
+							result = processData(dat[1], link, add_mode, group, sub_cfg)
 						end
-					else
-						log(2, api.i18n.translate("Skip unknown types:") .. " " .. szType)
 					end
 					-- log(result)
 					if result then
+						local invalid = check_node(result)
+						result.error_msg = result.error_msg or invalid
 						if result.error_msg then
 							log(2, api.i18n.translatef("Discard node: %s, Reason:", result.remarks) .. " " .. result.error_msg)
 						elseif not result.type then
@@ -2597,13 +2684,39 @@ local function parse_link(raw, add_mode, group, sub_cfg)
 	end
 end
 
+local function log_error(e)
+	flush_log_buffer()
+	log(1, e)
+	if type(debug) == "table" and type(debug.traceback) == "function" then
+		log(1, debug.traceback())
+	end
+	log(1, api.i18n.translate("An error occurred during subscription."))
+end
+
+-- 出错时撤销没有提交的改动：写了一半的配置会让流量直连，留着还可能被其他程序提交
+local function run(action, ...)
+	local args = { ... }
+	if not xpcall(function() action(unpack(args)) end, log_error) then
+		for _, config in ipairs({ c_config, server_changed and api.s_config or nil }) do
+			-- 写不进去可能是 ubus 暂时不可用，这时改用命令行撤销
+			if not uci:revert(config) then luci.sys.call("uci -q revert " .. config) end
+		end
+		log(1, api.i18n.translate("The changes have been undone."))
+	end
+end
+
 local execute = function()
 	do
 		local subscribe_list = {}
 		local fail_list = {}
 		if arg[2] ~= "all" then
 			string.gsub(arg[2], '[^' .. "," .. ']+', function(w)
-				subscribe_list[#subscribe_list + 1] = uci_get(w) or {}
+				local sub_cfg = uci_get(w)
+				if sub_cfg and sub_cfg[".type"] == "subscribe_list" then
+					subscribe_list[#subscribe_list + 1] = sub_cfg
+				else
+					log(1, api.i18n.translatef("Subscription [%s] does not exist, skipped.", w))
+				end
 			end)
 		else
 			uci_foreach("subscribe_list", function(o)
@@ -2613,7 +2726,7 @@ local execute = function()
 
 		local manual_sub = arg[3] == "manual"
 
-		for index, value in ipairs(subscribe_list) do
+		local function fetch(value)
 			local cfgid = value[".name"]
 			local remark = value.remark or ""
 			local url = value.url or ""
@@ -2639,11 +2752,14 @@ local execute = function()
 				end
 			end
 			if fs.access(tmp_file) then
-				if luci.sys.call("[ -f " .. tmp_file .. " ] && sed -i -e '/^[ \t]*$/d' -e '/^[ \t]*\r$/d' " .. tmp_file) == 0 then
-					local f = io.open(tmp_file, "r")
-					local stdout = f:read("*all")
-					f:close()
-					local raw_data = api.trim(stdout)
+				local stdout = fs.stat(tmp_file, "type") == "reg" and fs.readfile(tmp_file)
+				if stdout then
+					-- 去掉空行；url 可以是本地文件，不能改动它的内容
+					local lines = {}
+					for line in stdout:gmatch("[^\n]+") do
+						if line:find("%S") then lines[#lines + 1] = line end
+					end
+					local raw_data = api.trim(table.concat(lines, "\n"))
 					local auto_dns = value.domain_resolver == nil or value.domain_resolver == ""
 					local resolver
 					raw_data, resolver = parseClashNode(raw_data, remark, auto_dns)
@@ -2704,10 +2820,21 @@ local execute = function()
 				end
 			end
 		end
+		for index, value in ipairs(subscribe_list) do
+			-- 一个订阅出错时继续处理其他订阅，到这里还没有改动配置
+			if not xpcall(function() fetch(value) end, log_error) then
+				fail_list[#fail_list + 1] = value
+				api.remove("/tmp/" .. value[".name"])
+			end
+		end
 		if #fail_list > 0 then
 			for index, value in ipairs(fail_list) do
 				log(1, api.i18n.translatef("[%s] Subscription failed. This could be due to an invalid subscription address or a network issue. Please diagnose the problem! [%s]", (value.remark or ""), tostring(value.http_code or 0)))
 			end
+		end
+		-- 下载需要一些时间，这期间订阅可能已经被删除
+		for i = #nodeResult, 1, -1 do
+			if not uci_get(nodeResult[i].sub_cfg[".name"]) then table.remove(nodeResult, i) end
 		end
 		local nodes_changed = update_node(0)
 		local info_changed = update_subscribe_info()
@@ -2718,6 +2845,7 @@ local execute = function()
 		if nodes_changed or next(info_changed) then
 			uci_save(true)
 			restart_required = nodes_changed
+			save_server()
 			for _, value in ipairs(subscribe_list) do
 				if info_changed[value[".name"]] then
 					log(1, api.i18n.translatef("Refresh subscription [%s] account usage and expiration information.", (value.remark or "")))
@@ -2729,25 +2857,20 @@ end
 
 if arg[1] == "start" then
 	log(0, api.i18n.translate("Start subscribing..."))
-	xpcall(execute, function(e)
-		flush_log_buffer()
-		log(1, e)
-		if type(debug) == "table" and type(debug.traceback) == "function" then
-			log(1, debug.traceback())
-		end
-		log(1, api.i18n.translate("An error occurred during subscription."))
-	end)
+	run(execute)
 	log(0, api.i18n.translate("Subscription complete...") .. "\n")
 elseif arg[1] == "add" then
-	local f = assert(io.open("/tmp/links.conf", 'r'))
-	local raw = f:read('*all')
-	f:close()
-	raw = parseClashNode(raw, arg[2])
-	parse_link(raw, "1", arg[2])
-	if update_node(1) then uci_save(true) end
+	run(function()
+		local raw = parseClashNode(assert(fs.readfile("/tmp/links.conf")), arg[2])
+		parse_link(raw, "1", arg[2])
+		if update_node(1) then
+			uci_save(true)
+			save_server()
+		end
+	end)
 	api.remove("/tmp/links.conf")
 elseif arg[1] == "truncate" then
-	truncate_nodes(arg[2])
+	run(truncate_nodes, arg[2])
 end
 update_lock:close()
 if restart_required then
