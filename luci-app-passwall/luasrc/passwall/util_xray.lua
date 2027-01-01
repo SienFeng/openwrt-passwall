@@ -180,11 +180,16 @@ function gen_outbound(flag, node, tag, proxy_table)
 			tag = tag,
 			protocol = node.protocol,
 			-- 底层传输配置
-			streamSettings = (node.streamSettings or dialer_proxy_tag or node.protocol == "vmess" or node.protocol == "vless" or node.protocol == "socks" or node.protocol == "shadowsocks" or node.protocol == "trojan" or node.protocol == "hysteria" or node.protocol == "http" or node.protocol == "masque") and {
+			streamSettings = (node.streamSettings or dialer_proxy_tag or node.protocol == "vmess" or node.protocol == "vless" or node.protocol == "socks" or node.protocol == "shadowsocks" or node.protocol == "trojan" or node.protocol == "hysteria" or node.protocol == "http" or node.protocol == "masque" or node.protocol == "wireguard") and {
 				sockopt = {
 					mark = 255,
 					domainStrategy = node.domain_strategy or "UseIP",
 					tcpFastOpen = (node.tcp_fast_open == "1") and true or nil,
+		if node.protocol == "wireguard" then
+			-- 从其他协议改过来时会留下这些设置
+			node.transport = nil
+			node.stream_security = nil
+		end
 					tcpMptcp = (node.tcpMptcp == "1") and true or nil,
 					happyEyeballs = (node.happy_eyeballs == "1") and {
 						TryDelayMs = 250,

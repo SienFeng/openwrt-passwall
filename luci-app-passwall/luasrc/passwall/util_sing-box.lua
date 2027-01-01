@@ -837,10 +837,7 @@ local function move_endpoints(config)
 						reserved = value.reserved
 					}
 				},
-				domain_resolver = {
-					server = "direct",
-					strategy = value.domain_strategy
-				},
+				domain_resolver = value.domain_resolver,
 				detour = value.detour
 			}
 			endpoints[#endpoints + 1] = endpoint

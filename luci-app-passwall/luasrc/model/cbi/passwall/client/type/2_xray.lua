@@ -869,16 +869,16 @@ if #protocols > 0 then
 			s.fields["address"]:depends(depends_condition)
 			s.fields["port"]:depends(depends_condition)
 			s.fields["domain_resolver"]:depends(depends_condition)
-			s.fields["happy_eyeballs"]:depends(depends_condition)
 
 			local strategy_depends = api.clone(depends_condition)
-			strategy_depends["happy_eyeballs"] = false
-			s.fields["domain_strategy"]:depends(strategy_depends)
-
-			if v ~= "hysteria2" then
+			-- 以下选项只对 TCP 有效
+			if v ~= "hysteria2" and v ~= "wireguard" then
+				s.fields["happy_eyeballs"]:depends(depends_condition)
+				strategy_depends["happy_eyeballs"] = false
 				s.fields["tcp_fast_open"]:depends({ protocol = v })
 				s.fields["tcpMptcp"]:depends({ protocol = v })
 			end
+			s.fields["domain_strategy"]:depends(strategy_depends)
 		end
 	end
 end

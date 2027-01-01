@@ -867,6 +867,20 @@ do
 	eq("sing-box 的 Shadowsocks 服务端提供的选项", offered("../../server/type/1_sing-box", "sing-box", "v"), "mux")
 	eq("Xray 的 Shadowsocks 节点照常提供", offered("2_xray", "Xray", "x"), "tls,transport")
 	eq("Xray 的 Shadowsocks 服务端照常提供", offered("../../server/type/2_xray", "Xray", "w"), "tls,transport")
+	-- 只对 TCP 有效的选项，不提供给只使用 UDP 的协议
+	local client = page("2_xray", "Xray", "x")
+	local function tcp_options(protocol)
+		local list = {}
+		for _, name in ipairs({ "domain_strategy", "happy_eyeballs", "tcp_fast_open", "tcpMptcp" }) do
+			for _, d in ipairs(client[name].deps) do
+				if d.protocol == protocol then list[#list + 1] = name .. (d.happy_eyeballs == false and "(happy_eyeballs=false)" or "") end
+			end
+		end
+		return table.concat(list, ",")
+	end
+	eq("Xray 的 VLESS 节点提供的选项", tcp_options("vless"), "domain_strategy(happy_eyeballs=false),happy_eyeballs,tcp_fast_open,tcpMptcp")
+	eq("  WireGuard", tcp_options("wireguard"), "domain_strategy")
+	eq("  Hysteria2", tcp_options("hysteria2"), "domain_strategy")
 	api.get_singbox_tags = tags
 end
 -- 服务端不能启动或被阻断时，列表和编辑页写明原因，与日志相同

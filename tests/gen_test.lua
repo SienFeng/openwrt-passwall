@@ -1809,6 +1809,25 @@ do
 		-- 节点单独使用 DNS，又没有远程 DNS 的分流
 		ok, err = pcall(gen, { n = native("n", { domain_resolver = "udp", domain_resolver_dns = "9.9.9.9" }), R1 = rule("one.test"), s = shunt({ R1 = "n" }) }, "s")
 		eq("  分流里没有远程 DNS", ok or err, true)
+		-- WireGuard 在 sing-box 中是 endpoint，在 Xray 中没有其他传输设置，域名解析的设置同样要写入
+		local function resolve(extra)
+			local conf = gen({ n = wg("n", extra) }, "n")
+			if core == "xray" then
+				local sockopt = (conf.outbounds[1].streamSettings or {}).sockopt or {}
+				return tostring(sockopt.domainStrategy) .. " " .. tostring(sockopt.mark)
+			end
+			local resolver = conf.endpoints[1].domain_resolver or {}
+			return tostring(resolver.server):gsub("^dns%-node%-.*", "节点的 DNS") .. " " .. tostring(resolver.strategy)
+		end
+		eq("WireGuard 节点没有指定域名策略", resolve(), core == "xray" and "UseIP 255" or "direct nil")
+		eq("  指定了域名策略", resolve({ domain_strategy = core == "xray" and "UseIPv4" or "ipv4_only" }), core == "xray" and "UseIPv4 255" or "direct ipv4_only")
+		eq("  指定了 DNS", resolve({ domain_resolver = "udp", domain_resolver_dns = "9.9.9.9" }), core == "xray" and "UseIP 255" or "节点的 DNS nil")
+		if core == "xray" then
+			-- 从其他协议改过来时留下的传输方式和 TLS 不能写入
+			local conf = gen({ n = wg("n", { transport = "ws", ws_host = host("h"), tls = "1", reality = "1", alpn = "h2" }) }, "n")
+			eq("  没有其他传输设置", H.encode(conf.outbounds[1].streamSettings), '{"sockopt":{"domainStrategy":"UseIP","mark":255}}')
+		end
+		eq("  两项都指定", resolve({ domain_resolver = "udp", domain_resolver_dns = "9.9.9.9", domain_strategy = core == "xray" and "UseIPv6" or "ipv6_only" }), core == "xray" and "UseIPv6 255" or "节点的 DNS ipv6_only")
 	end
 	core = "sing-box"
 	for name, case in pairs({ ["单个端口"] = { "8443", '["8443:8443"]' }, ["单个端口和范围"] = { "8443, 9000-9100", '["8443:8443","9000:9100"]' } }) do
