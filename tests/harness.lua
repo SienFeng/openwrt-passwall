@@ -1,5 +1,5 @@
 -- 在普通 Lua 5.1 中加载真实的 api.lua 与配置生成器，只替换 LuCI / 系统接口
-local H = { calls = {}, logs = {}, files = {} }
+local H = { calls = {}, logs = {}, files = {}, exists = {} } -- exists：测试中存在的文件
 local SRC = (os.getenv("PASSWALL_SRC") or "luci-app-passwall/luasrc") .. "/passwall/"
 local db = {}
 
@@ -65,7 +65,7 @@ function cursor:delete(_, id, opt)
 	if not opt then db[id] = nil elseif db[id] then db[id][opt] = nil end
 end
 function cursor:section(_, stype, id, values)
-	db[id] = deep(values)
+	db[id] = deep(values or {})
 	db[id][".name"], db[id][".type"] = id, stype
 end
 setmetatable(cursor, { __index = function() return function() end end })
@@ -118,7 +118,7 @@ local mods = {
 	["luci.passwall.com"] = {},
 	["nixio"] = setmetatable({}, { __index = function() return function() end end }),
 	["nixio.util"] = {},
-	["nixio.fs"] = { access = function() return false end, readfile = function() end, writefile = function(path, text) H.files[path] = text end, mkdir = function() end, mkdirr = function() end, unlink = function() end },
+	["nixio.fs"] = { access = function(path) return H.exists[path] or false end, readfile = function() end, writefile = function(path, text) H.files[path] = text end, mkdir = function() end, mkdirr = function() end, unlink = function() end },
 	["luci.sys"] = { call = sys_call, exec = function() return "" end },
 	["luci.model.uci"] = { cursor = function() return cursor end },
 	["luci.util"] = { shellquote = function(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end, kspairs = kspairs },
@@ -138,6 +138,7 @@ local port = 0
 -- 使用真实的格式：第一个参数必须是级别，漏写时与路由器上一样出错
 api.log = function(...) H.logs[#H.logs + 1] = api.format_log(...) end
 api.get_new_port = function() port = port + 1; return 40000 + port end
+api.gen_random_char = function() port = port + 1; return "random" .. port end
 api.get_socks_port_by_cache = function() end
 api.set_socks_port_to_cache = function() end
 api.get_app_version = function(n) return n == "xray" and "26.12.31" or "1.14.13" end
@@ -169,7 +170,13 @@ function H.gen(core, node, extra)
 	H.calls, H.logs, port, last = {}, {}, 0, nil
 	local var = { flag = "t", node = node, local_socks_address = "127.0.0.1", local_socks_port = "39000" }
 	for k, v in pairs(extra or {}) do var[k] = v end
-	local json = require("luci.passwall.util_" .. core).gen_config(var)
+	local util = require("luci.passwall.util_" .. core)
+	-- 真实运行时每份配置是一个新进程，这里要清掉模块记住的上一份配置中节点单独使用的 DNS
+	for i = 1, 60 do
+		local name, value = debug.getupvalue(util.gen_outbound, i)
+		if name == "GLOBAL" then value.DNS_SERVER = {} end
+	end
+	local json = util.gen_config(var)
 	return last, json
 end
 

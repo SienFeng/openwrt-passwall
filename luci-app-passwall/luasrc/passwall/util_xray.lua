@@ -764,7 +764,7 @@ function gen_config_server(node)
 					firewall = {{ action = "allow" }}
 				}
 			}
-			sys.call(string.format("mkdir -p %s && touch %s/%s", api.TMP_IFACE_PATH, api.TMP_IFACE_PATH, node.outbound_node_iface))
+			sys.call(string.format("mkdir -p %s && touch %s", api.TMP_IFACE_PATH, api.util.shellquote(api.TMP_IFACE_PATH .. "/" .. node.outbound_node_iface)))
 		elseif api.get_server_blocked(node) then
 			outbound = { protocol = "blackhole", tag = "outbound" }
 		else
@@ -893,9 +893,9 @@ function gen_config_server(node)
 							if node.hysteria2_obfs_type and node.hysteria2_obfs_type ~= "" then
 								local o = {
 									type = "salamander",
-									settings = node.hysteria2_obfs_password and {
+									settings = {
 										password = node.hysteria2_obfs_password
-									} or nil
+									}
 								}
 								if node.hysteria2_obfs_type == "gecko" then
 									local min = tonumber(node.hysteria2_obfs_MinPacketSize) or 512
@@ -1664,7 +1664,13 @@ function gen_config(var)
 						return "blackhole"
 					end
 					proxy_table.front_id = api.get_rule_front(node, rule_name == "default" and "default_node" or rule_name)
-					return gen_outbound_get_tag(flag, _node_id, rule_name, proxy_table)
+					local outbound_tag = gen_outbound_get_tag(flag, _node_id, rule_name, proxy_table)
+					-- 默认节点已不存在时核心用第一个出站，用到链式节点时它可能只是链路中的一跳
+					if not outbound_tag and rule_name == "default" and chain_used then
+						api.log(2, api.i18n.translatef("Node [%s] is blocked: it no longer exists.", _node_id))
+						return "blackhole"
+					end
+					return outbound_tag
 				end
 				return nil
 			end
@@ -1744,6 +1750,7 @@ function gen_config(var)
 				if outbound_tag and e.remarks then
 					if outbound_tag == "default" then
 						outbound_tag = default_outboundTag
+						if not outbound_tag then return end -- 默认节点已不存在，核心不接受没有出口的规则
 					end
 					local protocols = nil
 					if e["protocol"] and e["protocol"] ~= "" then
@@ -2397,7 +2404,8 @@ function gen_config(var)
 		for index, value in ipairs(config.outbounds) do
 			local pt = value.protocol
 			local exclude = { blackhole=1, dns=1, direct=1, loopback=1 }
-			if not value["_flag_proxy_tag"] and value["_id"] and pt and not exclude[pt] and not NO_RUN then
+			local sockopt = (value.streamSettings or {}).sockopt or {}
+			if not value["_flag_proxy_tag"] and not sockopt.dialerProxy and value["_id"] and pt and not exclude[pt] and not NO_RUN then
 				sys.call(string.format("echo '%s' >> %s", value["_id"], api.TMP_PATH .. "/direct_node_list"))
 			end
 			for k, v in pairs(config.outbounds[index]) do

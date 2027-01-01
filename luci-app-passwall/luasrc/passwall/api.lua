@@ -2427,6 +2427,7 @@ end
 -- 服务端可以选用一个节点作出口，但不支持它再经过其他节点：节点已不存在或得不到完整链路时返回原因，生成配置时据此阻断
 function get_server_blocked(server)
 	local id = server.outbound_node or ""
+	if id == "_iface" and (server.outbound_node_iface or "") == "" then return i18n.translate("no network interface is set") end
 	if id == "" or id:find("^_") then return nil end
 	local node = get_chain_section(id)
 	if not node then return i18n.translate("the outbound node no longer exists") end

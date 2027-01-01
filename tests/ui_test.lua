@@ -527,7 +527,7 @@ do
 		for text in source:match("\nfunction " .. name .. "%b()(.-)\nend\n"):gmatch('translatef?%("(.-)"[,)]') do count = count + 1; check_text(name, text) end
 	end
 	eq("阻断原因的译文", table.concat(bad, "\n"), "")
-	eq("  检查到的原因数量", count, 12)
+	eq("  检查到的原因数量", count, 13)
 end
 
 print(("ui_test: %d 项，失败 %d"):format(total, failed))

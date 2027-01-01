@@ -61,6 +61,7 @@ end
 
 local function start()
 	stop_processes()
+	local USER_MISSING = api.i18n.translate("the selected user no longer exists or has no username or password")
 	local enabled = tonumber(api.uci_get_s("global", "enable") or api.uci_get_s("@global[0]", "enable") or 0)
 	if enabled == nil or enabled == 0 then
 		return
@@ -72,7 +73,7 @@ local function start()
 	cmd(string.format("mkdir -p %s %s", CONFIG_PATH, TMP_BIN_PATH))
 	cmd(string.format("touch %s", LOG_APP_FILE))
 	local firewall_num = 0
-	api.uci_foreach_s("server", function(server)
+	local function start_server(server)
 		local id = server[".name"]
 		local enable = server.enable
 		if enable and tonumber(enable) == 1 then
@@ -83,13 +84,19 @@ local function start()
 			else
 				log_path = nil
 			end
-			local remarks = server.remarks
+			local remarks = server.remarks or id
 			local port = tonumber(server.port)
 			local bin
 			local config = {}
 			local config_file = CONFIG_PATH .. "/" .. id .. ".json"
 			local udp_forward = 1
 			local type = server.type or ""
+			-- 选用的用户都不存在时不能启动，否则有些协议会变成不需要密码
+			if server.custom ~= "1" and #(server.users or {}) > 0 then
+				local found = false
+				for _, user in ipairs(server.users) do found = found or api.uci_get_s(user) ~= nil end
+				if not found then error(USER_MISSING, 0) end
+			end
 			if type == "Socks" then
 				local auth = ""
 				if server.auth and server.auth == "1" then
@@ -99,11 +106,10 @@ local function start()
 					end
 					local username = user and user.username or ""
 					local password = user and user.password or ""
-					if username ~= "" and password ~= "" then
-						auth = string.format("-u %s -P %s", api.util.shellquote(username), api.util.shellquote(password))
-					end
+					if username == "" or password == "" then error(USER_MISSING, 0) end
+					auth = string.format("-u %s -P %s", api.util.shellquote(username), api.util.shellquote(password))
 				end
-				bin = ln_run("/usr/bin/microsocks", "microsocks_" .. id, string.format("-i :: -p %s %s", port, auth), log_path)
+				bin = ln_run("/usr/bin/microsocks", "microsocks_" .. id, string.format("-i :: -p %d %s", port, auth), log_path)
 			elseif type == "SSR" then
 				if server.custom == "1" and server.config_str then
 					config = jsonc.parse(api.base64Decode(server.config_str))
@@ -162,6 +168,7 @@ local function start()
 				bin = ln_run(api.get_app_path("hysteria"), "hysteria", "-c " .. config_file .. " server", log_path)
 			end
 
+			if not config then error(api.i18n.translate("Must be JSON text!"), 0) end
 			if next(config) then
 				local f, err = io.open(config_file, "w")
 				if f and err == nil then
@@ -188,6 +195,11 @@ local function start()
 				uci:set("firewall", uid, "target", "ACCEPT")
 			end
 		end
+	end
+	-- 一个服务端的设置有误时只有它不能启动，不影响其他服务端
+	api.uci_foreach_s("server", function(server)
+		local ok, reason = pcall(start_server, server)
+		if not ok then log(0, api.i18n.translatef("Server [%s] is not started: %s", server.remarks or server[".name"], tostring(reason))) end
 	end)
 	if firewall_num > 0 or fw_changed then
 		api.uci_save(uci, "firewall", true, true)

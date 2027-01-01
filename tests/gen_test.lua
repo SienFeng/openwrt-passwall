@@ -49,9 +49,11 @@ local function gen(sections, node, extra)
 	for id, s in pairs(sections) do if not s then sections[id] = nil end end
 	H.load(sections)
 	local conf, json = H.gen(core, node, extra)
-	if dump_dir and conf then
+	if dump_dir and conf and not json:find('"path":"/etc/', 1, true) then -- 引用了路由器上的文件时，这里没有这个文件可用
 		dumped = dumped + 1
-		local f = assert(io.open(("%s/%s-%02d.json"):format(dump_dir, core, dumped), "w"))
+		-- 旧版本的配置要用对应版本的核心检查，文件名中写明版本
+		local version = core == "sing-box" and api.get_app_version(core):match("^1%.13")
+		local f = assert(io.open(("%s/%s%s-%02d.json"):format(dump_dir, core, version and version .. "_" or "", dumped), "w"))
 		f:write(json)
 		f:close()
 	end
@@ -438,6 +440,21 @@ for _, c in ipairs({ "xray", "sing-box" }) do
 	end
 	conf = gen(S({ default_node = "gone", R1 = "x" }), "s", DNS)
 	eq("默认目标缺失且没有前置时沿用官方行为", main_tag(conf) ~= "blackhole" and not dns_blocked(conf) and not logged("已阻断"), true)
+	-- 没有出口的规则会让核心拒绝整份配置
+	conf = gen(S({ default_node = "gone", R1 = "_default", R2 = "x" }), "s", DNS)
+	local without_exit = 0
+	for _, r in ipairs((conf.route or conf.routing).rules) do
+		if core == "xray" and not (r.outboundTag or r.balancerTag) or r.action == "route" and not r.outbound then without_exit = without_exit + 1 end
+	end
+	eq("  规则使用默认目标时不写没有出口的规则", without_exit, 0)
+	eq("  其他规则不受影响", trace(conf, rule_tag(conf, "two.test")), "x")
+	-- 其他规则用到链式节点时，核心会让没有出口的流量走第一个出站，它可能只是链路中的一跳
+	conf = gen(with(S({ default_node = "gone", R1 = "_default", R2 = "x" }), { x = native("x", { chain_proxy = "2", to_node = "a" }) }), "s", DNS)
+	eq("默认目标缺失，其他规则走链：默认流量阻断", trace(conf, main_tag(conf)), "blackhole")
+	eq("  使用默认目标的规则一同阻断", trace(conf, rule_tag(conf, "one.test") or main_tag(conf)), "blackhole")
+	eq("  其他规则不受影响", trace(conf, rule_tag(conf, "two.test")), "x>a")
+	eq("  DNS 不直连", dns_blocked(conf), true)
+	eq("  写日志", logged("【gone】已不存在，已阻断"), true)
 end
 
 -- 节点自带的设置会绕开上一跳：无论作规则目标、普通节点还是落地节点都要阻断，且不启动进程
@@ -1563,6 +1580,7 @@ do
 		return table.concat(list, ",")
 	end
 	local ANY = with(with({}, DNS), { remote_dns_query_strategy = "UseIP" })
+	H.exists["/etc/one.srs"] = true
 	local conf = gen(T({ s = shunt({ R1 = "_direct", R2 = "d" }) }), "s", ANY)
 	eq("用到链式节点时 DNS 规则只比较域名", query_types(conf), true)
 	eq("  不改变各个域名的 DNS", dns_exit(conf, "two.test", "A") .. " " .. dns_exit(conf, "one.test", "A") .. " " .. dns_exit(conf, "other.test", "A"), "a>d direct direct")
@@ -1572,6 +1590,78 @@ do
 	eq("没有链式节点：阻断规则不匹配规则集中的 IP", tostring(query_types(conf)) .. " " .. match_source(conf), "false predefined true")
 	conf = gen(T({ s = shunt({ R1 = "x" }) }), "s", ANY)
 	eq("  其他规则沿用官方行为", tostring(query_types(conf)) .. " " .. match_source(conf), "false route nil")
+	-- 1.14 之前没有只比较域名的方式，改为把规则集中的 IP 与来源地址比较
+	with_singbox("1.13.9", function()
+		conf = gen(T({ s = shunt({ R1 = "_direct", R2 = "d" }) }), "s", DNS)
+		eq("1.13 用到链式节点时不匹配规则集中的 IP", match_source(conf), "route true")
+		conf = gen(T({ s = shunt({ R1 = "x" }) }), "s", DNS)
+		eq("  没有链式节点时沿用官方行为", match_source(conf), "predefined true,route nil")
+	end)
+	H.exists = {}
+end
+
+-- 直接连接的节点才需要在防火墙中放行，链路中后面的节点不由路由器直接连接
+for _, c in ipairs({ "xray", "sing-box" }) do
+	core = c
+	local function listed()
+		local ids = {}
+		for _, cmd in ipairs(H.calls) do ids[#ids + 1] = cmd:match("^echo '(.-)' >> .*/direct_node_list$") end
+		table.sort(ids)
+		return table.concat(ids, " ")
+	end
+	for name, case in pairs({ ["普通节点"] = { {}, "n" }, ["带前置"] = { front("a"), "a" }, ["带落地"] = { landing("a"), "n" } }) do
+		gen({ n = native("n", case[1]), a = native("a") }, "n")
+		eq("直接连接的节点：" .. name, listed(), case[2])
+	end
+end
+
+-- 规则集（sing-box）：名称取自文件名，不同的规则集可能同名；本地文件不存在时核心会拒绝整份配置
+do
+	core = "sing-box"
+	local function T(extra, r) return with({ a = native("a"), d = native("d", front("a")), x = native("x"), z = native("z", front("gone")), R1 = with({ [".type"] = "shunt_rules", remarks = "one.test" }, r), R2 = rule("two.test") }, extra) end
+	local function sources(conf, domain)
+		local list, where = {}, {}
+		for _, v in ipairs(conf.route.rule_set or {}) do where[v.tag] = v.url or v.path end
+		for _, r in ipairs(conf.route.rules) do for _, tag in ipairs(r.action ~= "resolve" and r.rule_set or {}) do list[#list + 1] = (where[tag] or "未定义"):gsub("^.*example.com/", "") end end
+		return table.concat(list, " ")
+	end
+	local conf = gen(T({ s = shunt({ R1 = "x", R2 = "d" }), R2 = with(rule("two.test"), { domain_list = "rs:remote:https://rs.example.com/b/one.srs" }) },
+		{ domain_list = "rs:remote:https://rs.example.com/geosite/one.srs\nrs:remote:https://rs.example.com/geosite/one.srs", ip_list = "rs:remote:https://rs.example.com/geoip/one.srs" }), "s", DNS)
+	eq("同名的规则集各自使用", sources(conf), "geosite/one.srs geosite/one.srs geoip/one.srs b/one.srs")
+	eq("  没有重复", #conf.route.rule_set, 3)
+	-- 本地文件
+	local LOCAL = { domain_list = "rs:local:/etc/one.srs" }
+	local function check(name, extra, r, exits, log, no_rule_set)
+		conf = gen(T(extra, with(with({}, LOCAL), r)), "s", DNS)
+		local got = {}
+		for _, domain in ipairs({ "one.test", "two.test" }) do got[#got + 1] = route_exit(conf, domain) .. "/" .. dns_exit(conf, domain, "A") end
+		eq("本地规则集的文件不存在，" .. name, table.concat(got, " "), exits)
+		for _, v in ipairs(conf.route.rule_set or {}) do eq("  不使用不存在的文件", v.type, "inline") end
+		eq("  写日志", logged("【one.test】：规则集文件 /etc/one.srs 不存在，因此" .. log), true)
+	end
+	check("规则走链", { s = shunt({ R1 = "d" }) }, {}, "a>d/a>d a>d/a>d", "可能属于它的全部流量都按这条规则处理")
+	check("规则的链断开", { s = shunt({ R1 = "z" }) }, {}, "blackhole/blackhole blackhole/blackhole", "可能属于它的全部流量都按这条规则处理")
+	check("规则直连，默认走链", { s = shunt({ R1 = "_direct", default_node = "d" }) }, {}, "a>d/a>d a>d/a>d", "不使用它")
+	check("没有链式节点", { s = shunt({ R1 = "x", R2 = "_blackhole" }) }, {}, "direct/direct blackhole/blackhole", "不使用它")
+	check("反选规则走链", { s = shunt({ R1 = "d" }) }, { invert = "1" }, "a>d/a>d a>d/a>d", "可能属于它的全部流量都按这条规则处理")
+	H.exists["/etc/one.srs"] = true
+	conf = gen(T({ s = shunt({ R1 = "d" }) }, LOCAL), "s", DNS)
+	eq("本地规则集的文件存在时照常使用", sources(conf) .. " " .. route_exit(conf, "two.test"), "/etc/one.srs direct")
+	-- 只生成配置、不运行时，文件可能还没有转换
+	H.exists = {}
+	conf = gen(T({ s = shunt({ R1 = "d" }) }, LOCAL), "s", with({ no_run = "1" }, DNS))
+	eq("  只生成配置时不检查", sources(conf), "/etc/one.srs")
+	-- geosite、geoip 先转换成规则集；规则中的文字不能当作命令执行
+	local old_finded, old_exec = api.finded_com, api.exec_call
+	local command
+	api.finded_com = function() return "/usr/bin/geoview" end
+	api.exec_call = function(cmd) command = cmd; return 0, "" end
+	H.exists = { ["/usr/share/v2ray/geosite.dat"] = true }
+	package.loaded["luci.passwall.util_sing-box"] = nil -- 模块会记住 geoview 是否可用
+	gen(T({ s = shunt({ R1 = "x" }) }, { domain_list = "geosite:$(id)`id`" }), "s", DNS)
+	eq("转换 geosite 时规则名只作为参数", command and command:find("-list '$(id)`id`'", 1, true) ~= nil, true)
+	api.finded_com, api.exec_call = old_finded, old_exec
+	H.exists, package.loaded["luci.passwall.util_sing-box"] = {}, nil
 end
 
 -- 生成的设置要符合核心的格式要求：核心不接受其中一项时，整份配置都无法使用
@@ -1595,7 +1685,6 @@ do
 		core = c
 		for _, case in ipairs({ { "udp", "9.9.9.9", "9.9.9.9", 53 }, { "udp", "9.9.9.9:5353", "9.9.9.9", 5353 }, { "udp", "2001:db8::1", "2001:db8::1", 53 }, { "udp", "[2001:db8::1]:5353", "2001:db8::1", 5353 },
 			{ "tcp", "[2001:db8::1]:5353", core == "xray" and "tcp://[2001:db8::1]:5353" or "2001:db8::1", 5353 }, { "tcp", "9.9.9.9", core == "xray" and "tcp://9.9.9.9:53" or "9.9.9.9", 53 } }) do
-			package.loaded["luci.passwall.util_" .. core] = nil -- 模块会记住上一份配置的 DNS，真实运行时每份配置是一个新进程
 			local _, conf = first(native("n", { domain_resolver = case[1], domain_resolver_dns = case[2] }))
 			local found
 			for _, v in ipairs(conf.dns.servers) do
@@ -1615,8 +1704,8 @@ do
 		eq("端口跳跃只填" .. name, H.encode(out.server_ports) .. " " .. tostring(out.server_port), case[2] .. " nil")
 	end
 	-- NaïveProxy 不支持的 TLS 设置（从其他协议改过来时会留下）
-	out = first(native("n", { protocol = "naive", username = "u", password = "p", tls = "1", tls_serverName = "sni.example.com", alpn = "h2", utls = "1", fingerprint = "chrome", tls_allowInsecure = "1", tls_disable_sni = "1", cipherSuites = "TLS_AES_128_GCM_SHA256" }))
-	eq("NaïveProxy 只写支持的 TLS 设置", out and H.encode(out.tls), '{"disable_sni":false,"enabled":true,"server_name":"sni.example.com"}')
+	out = first(native("n", { protocol = "naive", username = "u", password = "p", tls = "1", tls_serverName = "sni.example.com", alpn = "h2", utls = "1", fingerprint = "chrome", tls_allowInsecure = "1", tls_disable_sni = "1", cipherSuites = "TLS_AES_128_GCM_SHA256", shadowtls = "1", shadowtls_version = "3", shadowtls_password = "p" }))
+	eq("NaïveProxy 只写支持的 TLS 设置", out and out.server .. H.encode(out.tls), host("n") .. '{"disable_sni":false,"enabled":true,"server_name":"sni.example.com"}')
 end
 
 -- 纯 IPv6 的 WireGuard 出口先按 IPv6 解析目标域名。走链路的规则只能用它自己的远程 DNS 解析，不能交给默认出口或路由器
@@ -1656,6 +1745,7 @@ for _, c in ipairs({ "xray", "sing-box" }) do
 		["带落地"] = { { n = native("n", { chain_proxy = "2", to_node = "a" }), a = native("a") }, "阻断", nil, "前置或落地" },
 		["没有选择落地节点"] = { { n = native("n", { chain_proxy = "2" }) }, "n" },
 		["不是单个节点"] = { { n = shunt() }, "阻断", nil, "不是单个节点" },
+		["选择了网卡但没有填写"] = { {}, "阻断", "_iface", "没有填写网络接口" },
 	}) do
 		H.load(case[1])
 		local server = { [".name"] = "srv", type = TYPE[c], protocol = "vmess", port = "8443", uuid = { UUID }, outbound_node = case[3] or case[3] == nil and "n" or nil, outbound_node_address = "out.example.com", outbound_node_port = "1080" }
@@ -1729,10 +1819,28 @@ eq("停止时结束进程", find_call(run_servers({}, "stop"), CLEAN) ~= nil, tr
 for name, broken in pairs({
 	["Trojan 没有用户但设置了回落"] = { protocol = "trojan", fallback = "1", fallback_list = { "80" } },
 	["VLESS 开启回落但没有填写"] = { protocol = "vless", fallback = "1", users = { "u1" } },
+	["Hysteria2 混淆没有密码"] = { protocol = "hysteria2", hysteria2_obfs_type = "gecko" },
+	["Hysteria 没有填写带宽"] = { type = "sing-box", protocol = "hysteria" },
+	["自定义配置不是 JSON"] = { custom = "1", config_str = "eA==" },
+	["没有端口"] = { type = "Socks", port = false },
+	["没有备注"] = { protocol = "vmess", remarks = false },
 }) do
-	local first = with(broken, { [".type"] = "server", enable = "1", remarks = "A", type = "Xray", port = "8443" })
+	local first = with({ [".type"] = "server", enable = "1", remarks = "A", type = "Xray", port = "8443", firewall_allow = "1" }, broken)
+	for key, value in pairs(first) do if value == false then first[key] = nil end end
 	local ok, result = pcall(run_servers, { ["@global[0]"] = ENABLED, a = first, srv = socks, u1 = person })
 	eq(name .. "：其他服务端照常启动", ok and find_call(result, "/microsocks_srv -i") ~= nil or result, true)
+end
+-- 启用了认证但用户已不存在或不完整时不启动，不能变成不需要密码
+for name, user in pairs({ ["已删除"] = false, ["没有密码"] = { [".type"] = "user", username = "me" }, ["没有用户名"] = { [".type"] = "user", password = "p" } }) do
+	local result = run_servers({ ["@global[0]"] = ENABLED, srv = socks, u1 = user or nil, srv2 = with(with({}, socks), { auth = "0" }) })
+	eq("Socks 服务端的用户" .. name .. "：不启动", find_call(result, "/microsocks_srv -i"), nil)
+	eq("  没有启用认证的照常启动", find_call(result, "/microsocks_srv2 -i") ~= nil, true)
+end
+for name, server in pairs({ ["Xray Socks"] = { type = "Xray", protocol = "socks" }, ["Xray HTTP"] = { type = "Xray", protocol = "http" }, ["sing-box Mixed"] = { type = "sing-box", protocol = "mixed" } }) do
+	local first = with({ [".type"] = "server", enable = "1", remarks = "A", port = "8443", users = { "gone" } }, server)
+	local bin = (server.type == "Xray" and "xray" or "sing-box") .. " run -c /tmp/etc/passwall_server/"
+	eq(name .. " 服务端的用户都不存在：不启动", find_call(run_servers({ ["@global[0]"] = ENABLED, srv = first }), bin), nil)
+	eq("  没有选择用户时照常启动", find_call(run_servers({ ["@global[0]"] = ENABLED, srv = with(with({}, first), { users = {} }) }), bin) ~= nil, true)
 end
 -- sing-box 转发服务端：同时转发 TCP 和 UDP 时不能写 network，否则 sing-box 拒绝启动
 for value, want in pairs({ ["tcp,udp"] = "没有", tcp = '"tcp"', udp = '"udp"' }) do

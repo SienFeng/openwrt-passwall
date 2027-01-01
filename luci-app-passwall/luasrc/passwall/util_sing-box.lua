@@ -56,8 +56,9 @@ function geo_convert_srs(var)
 	local output_srs_file = GEO_VAR.TO_SRS_PATH .. prefix .. "-" .. rule_name .. ".srs"
 	local bin = api.finded_com("geoview")
 	if not fs.access(output_srs_file) and bin then
-		local cmd = string.format("%q -type %q -action convert -input %q -list %q -output %q -lowmem=true",
-			bin, prefix, geo_path, rule_name, output_srs_file)
+		local quote = api.util.shellquote
+		local cmd = string.format("%s -type %s -action convert -input %s -list %s -output %s -lowmem=true",
+			quote(bin), quote(prefix), quote(geo_path), quote(rule_name), quote(output_srs_file))
 		local code, out = api.exec_call(cmd)
 		if code ~= 0 or not fs.access(output_srs_file) then
 			api.log(0, api.i18n.translatef("%s:%s convert to srs failed! [%s]", prefix, rule_name, out))
@@ -278,7 +279,7 @@ function gen_outbound(flag, node, tag, proxy_table)
 		end
 		if node.protocol == "naive" then
 			-- NaïveProxy 的 TLS 由核心内置的浏览器网络库处理，以下选项核心不接受，写入后整份配置都无法使用
-			for _, key in ipairs({"alpn", "utls", "reality", "cipherSuites", "tls_disable_sni", "tls_allowInsecure", "tls_pinSHA256"}) do node[key] = nil end
+			for _, key in ipairs({"alpn", "utls", "reality", "cipherSuites", "tls_disable_sni", "tls_allowInsecure", "tls_pinSHA256", "shadowtls"}) do node[key] = nil end
 		end
 		if node.protocol == "hysteria" or node.protocol == "hysteria2" or node.protocol == "tuic" or node.protocol == "naive" or node.protocol == "masque" then
 			node.tls = "1"
@@ -1263,7 +1264,7 @@ function gen_config_server(node)
 				bind_interface = node.outbound_node_iface,
 				routing_mark = 255,
 			}
-			sys.call(string.format("mkdir -p %s && touch %s/%s", api.TMP_IFACE_PATH, api.TMP_IFACE_PATH, node.outbound_node_iface))
+			sys.call(string.format("mkdir -p %s && touch %s", api.TMP_IFACE_PATH, api.util.shellquote(api.TMP_IFACE_PATH .. "/" .. node.outbound_node_iface)))
 		elseif api.get_server_blocked(node) then
 			table.insert(route.rules, { action = "reject" })
 		else
@@ -1388,8 +1389,15 @@ function gen_config(var)
 	local experimental = nil
 
 	function add_rule_set(tab)
-		if tab and next(tab) and tab.tag and not rule_set_table[tab.tag]then
-			rule_set_table[tab.tag] = tab
+		if tab and next(tab) and tab.tag then
+			-- 名称取自文件名，不同的规则集可能同名，这时加上序号
+			local tag, old, i = tab.tag, rule_set_table[tab.tag], 1
+			while old and (old.path ~= tab.path or old.url ~= tab.url) do
+				i = i + 1
+				tab.tag = tag .. "_" .. i
+				old = rule_set_table[tab.tag]
+			end
+			rule_set_table[tab.tag] = old or tab
 		end
 	end
 
@@ -1933,9 +1941,10 @@ function gen_config(var)
 			return tag, not tag and not chain_used
 		end
 
-		-- 核心启动时下载不了远程规则集时，先用固定的内容代替：不该直连的规则匹配全部流量，否则它们的流量会落到后面的规则而直连；其他规则不匹配。
-		-- can_update 表示核心启动后可以下载，固定的内容只用到下载完成为止；否则一直使用
-		local function replace_remote_rule_sets(can_update)
+		-- 核心启动时只要有一个规则集用不了，就会拒绝整份配置：远程的下载不了，或者本地文件不存在。这时用固定的内容代替：
+		-- 不该直连的规则匹配全部流量，否则它们的流量会落到后面的规则而直连；其他规则不匹配。
+		-- can_download 表示启动时能下载远程规则集；can_update 表示启动后才能下载，固定的内容只用到下载完成为止
+		local function replace_rule_sets(can_download, can_update)
 			-- srs 是用 sing-box rule-set compile 转换 rule 得到的
 			local CONTENTS = {
 				all = {
@@ -1947,22 +1956,34 @@ function gen_config(var)
 					srs = "SRS\1\120\218\98\100\96\98\96\100\0\131\6\8\35\107\213\170\85\252\41\153\57\137\101\121\153\122\41\169\217\201\249\57\73\255\25\0\1\0\0\255\255\126\146\9\229"
 				}
 			}
+			local logged = {}
+			local function is_usable(rule_set)
+				if rule_set.type == "remote" then return can_download or rule_set.initial_path ~= nil end
+				return rule_set.type ~= "local" or NO_RUN or fs.access(rule_set.path)
+			end
 			local function get_initial_path(name, format)
 				local path = CACHE_PATH .. "/singbox_" .. flag .. "_" .. name .. (format == "binary" and ".srs" or ".json")
 				fs.mkdirr(CACHE_PATH)
 				fs.writefile(path, format == "binary" and CONTENTS[name].srs or jsonc.stringify({ version = 1, rules = { CONTENTS[name].rule } }))
 				return path
 			end
-			local function replace(rule, is_proxied)
-				local is_replaced
+			local function replace(rule, rule_name)
+				local is_proxied = proxied_rules[rule_name] or false
 				for i, tag in ipairs(rule.rule_set or {}) do
 					local rule_set = rule_set_table[tag]
-					if rule_set.type == "remote" then
+					if not is_usable(rule_set) then
 						local name = is_proxied ~= (rule.invert or false) and "all" or "none"
 						local new_tag = tag .. "_" .. name
+						local remarks, log_key = api.uci_get_c(rule_name, "remarks") or rule_name, rule_name .. (rule_set.path or "")
+						if rule_set.type == "local" and not logged[log_key] then
+							api.log(2, api.i18n.translatef(is_proxied and "Shunt rule [%s]: the rule set file %s does not exist, so this rule matches all traffic that may belong to it." or "Shunt rule [%s]: the rule set file %s does not exist, so it is ignored.", remarks, rule_set.path))
+						elseif not can_update and not logged[log_key] then
+							api.log(2, api.i18n.translatef(is_proxied and "Shunt rule [%s]: its remote rule sets cannot be downloaded through the proxy chain, so this rule matches all traffic that may belong to them." or "Shunt rule [%s]: its remote rule sets cannot be downloaded through the proxy chain, so they are ignored.", remarks))
+						end
+						logged[log_key] = true
 						if not rule_set_table[new_tag] then
 							local new_rule_set = { type = "inline", tag = new_tag, rules = { api.clone(CONTENTS[name].rule) } }
-							if can_update then
+							if rule_set.type == "remote" and can_update then
 								new_rule_set = api.clone(rule_set)
 								new_rule_set.tag = new_tag
 								new_rule_set.initial_path = get_initial_path(name, rule_set.format)
@@ -1971,23 +1992,13 @@ function gen_config(var)
 							rule_set_table[new_tag] = new_rule_set
 						end
 						rule.rule_set[i] = new_tag
-						is_replaced = true
 					end
 				end
-				return is_replaced
 			end
-			local logged = {}
-			for _, rule in ipairs(rules) do
-				local name = rule_names[rule]
-				if replace(rule, proxied_rules[name] or false) and not can_update and not logged[name] then
-					logged[name] = true
-					api.log(2, api.i18n.translatef(proxied_rules[name] and "Shunt rule [%s]: its remote rule sets cannot be downloaded through the proxy chain, so this rule matches all traffic that may belong to them."
-						or "Shunt rule [%s]: its remote rule sets cannot be downloaded through the proxy chain, so they are ignored.", api.uci_get_c(name, "remarks") or name))
-				end
-			end
-			for _, value in ipairs(dns_domain_rules) do replace(value, proxied_rules[value.shunt_tag] or false) end
+			for _, rule in ipairs(rules) do replace(rule, rule_names[rule]) end
+			for _, value in ipairs(dns_domain_rules) do replace(value, value.shunt_tag) end
 			for tag, v in pairs(rule_set_table) do
-				if v.type == "remote" and not v.initial_path then rule_set_table[tag] = nil end
+				if not is_usable(v) then rule_set_table[tag] = nil end
 			end
 		end
 
@@ -2030,6 +2041,11 @@ function gen_config(var)
 						if outbound_tag and outbound_tag ~= "block" and has_address and ipv6_only then
 							ipv6_wireguard_tags[outbound_tag] = true
 						end
+					end
+					-- 默认节点已不存在时核心用第一个出站，用到链式节点时它可能只是链路中的一跳
+					if not outbound_tag and rule_name == "default" and chain_used then
+						api.log(2, api.i18n.translatef("Node [%s] is blocked: it no longer exists.", _node_id))
+						return "block"
 					end
 					return outbound_tag
 				end
@@ -2111,6 +2127,7 @@ function gen_config(var)
 					local target_id = node[e[".name"]]
 					if outboundTag == "default" then
 						outboundTag, target_id = COMMON.default_outbound_tag, default_node_id
+						if not outboundTag then return end -- 默认节点已不存在，核心不接受没有出口的规则
 					end
 					if outboundTag and outboundTag ~= "block" and outboundTag ~= "direct" then exit_tags[outboundTag] = true end
 					proxied_rules[e[".name"]] = chain_used and outboundTag ~= "direct" and target_id ~= "_blackhole"
@@ -2387,9 +2404,10 @@ function gen_config(var)
 
 		local is_ready
 		COMMON.download_tag, is_ready = get_download_tag()
-		if not is_ready and (chain_used or version_ge_1_14_0) then
-			replace_remote_rule_sets(COMMON.download_tag and version_ge_1_14_0)
+		if (next(GEO_VAR.SITE_TAGS) or next(GEO_VAR.IP_TAGS)) and not NO_RUN then
+			convert_geofile() -- geo 规则先转换成本地规则集
 		end
+		replace_rule_sets(is_ready or not (chain_used or version_ge_1_14_0), COMMON.download_tag and version_ge_1_14_0)
 
 		for index, value in ipairs(rules) do
 			table.insert(route.rules, rules[index])
@@ -2799,10 +2817,12 @@ function gen_config(var)
 	if has_rule_set and not (has_query_type and version_ge_1_14_0) then
 		if chain_used and version_ge_1_14_0 then
 			table.insert(dns.rules, { query_type = { "A", "AAAA" }, action = "route", server = dns.final }) -- 与默认的 DNS 相同
-		end
-		for _, rule in ipairs(dns.rules) do
-			for _, match in ipairs(rule.action == "predefined" and (rule.rules or { rule }) or {}) do
-				if match.rule_set then match.rule_set_ip_cidr_match_source = true end
+		else
+			-- 改为把规则集中的 IP 与来源地址比较。来源是路由器自己，规则集含有 127.0.0.0/8 时会匹配全部域名，所以只在没有其他办法时使用
+			for _, rule in ipairs(dns.rules) do
+				for _, match in ipairs((chain_used or rule.action == "predefined") and (rule.rules or { rule }) or {}) do
+					if match.rule_set then match.rule_set_ip_cidr_match_source = true end
+				end
 			end
 		end
 	end
@@ -2912,8 +2932,10 @@ function gen_proto_config(var)
 		}
 		if local_socks_username and local_socks_password and local_socks_username ~= "" and local_socks_password ~= "" then
 			inbound.users = {
-				username = local_socks_username,
-				password = local_socks_password
+				{
+					username = local_socks_username,
+					password = local_socks_password
+				}
 			}
 		end
 		table.insert(inbounds, inbound)
@@ -2976,8 +2998,5 @@ if arg[1] then
 			var = jsonc.parse(arg[2])
 		end
 		print(func(var))
-		if (next(GEO_VAR.SITE_TAGS) or next(GEO_VAR.IP_TAGS)) and not NO_RUN then
-			convert_geofile()
-		end
 	end
 end
