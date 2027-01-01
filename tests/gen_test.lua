@@ -71,11 +71,25 @@ local function gen(sections, node, extra)
 			if next_tag and not seen[next_tag] then dangling = next_tag end
 		end
 	end
+	-- 承接节点流量的转发口都要用到：由核心的出站直接连接，或交给另起的进程
+	local calls, unused = table.concat(H.calls, "\n"), nil
 	for _, i in ipairs(conf.inbounds) do
 		if seen["in:" .. tostring(i.tag)] then dup = i.tag end
 		seen["in:" .. tostring(i.tag)] = true
+		if (i.override_address or (i.settings or {}).rewriteAddress or ""):find("%.example%.com$") then
+			local used = calls:find("relay_port=" .. tostring(i.port or i.listen_port), 1, true)
+			for _, list in ipairs({ conf.outbounds, conf.endpoints or {} }) do
+				for _, o in ipairs(list) do
+					local s = o.settings or {}
+					local peer = (o.peers or s.peers or {})[1] or {}
+					used = used or (o.server_port or s.port or peer.port or tonumber((peer.endpoint or ""):match(":(%d+)$"))) == (i.port or i.listen_port)
+				end
+			end
+			if not used then unused = i.tag end
+		end
 	end
 	eq("标签不重复 " .. node, dup, nil)
+	eq("转发口都用到了 " .. node, unused, nil)
 	eq("引用不悬空 " .. node, dangling, nil)
 	-- 同一张表用在两处时，路由器上第二处会写成 null
 	eq("没有空值 " .. node, json:match("[%[:,]null"), nil)
@@ -1207,6 +1221,20 @@ for _, c in ipairs({ "xray", "sing-box" }) do
 			end
 		end
 		eq("两个分组共用落地是 ShadowTLS 的成员", table.concat(list, " | "), "- < t < n1 | n10 | n10 | - < t < n1")
+	end
+end
+
+-- 几条规则共用同一个由其他程序运行的节点时，只有一个进程和一个转发口
+for _, c in ipairs({ "xray", "sing-box" }) do
+	core = c
+	for name, h in pairs({ ["自己带前置"] = hy2("h", front("a")), ["有规则级前置"] = hy2("h"), ["另一核心的节点"] = other("h") }) do
+		local tag = not h.chain_proxy and "a" or nil
+		local conf = gen({ a = native("a"), h = h, R1 = rule("one.test"), R2 = rule("two.test"), s = shunt({ R1 = "h", R2 = "h", default_node = "h", R1_proxy_tag = tag, R2_proxy_tag = tag, default_proxy_tag = tag }) }, "s")
+		local relays = 0
+		for _, i in ipairs(conf.inbounds) do
+			if (i.override_address or (i.settings or {}).rewriteAddress or "") == host("h") then relays = relays + 1 end
+		end
+		eq("几条规则共用一个节点，" .. name, ("%s %s %d %d"):format(trace(conf, rule_tag(conf, "one.test")), trace(conf, rule_tag(conf, "two.test")), run_count(), relays), "a>h* a>h* 1 1")
 	end
 end
 

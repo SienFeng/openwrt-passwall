@@ -1513,6 +1513,15 @@ function gen_config(var)
 			return front_tags[front_id]
 		end
 
+		-- Avoid generating duplicate nested processes
+		-- 前置相同时，共用节点已经另起的进程。作为别人的落地节点生成的出站要经过那个节点，不能复用
+		local function find_proxy_outbound(node, front_tag, as_hop)
+			local flag_proxy_tag = "socks <- " .. node[".name"]
+			for _, outbound in ipairs(outbounds) do
+				if outbound["_flag_proxy_tag"] == flag_proxy_tag and outbound["_chain_front"] == front_tag and outbound["_as_hop"] == as_hop and not outbound["_landing"] then return outbound end
+			end
+		end
+
 		function gen_outbound_get_tag(flag, node_id, tag, proxy_table)
 			if not node_id or node_id == "" or node_id == "nil" then return nil end
 			local node = get_node_by_id(node_id)
@@ -1540,7 +1549,7 @@ function gen_config(var)
 						front_tag = gen_front(front_id, proxy_table)
 						if front_tag == "blackhole" then return "blackhole" end
 						if not is_native then
-							node = gen_relay(node, front_tag)
+							if not find_proxy_outbound(node, front_tag, proxy_table.as_hop) then node = gen_relay(node, front_tag) end
 							relayed = true
 						end
 						-- 规则级前置只替换节点自己的前置，落地节点仍要接上
@@ -1556,16 +1565,10 @@ function gen_config(var)
 				end
 				-- 另一核心的节点由自己的进程接上落地节点、绑定出口网卡，这里不再重复
 				if not relayed and node.type == "sing-box" then node.chain_proxy = nil end
-				local outbound, has_add_outbound
-				local flag_proxy_tag = "socks <- " .. node[".name"]
-				for _, _outbound in ipairs(outbounds) do
-					-- Avoid generating duplicate nested processes
-					-- 作为别人的落地节点生成的出站要经过那个节点，不能复用
-					if _outbound["_flag_proxy_tag"] == flag_proxy_tag and _outbound["_chain_front"] == front_tag and _outbound["_as_hop"] == proxy_table.as_hop and not _outbound["_landing"] then
-						outbound = api.clone(_outbound)
-						outbound.tag = tag
-						break
-					end
+				local outbound, has_add_outbound = find_proxy_outbound(node, front_tag, proxy_table.as_hop), nil
+				if outbound then
+					outbound = api.clone(outbound)
+					outbound.tag = tag
 				end
 				if node.protocol == "_balancing" then
 					local balancer_tag, loopback_outbound = gen_balancer(node, tag, proxy_table.as_front)

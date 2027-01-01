@@ -1777,6 +1777,15 @@ function gen_config(var)
 			return front_tags[front_id]
 		end
 
+		-- Avoid generating duplicate nested processes
+		-- 前置相同时，共用节点已经另起的进程。作为别人的落地节点生成的出站要经过那个节点，不能复用
+		local function find_proxy_outbound(node, front_tag, as_hop)
+			local flag_proxy_tag = "socks <- " .. node[".name"]
+			for _, outbound in ipairs(outbounds) do
+				if outbound["_flag_proxy_tag"] == flag_proxy_tag and outbound["_chain_front"] == front_tag and outbound["_as_hop"] == as_hop and not outbound["_landing"] then return outbound end
+			end
+		end
+
 		function gen_outbound_get_tag(flag, node_id, tag, proxy_table)
 			if not node_id or node_id == "" or node_id == "nil" then return nil end
 			local node = get_node_by_id(node_id)
@@ -1804,7 +1813,7 @@ function gen_config(var)
 						front_tag = gen_front(front_id, proxy_table)
 						if front_tag == "block" then return "block" end
 						if not is_native then
-							node = gen_relay(node, front_tag)
+							if not find_proxy_outbound(node, front_tag, proxy_table.as_hop) then node = gen_relay(node, front_tag) end
 							relayed = true
 						end
 						-- 规则级前置只替换节点自己的前置，落地节点仍要接上
@@ -1849,17 +1858,11 @@ function gen_config(var)
 					api.log(2, api.i18n.translatef("Node [%s] is blocked: it has no available outbound.", node.remarks or node[".name"]))
 					return "block"
 				else
-					local flag_proxy_tag = "socks <- " .. node[".name"]
-					for _, _outbound in ipairs(outbounds) do
-						-- Avoid generating duplicate nested processes
-						-- 作为别人的落地节点生成的出站要经过那个节点，不能复用
-						if _outbound["_flag_proxy_tag"] == flag_proxy_tag and _outbound["_chain_front"] == front_tag and _outbound["_as_hop"] == proxy_table.as_hop and not _outbound["_landing"] then
-							outbound = api.clone(_outbound)
-							outbound.tag = tag
-							break
-						end
-					end
-					if not outbound then
+					outbound = find_proxy_outbound(node, front_tag, proxy_table.as_hop)
+					if outbound then
+						outbound = api.clone(outbound)
+						outbound.tag = tag
+					else
 						-- 分片只作用于真正对外连接的最前一跳
 						outbound = try_gen_outbound(flag, node, tag, front_tag and { tag = relayed and front_tag or nil } or proxy_table)
 					end
