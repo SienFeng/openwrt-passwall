@@ -227,6 +227,24 @@ for _, file in ipairs({ "cbi/sortable.htm", "haproxy/js.htm" }) do
 	eq(file .. " 不按 tr 查找表格的行", text:match('["\' ]tr%.cbi%-section%-table%-row'), nil)
 	eq(file .. " 跳过空列表的提示行", text:find(".cbi-section-table-row:not(.placeholder)", 1, true) ~= nil, true)
 end
+-- 窗口较窄时每行显示为一张卡片。18.06 的表格由 div 组成，新版由 table 组成，浏览器还会自动加上 tbody，都要适用
+do
+	local function page(is_js_luci) return render("cbi/sortable.htm", { self = { map = { api = api, config = "passwall", is_js_luci = is_js_luci }, sectiontype = "acl_rule" } }) end
+	local function media(is_js_luci) return page(is_js_luci):match("@media screen and %(max%-width: 767px%)([^{]*) {") end
+	eq("18.06 的手机和窄窗口都显示为卡片", media(nil), "")
+	eq("新版主题在手机上已有自己的卡片布局，只处理电脑上的窄窗口", media(true), " and (min-device-width: 601px)")
+	local css = page():match("%(max%-width: 767px%) (%b{})")
+	eq("窄屏的卡片布局适用于两种表格", css:match("%a+%.cbi%-section%-table") or css:match("%.cbi%-section%-table > %."), nil)
+	eq("  包括 tbody", css:match("%.cbi%-section%-table,%s+#[^\n]+ %.cbi%-section%-table > tbody {%s+display: (%a+);"), "block")
+	eq("  各行可以换行", css:match("%.cbi%-section%-table%-row {%s+display: flex;%s+flex%-wrap: (%a+);"), "wrap")
+	-- 18.06 的主题给选项留了左边距，窄屏时各格会各占一行并偏到右侧。新版主题没有这个问题，保持原样
+	for _, file in ipairs({ "node_list/node_list.htm", "rule/shunt_rule_list.htm" }) do
+		local narrow = read(VIEW .. file):match("@media screen and %(max%-width: 1152px%) (%b{})")
+		eq(file .. " 窄屏时各格没有旧主题的左边距", narrow:match("<%% if not is_js_luci then %-%%>%s+/%*[^\n]+%s+%.cbi%-section%-table%-row > %.td {%s+margin%-left: (%w+);%s+}%s+<%% end %-%%>"), "0")
+	end
+	eq("节点列表在手机上把三项测试放在同一行", read(VIEW .. "node_list/node_list.htm"):match("@media screen and %(max%-width: 500px%) (%b{})"):match("%.cbi%-section%-table%-row > %.td {%s+box%-sizing: ([%w-]+);"), "border-box")
+	eq("节点列表的阻断原因没有空格也能换行", read(VIEW .. "node_list/node_list.htm"):match('<span style="([^"]+)">\' %+ pwEscape%(reason%)'), "color: red; overflow-wrap: anywhere")
+end
 -- 三种节点选择器共用一个摆放面板的函数，位置由 page_test.js 检查
 for _, file in ipairs({ "nodes_listvalue_com", "nodes_value_com", "nodes_dynamiclist_com" }) do
 	eq(file .. " 用公共函数摆放面板", select(2, read(VIEW .. "cbi/" .. file .. ".htm"):gsub("pwPlacePanel%(", "")), 1)

@@ -212,6 +212,13 @@ table td, .table .td {
 		justify-content: space-between;
 	}
 
+	<% if not is_js_luci then -%>
+	/* Older themes indent option fields, which would put each cell on a line of its own. */
+	.cbi-section-table-row > .td {
+		margin-left: 0;
+	}
+	<% end -%>
+
 	#cbi-<%=appname%>-nodes-default-fieldset {
 		margin: 0;
 	}
@@ -252,6 +259,10 @@ table td, .table .td {
 @media screen and (max-width: 500px) {
 	.node-wrapper {
 		gap: 0;
+	}
+
+	.cbi-section-table-row > .td {
+		box-sizing: border-box;
 	}
 
 	.cbi-button {
@@ -1609,7 +1620,7 @@ table td, .table .td {
 							}
 						}
 						// 流量会被阻断的原因
-						for (const reason of o["blocked"] || []) node_remarks += '<br><span style="color: red">' + pwEscape(reason) + "</span>";
+						for (const reason of o["blocked"] || []) node_remarks += '<br><span style="color: red; overflow-wrap: anywhere">' + pwEscape(reason) + "</span>";
 						node_tr_html += pwFill("node-tr-template", {
 							id: o[".name"], protocol: o["protocol"],
 							remarks_val: o["remarks"], address_val: o["address"], port_val: o["port"],

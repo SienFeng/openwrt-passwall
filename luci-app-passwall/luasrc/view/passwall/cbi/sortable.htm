@@ -42,22 +42,23 @@ local appname = self.appname or map.config
 		}
 	}
 
-	/* Older LuCI versions build the table from div elements and keep it as wide as on a desktop. Show each row as a card on phones, like newer versions do. */
-	@media screen and (max-width: 767px) {
-		#cbi-<%=appname%>-<%=sectiontype%> div.cbi-section-table {
+	/* Show each row as a card in narrow windows. Newer LuCI versions already do this on phones. Older ones never do, and build the table from div elements. */
+	@media screen and (max-width: 767px)<% if map.is_js_luci then %> and (min-device-width: 601px)<% end %> {
+		#cbi-<%=appname%>-<%=sectiontype%> .cbi-section-table,
+		#cbi-<%=appname%>-<%=sectiontype%> .cbi-section-table > tbody {
 			display: block;
 		}
 
-		#cbi-<%=appname%>-<%=sectiontype%> div.cbi-section-table > .cbi-section-table-titles {
+		#cbi-<%=appname%>-<%=sectiontype%> .cbi-section-table-titles {
 			display: none;
 		}
 
-		#cbi-<%=appname%>-<%=sectiontype%> div.cbi-section-table > .cbi-section-table-row {
+		#cbi-<%=appname%>-<%=sectiontype%> .cbi-section-table-row {
 			display: flex;
 			flex-wrap: wrap;
 		}
 
-		#cbi-<%=appname%>-<%=sectiontype%> div.cbi-section-table .td {
+		#cbi-<%=appname%>-<%=sectiontype%> .cbi-section-table-row > .td {
 			display: block;
 			box-sizing: border-box;
 			margin: 0;
@@ -67,12 +68,12 @@ local appname = self.appname or map.config
 			height: auto;
 		}
 
-		#cbi-<%=appname%>-<%=sectiontype%> div.cbi-section-table .td[data-title]::before {
+		#cbi-<%=appname%>-<%=sectiontype%> .cbi-section-table-row > .td[data-title]::before {
 			content: attr(data-title);
 			display: block;
 		}
 
-		#cbi-<%=appname%>-<%=sectiontype%> div.cbi-section-table .td.cbi-section-actions {
+		#cbi-<%=appname%>-<%=sectiontype%> .cbi-section-table-row > .td.cbi-section-actions {
 			flex: 1 1 100%;
 		}
 	}

@@ -457,7 +457,7 @@ do
 
 	-- 访问控制列表直接写成 HTML
 	local acl = whole_page("acl").acl_rule.mode
-	eq("访问控制列表", acl:cfgvalue("acl1"), 'Proxy<br /><font color="red">' .. NO_IFACE .. "</font>")
+	eq("访问控制列表，原因里的长名称可以换行", acl:cfgvalue("acl1"), 'Proxy<br /><font color="red" style="overflow-wrap: anywhere">' .. NO_IFACE .. "</font>")
 	eq("  使用全局配置、不代理、没有阻断的不显示", acl:cfgvalue("acl2") .. "|" .. acl:cfgvalue("acl3") .. "|" .. acl:cfgvalue("acl4"), "Proxy|No Proxy|Proxy")
 	api.uci_set_c("acl1", "node", "bad")
 	eq("  名称已转义", whole_page("acl").acl_rule.mode:cfgvalue("acl1"):find("Node [&lt;b>]", 1, true) ~= nil, true)
@@ -858,7 +858,8 @@ do
 		v6 = server({ users = { "gone" }, enable = "0" }), v7 = server({ outbound_node = "gone" }), v8 = server({ outbound_node = "b" }), v9 = server({ outbound_node = "_iface" }), v10 = server({ outbound_node = "a" }), v11 = server({ users = { "gone" }, outbound_node = "gone" }),
 	})
 	local remarks = whole_page("../server/index").server.remarks
-	local function message(id) return remarks:cfgvalue(id):gsub("^A", ""):gsub("^<br><font color=\"red\">(.*)</font>$", "%1") .. "" end
+	-- 原因里的长名称可以换行，不会把表格撑得比屏幕宽
+	local function message(id) return remarks:cfgvalue(id):gsub("^A", ""):gsub("^<br><font color=\"red\" style=\"overflow%-wrap: anywhere\">(.*)</font>$", "%1") .. "" end
 	local missing = "Server [A] is not started: no user is selected, or the selected user no longer exists or has no username or password"
 	eq("服务端列表：用户已删除", message("v1"), missing)
 	eq("  Socks 类型", message("v4"), missing)

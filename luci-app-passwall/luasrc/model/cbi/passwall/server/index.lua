@@ -58,7 +58,7 @@ e.cfgvalue = function(t, n)
 	if not reason and (server.type == "Xray" or server.type == "sing-box") and server.custom ~= "1" then
 		message, reason = "Server [%s] is blocked: %s", api.get_server_blocked(server)
 	end
-	return reason and html .. '<br><font color="red">' .. api.pcdata(api.i18n.translatef(message, remarks, reason)) .. "</font>" or html
+	return reason and html .. '<br><font color="red" style="overflow-wrap: anywhere">' .. api.pcdata(api.i18n.translatef(message, remarks, reason)) .. "</font>" or html
 end
 
 e = s_server:option(DummyValue, "type", translate("Type"))

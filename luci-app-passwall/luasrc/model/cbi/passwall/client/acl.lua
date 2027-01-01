@@ -82,7 +82,7 @@ i.cfgvalue = function(t, n)
 	-- 使用全局配置时，首页的节点处已有说明
 	if rule.use_global_config ~= "1" then
 		for _, reason in ipairs(m:get_blocked(rule, "node")) do
-			html = html .. '<br /><font color="red">' .. api.pcdata(reason) .. "</font>"
+			html = html .. '<br /><font color="red" style="overflow-wrap: anywhere">' .. api.pcdata(reason) .. "</font>"
 		end
 	end
 	return html
