@@ -290,6 +290,18 @@ for name, data in pairs({ ["选项名不合法"] = { ["a b"] = "1" }, ["值是�
 	load(); eq("不保存：" .. name, call("update_config", { id = "n1", data = "BAD" }, "POST", "TOKEN") .. " " .. reply.code, "0 0")
 end
 
+-- 节点列表说明流量会被阻断的原因，没有问题的节点不带这一项
+load(); api.uci_set_c("s1", "default_node", "_direct"); call("get_node", {}, "GET")
+do
+	local blocked = {}
+	for _, node in ipairs(reply) do blocked[node[".name"]] = node.blocked and table.concat(node.blocked, "|") or "nil" end
+	eq("节点列表的阻断原因", blocked.n1, "Node [A] is blocked: its settings are incomplete or invalid: uuid")
+	eq("  分流节点列出规则用到的节点的原因", blocked.s1, blocked.n1)
+	api.uci_set_c("n1", "uuid", "u"); call("get_node", {}, "GET")
+	for _, node in ipairs(reply) do blocked[node[".name"]] = node.blocked end
+	eq("  补全设置后不再有", tostring(blocked.n1), "nil")
+end
+
 -- 新建分流规则
 local function add(name) load(); api.gen_random_char = function() return "Rand1" end; call("add_shunt_rule", { add_name = name, group = "g" }, "POST", "TOKEN"); return reply.data.uid or reply.data.message end
 eq("用输入的名称作编号", add("Netflix") .. " " .. get_option("Netflix", "remarks") .. " " .. get_option("Netflix", "group"), "Netflix nil g")

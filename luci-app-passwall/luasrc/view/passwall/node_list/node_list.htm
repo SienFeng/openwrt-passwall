@@ -1608,6 +1608,8 @@ table td, .table .td {
 								node_remarks += "<br>" + pwEscape(_address + ":" + _port)
 							}
 						}
+						// 流量会被阻断的原因
+						for (const reason of o["blocked"] || []) node_remarks += '<br><span style="color: red">' + pwEscape(reason) + "</span>";
 						node_tr_html += pwFill("node-tr-template", {
 							id: o[".name"], protocol: o["protocol"],
 							remarks_val: o["remarks"], address_val: o["address"], port_val: o["port"],

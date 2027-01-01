@@ -72,12 +72,20 @@ o.cfgvalue = function(t, n)
 end
 
 i = s:option(DummyValue, "mode", translate("Mode"))
+i.rawhtml = true
 i.cfgvalue = function(t, n)
 	local v = Value.cfgvalue(t, n) or '0'
-	if v == "1" then
-		return translate("Proxy")
+	if v ~= "1" then
+		return translate("No Proxy")
 	end
-	return translate("No Proxy")
+	local html, rule = translate("Proxy"), m:get(n)
+	-- 使用全局配置时，首页的节点处已有说明
+	if rule.use_global_config ~= "1" then
+		for _, reason in ipairs(m:get_blocked(rule, "node")) do
+			html = html .. '<br /><font color="red">' .. api.pcdata(reason) .. "</font>"
+		end
+	end
+	return html
 end
 
 m:appendTemplate("/cbi/sortable", {sectiontype = s.sectiontype})

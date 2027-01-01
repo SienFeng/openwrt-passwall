@@ -141,6 +141,15 @@ local dropdown_data = {
 			<!-- 首次点击 display 时由 JS 填充 -->
 		</div>
 	</div>
+	<%- local reasons = self.get_blocked and self:get_blocked(section) or {}
+	if #reasons > 0 then %>
+	<!-- 所选节点的流量被阻断的原因 -->
+	<div id="<%=cbid%>.blocked" class="lv-blocked">
+		<%- for _, reason in ipairs(reasons) do %>
+		<div><%=pcdata(reason)%></div>
+		<%- end %>
+	</div>
+	<%- end %>
 </div>
 
 <script type="text/javascript">
@@ -169,6 +178,11 @@ local dropdown_data = {
 	});
 	lv_registerAdaptive(cbid);
 	labelSpan.textContent = lv_ellipsisByWidth(cbid, labelSpan.title || labelSpan.textContent);
+
+	// 阻断原因说的是已保存的节点，改选其他节点后不再适用
+	const blocked = document.getElementById(cbid + ".blocked");
+	const savedKey = hiddenSelect.value;
+	if (blocked) hiddenSelect.addEventListener("change", () => { blocked.style.display = hiddenSelect.value === savedKey ? "" : "none"; });
 })();
 //]]>
 </script>

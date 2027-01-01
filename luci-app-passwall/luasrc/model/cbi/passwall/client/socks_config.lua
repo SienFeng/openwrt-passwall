@@ -49,6 +49,7 @@ if auto_switch_tip then
 	socks_node.description = auto_switch_tip
 end
 socks_node.template = m:template_path("/cbi/nodes_listvalue")
+m:show_blocked(socks_node)
 socks_node.group = {}
 
 o = s:option(Flag, "bind_local", translate("Bind Local"), translate("When selected, it can only be accessed localhost."))

@@ -69,15 +69,17 @@ local function page(file, type_name, id, form, preview)
 		function o.formvalue() return form and form[name] end
 		function o.cfgvalue(_, sid) return api.uci_get_c(sid, name) end
 		function o.is_current(_, sid) return api.uci_get_c(sid, "type") == type_name end
+		function o.render() end
 		fields[name] = o
 		return o
 	end }
 	-- 预览分流协议时，规则表的选项也记在 fields 里
-	m = { api = api, get = function(_, sid, option) return api.uci_get_c(sid, option) end, template_path = function(_, p) return p end,
-		foreach = function(_, t, fn) api.uci_foreach_c(t, fn) end, section = function() return s end, appendTemplate = function(_, _, data) return data or {} end }
+	m = setmetatable({ api = api, get = function(_, sid, option) return api.uci_get_c(sid, option) end, template_path = function(_, p) return p end,
+		foreach = function(_, t, fn) api.uci_foreach_c(t, fn) end, section = function() return s end, appendTemplate = function(_, _, data) return data or {} end }, { __index = cbi.Map })
 	local type_field = { value = function() end }
 	local env = setmetatable({ arg = { id }, api = api, user_list = {}, groups = {}, translate = function(x) return x end, NamedSection = function() return s end, luci = { http = http }, loadfile = load_page }, { __index = _G })
 	setfenv(assert(real_loadfile(CLIENT .. "type/" .. file .. ".lua")), env)(m, { section = id, option = function(_, ...) return s:option(...) end, fields = { type = type_field }, val = { type = type_name }, sectiontype = "nodes" })
+	if fields.preproxy_node then fields.preproxy_node:render(id) end -- 路径到显示时才计算
 	return fields
 end
 
@@ -117,6 +119,18 @@ local ok, message = f.preproxy_node:validate("z", "w")
 eq("循环禁止保存", ok, nil)
 eq("提示循环路径", message, "Preproxy Node: Loop, blocked (W -> Z -> W)")
 eq("无前置时不显示路径", page("0_socks", "Socks", "n").preproxy_node.description:find("Saved path", 1, true), nil)
+do
+	-- 保存后在同一次请求里重新显示，要显示保存后的路径；路径完整却仍会断开时说明原因
+	api.uci_set_c("w", "preproxy_node", "a")
+	f.preproxy_node:render("w")
+	eq("保存后显示新的路径", f.preproxy_node.description:match("<b>(.*)</b>"), "A&lt;b> -> W")
+	eq("  路径完整却仍会断开时说明原因", f.preproxy_node.description:match('</b><br><font color="red">(.-)</font>$'), "Node [A&lt;b>] is blocked: its settings are incomplete or invalid: uuid")
+	api.uci_set_c("a", "uuid", "u")
+	local fixed = page("0_socks", "Socks", "w").preproxy_node
+	eq("  不会断开时只有路径", fixed.description:match("<b>.*$"), "<b>A&lt;b> -> W</b>")
+	api.uci_del_c("a", "uuid")
+	api.uci_set_c("w", "preproxy_node", "b")
+end
 eq("前置缺失时提示", page("0_socks", "Socks", "bad").preproxy_node.description:find("Missing node, blocked", 1, true) ~= nil, true)
 
 -- 还没保存的前置也要查出经 Socks 服务绕回本节点的循环
@@ -243,8 +257,8 @@ local function shunt_page(id)
 		fields[name] = o
 		return o
 	end } return s end
-	m = { api = api, get = function(_, sid, option) if option then return api.uci_get_c(sid, option) end return api.uci_get_c(sid) end, template_path = function(_, p) return p end,
-		foreach = function(_, t, fn) api.uci_foreach_c(t, fn) end, section = section, appendTemplate = function(_, _, data) template = data; return data end }
+	m = setmetatable({ api = api, get = function(_, sid, option) if option then return api.uci_get_c(sid, option) end return api.uci_get_c(sid) end, template_path = function(_, p) return p end,
+		foreach = function(_, t, fn) api.uci_foreach_c(t, fn) end, section = section, appendTemplate = function(_, _, data) template = data; return data end }, { __index = cbi.Map })
 	local env = setmetatable({ translate = function(x) return x end, luci = { http = { formvalue = function() end } } }, { __index = _G })
 	setfenv(assert(real_loadfile(CLIENT .. "include/shunt_options.lua")), env)(m, section(), { node = api.uci_get_c(id) })
 	return fields._node, fields._proxy_tag, template.no_front_ids
@@ -304,8 +318,8 @@ local function whole_page(file, id, preview, form)
 	end
 	local env = { arg = { id }, translate = function(x) return x end, translatef = function(x, ...) return x:format(...) end, luci = { http = { redirect = function() end, formvalue = http.formvalue } }, loadfile = load_page }
 	for _, name in ipairs({ "NamedSection", "TypedSection", "Flag", "Value", "ListValue", "DynamicList", "MultiValue", "DummyValue", "HideValue", "TextValue", "Table" }) do env[name] = { write = function() end, cfgvalue = function(o, sid) return api.uci_get_c(sid, o.option) end } end
-	env.Map = function() return { api = api, get = function(_, sid, option) return api.uci_get_c(sid, option) end, foreach = function(_, t, fn) api.uci_foreach_c(t, fn) end,
-		set = function(_, ...) api.uci_set_c(...) end, template_path = function(_, p) return p end, appendTemplate = function(_, _, data) return data or {} end, section = section } end
+	env.Map = function() return setmetatable({ api = api, get = function(_, sid, option) return api.uci_get_c(sid, option) end, foreach = function(_, t, fn) api.uci_foreach_c(t, fn) end,
+		set = function(_, ...) api.uci_set_c(...) end, template_path = function(_, p) return p end, appendTemplate = function(_, _, data) return data or {} end, section = section }, { __index = cbi.Map }) end
 	setfenv(assert(real_loadfile(CLIENT .. file .. ".lua")), setmetatable(env, { __index = _G }))()
 	local rules
 	for _, fields in pairs(sections) do if fields._node then rules = fields end end
@@ -404,6 +418,70 @@ do
 	-- 总开关关闭时候选照常列出，但要注明
 	api.uci_set_c("@global[0]", "socks_enabled", "0")
 	eq("Socks 总开关关闭", whole_page("global")["@global[0]"].node.labels.S1 .. "|" .. whole_page("acl_config", "acl1").acl1.node.labels.S1 .. "|" .. api.get_node_list().socks_list[1].remark, ("Socks Config [1081 Port] (not enabled)|"):rep(3):sub(1, -2))
+end
+
+-- 流量会被阻断时，用到它的各个页面都要说明原因。原因是否正确由 combination_test.lua 核对，这里看各页有没有显示、显示的是不是这一项
+do
+	local function vmess(id, extra) local n = node("Xray", { protocol = "vmess", uuid = "u", remarks = id:upper() }); for k, v in pairs(extra or {}) do n[k] = v end return n end
+	local sections = { ["@global[0]"] = { [".type"] = "global", node = "s", socks_enabled = "1" }, a = vmess("a"), bad = vmess("bad", { uuid = "", remarks = "<b>" }), c = vmess("c", { chain_proxy = "1", preproxy_node = "gone" }),
+		g = { type = "Xray", protocol = "_balancing", remarks = "G", balancing_node = { "bad" } }, e = { type = "Xray", protocol = "_iface", remarks = "E" },
+		s = { type = "Xray", protocol = "_shunt", remarks = "S", default_node = "a", R1 = "bad", R2 = "c", R3 = "a", R3_proxy_tag = "e", R4 = "g", R4_proxy_tag = "a", R5 = "bad", R6 = "_blackhole" },
+		S1 = socks("1081", { node = "g" }), S2 = socks("1082", { node = "a" }), S3 = socks("1083", { node = "bad", enable_autoswitch = "1" }),
+		acl1 = { [".type"] = "acl_rule", mode = "1", node = "e" }, acl2 = { [".type"] = "acl_rule", mode = "1", node = "e", use_global_config = "1" }, acl3 = { [".type"] = "acl_rule", mode = "0", node = "e" }, acl4 = { [".type"] = "acl_rule", mode = "1", node = "a" } }
+	for i = 1, 6 do sections["R" .. i] = { [".type"] = "shunt_rules", remarks = "r" .. i } end
+	H.load(sections)
+	local function reasons(o, id) return table.concat(o:get_blocked(id), "|") end
+	local BAD, NO_FRONT, NO_IFACE = "Node [<b>] is blocked: its settings are incomplete or invalid: uuid", "Node [C] is blocked: its proxy chain lacks a preproxy node: ?gone -> C", "Node [E] is blocked: no network interface is set."
+	local NO_MEMBER = "Load balancing node [G] is blocked: it has no available child nodes."
+	local RULE = "Shunt rule [r4] is blocked: it has a preproxy node, but the target is a group or network interface node, which cannot be used after other nodes"
+	local main = whole_page("global")
+	eq("主节点是分流节点时列出全部规则的原因，相同的只列一次", reasons(main["@global[0]"].node, "@global[0]"), table.concat({ BAD, NO_FRONT, NO_IFACE, RULE }, "|"))
+	eq("Socks 服务的节点", reasons(main.socks.node, "S1") .. "/" .. reasons(main.socks.node, "S2") .. "/" .. reasons(main.socks.node, "S3"), NO_MEMBER .. "//" .. BAD)
+	eq("Socks 服务设置页", reasons(whole_page("socks_config", "S1").S1.node, "S1"), NO_MEMBER)
+	eq("访问控制设置页", reasons(whole_page("acl_config", "acl1").acl1.node, "acl1") .. "/" .. reasons(whole_page("acl_config", "acl4").acl4.node, "acl4"), NO_IFACE .. "/")
+	local target, rows = shunt_page("s"), {}
+	for i = 1, 7 do rows[i] = reasons(target, i) end
+	eq("分流页各行；目标不能接前置的由页面脚本说明", table.concat(rows, "/"), table.concat({ BAD, NO_FRONT, NO_IFACE, "", BAD, "", "" }, "/"))
+
+	-- 访问控制列表直接写成 HTML
+	local acl = whole_page("acl").acl_rule.mode
+	eq("访问控制列表", acl:cfgvalue("acl1"), 'Proxy<br /><font color="red">' .. NO_IFACE .. "</font>")
+	eq("  使用全局配置、不代理、没有阻断的不显示", acl:cfgvalue("acl2") .. "|" .. acl:cfgvalue("acl3") .. "|" .. acl:cfgvalue("acl4"), "Proxy|No Proxy|Proxy")
+	api.uci_set_c("acl1", "node", "bad")
+	eq("  名称已转义", whole_page("acl").acl_rule.mode:cfgvalue("acl1"):find("Node [&lt;b>]", 1, true) ~= nil, true)
+
+	-- 切换节点预览时说明的是预览的节点，不是已保存的
+	api.uci_set_c("@global[0]", "node", "a")
+	eq("预览分流节点", reasons(whole_page("global", nil, { pw_node = "s" })["@global[0]"].node, "@global[0]"), table.concat({ BAD, NO_FRONT, NO_IFACE, RULE }, "|"))
+	eq("  没有预览时", reasons(whole_page("global")["@global[0]"].node, "@global[0]"), "")
+
+	-- 主节点是 Socks 服务：没有启用时说明这一点；启用时看它使用的节点；会自动切换的不只使用一个节点，不作判断
+	local function main_of(id) api.uci_set_c("@global[0]", "node", id); return reasons(whole_page("global")["@global[0]"].node, "@global[0]") end
+	eq("主节点是 Socks 服务", main_of("S1") .. "/" .. main_of("S2") .. "/" .. main_of("S3"), NO_MEMBER .. "//")
+	api.uci_set_c("S1", "enabled", "0")
+	eq("  已停用", main_of("S1"), "Socks service [1081] is not enabled, so the traffic that uses it is blocked.")
+
+	-- 带有链式设置的节点删除后，引用会保留并阻断；没有记录的照官方行为处理，只显示已删除
+	api.save_lost_node("@global[0]", "node", { [".name"] = "old", remarks = "Old" })
+	eq("主节点已删除", main_of("old") .. "/" .. main_of("other"), "Node [Old] is blocked: it no longer exists./")
+	api.uci_set_c("s", "default_node", "old")
+	eq("分流节点用到链式节点，默认节点已删除", reasons(shunt_page("s"), 7), "Node [old] is blocked: it no longer exists.")
+	for _, option in ipairs({ "R2", "R3_proxy_tag", "R4_proxy_tag" }) do api.uci_del_c("s", option) end
+	eq("  没有用到链式节点时照官方行为处理", reasons(shunt_page("s"), 7), "")
+
+	-- 节点多时不能逐个读取：每读取一次就是一次 ubus 调用
+	local check, count, get, foreach = api.get_blocked_checker(), 0, api.uci_get_c, api.uci_foreach_c
+	api.uci_get_c, api.uci_foreach_c = function(...) count = count + 1; return get(...) end, function(...) count = count + 1; return foreach(...) end
+	for _, id in ipairs({ "a", "bad", "c", "g", "e" }) do check({ [".name"] = id, [".type"] = "nodes" }) end
+	api.uci_get_c, api.uci_foreach_c = get, foreach
+	eq("检查多个节点时只读取一次设置", count, 2)
+
+	-- 只是提示，出错时显示错误，不能让页面打不开
+	local chain_front = api.chain.front_id
+	api.chain.front_id = function() error("oops", 0) end
+	eq("检查出错时显示错误", table.concat(api.get_blocked_checker()(api.uci_get_c("a")), "|"), "oops")
+	api.chain.front_id = chain_front
+	eq("  之后照常读取设置", api.get_blocked_checker()(api.uci_get_c("a"))[1], nil)
 end
 
 -- 负载均衡条目指向不存在的节点时允许保存其他设置；可以直接填写的地址照原样显示
@@ -860,11 +938,12 @@ do
 	local file = assert(io.open("luci-app-passwall/luasrc/passwall/api.lua"))
 	local source = file:read("*a"); file:close()
 	bad, count = {}, 0
-	for _, name in ipairs({ "get_rule_blocked", "get_server_blocked", "is_hop_blocked" }) do
-		for text in source:match("\nfunction " .. name .. "%b()(.-)\nend\n"):gmatch('translatef?%("(.-)"[,)]') do count = count + 1; check_text(name, text) end
+	for _, name in ipairs({ "get_rule_blocked", "get_server_blocked", "get_server_user_error", "get_hop_blocked", "get_socks_blocked" }) do
+		local body = source:match("\nfunction " .. name .. "%b()(.-)\nend\n") or source:match("\nlocal function " .. name .. "%b()(.-)\nend\n")
+		for text in body:gmatch('translatef?%("(.-)"[,)]') do count = count + 1; check_text(name, text) end
 	end
 	eq("阻断原因的译文", table.concat(bad, "\n"), "")
-	eq("  检查到的原因数量", count, 13)
+	eq("  检查到的原因数量", count, 16)
 end
 
 -- 界面文字都有译文

@@ -27,20 +27,32 @@ if not o1 then
 	end
 end
 
-local desc = translate("Traffic goes through the preproxy node first, then this node. A preproxy node can have its own preproxy node, with no limit on depth.")
+local description = translate("Traffic goes through the preproxy node first, then this node. A preproxy node can have its own preproxy node, with no limit on depth.")
 	.. "<br>" .. translate("If the preproxy node does not support UDP, nodes based on UDP such as Hysteria2 and WireGuard cannot be used after it.")
 local current = m:get(node_id) or {}
 -- 已保存的前置与 Realms 组合（会被阻断），这样的节点要允许保存其他设置
 local realms_front = current.type == s.type_name and current.hysteria2_realms == "1" and current.chain_proxy == "1" and current.preproxy_node
 o1.is_used = function(self, section) return m:get(section, "chain_proxy") == "1" end
-if api.chain.front_id(current) then
-	local ok, err, ids = api.check_chain(current)
-	desc = desc .. "<br>" .. translate("Saved path") .. ": <b>" .. api.pcdata(api.get_chain_text(ids)) .. "</b>"
-	if not ok then
-		desc = desc .. ' <font color="red">' .. translate(err == "loop" and "Loop, blocked" or "Missing node, blocked") .. "</font>"
+
+-- 已保存的路径。保存后在同一次请求里就会重新显示，所以到显示时才计算
+local render = o1.render
+o1.render = function(self, ...)
+	self.description = description
+	local node = m:get(node_id) or {}
+	if api.chain.front_id(node) then
+		local ok, err, ids = api.check_chain(node)
+		self.description = description .. "<br>" .. translate("Saved path") .. ": <b>" .. api.pcdata(api.get_chain_text(ids)) .. "</b>"
+		if not ok then
+			self.description = self.description .. ' <font color="red">' .. translate(err == "loop" and "Loop, blocked" or "Missing node, blocked") .. "</font>"
+		else
+			-- 路径完整，但其中有节点不能使用
+			for _, reason in ipairs(m:get_blocked(node)) do
+				self.description = self.description .. '<br><font color="red">' .. api.pcdata(reason) .. "</font>"
+			end
+		end
 	end
+	return render(self, ...)
 end
-o1.description = desc
 
 local validate = o1.validate
 o1.validate = function(self, value, section)

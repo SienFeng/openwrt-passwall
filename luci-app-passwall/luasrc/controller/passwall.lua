@@ -829,6 +829,12 @@ function get_node()
 		end)
 		for i = 1, #default_nodes do result[#result + 1] = default_nodes[i] end
 		for i = 1, #other_nodes do result[#result + 1] = other_nodes[i] end
+		-- 流量会被阻断的原因
+		local get_blocked = api.get_blocked_checker(result)
+		for _, t in ipairs(result) do
+			local reasons = get_blocked(t)
+			if #reasons > 0 then t.blocked = reasons end
+		end
 	end
 	http_write_json(result)
 end

@@ -205,6 +205,7 @@ o = s:taboption("Main", ListValue, "node", "<a style='color: red'>" .. translate
 o.group = {}
 o:depends({ _hide_node_option = false, use_global_config = false })
 o.template = m:template_path("/cbi/nodes_listvalue")
+m:show_blocked(o)
 o.is_used = function(self, section)
 	return m:get(section, "mode") == "1" and m:get(section, "use_global_config") ~= "1"
 end

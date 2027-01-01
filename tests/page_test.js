@@ -1,5 +1,5 @@
 // 用法：在仓库根目录执行 node tests/page_test.js
-// 取出页面上真实的脚本，用替身控件执行，检查分享链接的导入导出和选择面板的位置
+// 取出页面上真实的脚本，用替身控件执行，检查分享链接的导入导出、选择面板的位置和分流页的前置
 const fs = require("fs");
 const vm = require("vm");
 const SRC = process.env.PASSWALL_SRC || "luci-app-passwall/luasrc";
@@ -175,6 +175,80 @@ const high = { width: 1200, height: 900 }, many = { width: 300, height: 2000 }, 
 eq("下面放得下时放在控件下面", place(high, { left: 100, top: 100, width: 200 }, few).top, 132);
 eq("下面放不下时放到控件上面", place(high, { left: 100, top: 800, width: 200 }, few).bottom, 798);
 eq("候选很多时最高只到上限", place(high, { left: 100, top: 100, width: 200 }, many).height, 550);
+
+// 分流页：目标不能接前置时不再提供前置，已有的前置照常显示并提示会断开，绝不清掉；阻断的原因只说明已保存的设置
+function shunt_page(rows, no_front_ids) {
+	const elements = {}, ready = [];
+	function element(id, value = "") {
+		const classes = new Set(), listeners = [];
+		return elements[id] = { value, style: {}, listeners,
+			classList: { toggle: (name, on) => on ? classes.add(name) : classes.delete(name), add: name => classes.add(name), remove: name => classes.delete(name) },
+			addEventListener: (type, listener) => { if (type === "change") listeners.push(listener); },
+			closest: () => ({ appendChild: child => { elements[child.id] = child; } }),
+			get visible() { return !classes.has("shunt_hidden") && this.style.display !== "none"; } };
+	}
+	const env = {
+		window: { lv_dropdown_data: {} }, lv_registerAdaptive() {}, lv_ellipsisByWidth: (_, text) => text, waitForElement() {},
+		document: { getElementById: id => elements[id] || null, querySelector: () => null, addEventListener: (_, listener) => ready.push(listener),
+			createElement: () => { const item = element("new"); delete elements.new; return item; } }
+	};
+	vm.createContext(env);
+	const read = file => { const text = fs.readFileSync(VIEW + file, "utf8"); return text.slice(text.lastIndexOf("//<![CDATA["), text.lastIndexOf("//]]>")); };
+	const selector = read("cbi/nodes_listvalue.htm");
+	rows.forEach((row, index) => {
+		for (const [option, value] of [["_node", row.node], ["_proxy_tag", row.front]]) {
+			const cbid = `cbid.table.${index + 1}.${option}`;
+			element(cbid, value);
+			for (const part of ["main", "panel", "display", "label", "search", "list"]) element(cbid + "." + part);
+			if (row.blocked && option === "_node") element(cbid + ".blocked");
+			vm.runInContext(selector.replace(/<%=cbid%>/g, cbid), env);
+		}
+	});
+	vm.runInContext(read("include/shunt_options.htm").replace("<%=self.no_front_ids%>", JSON.stringify(no_front_ids))
+		.replace(/<%=api\.to_js\(translate\("(.*?)"\)\)%>/g, (_, text) => JSON.stringify(text)).replace(/<%.*?%>/gs, ""), env);
+	element("cbi--"); // 规则表；模板里的配置名和节类型都已去掉
+	ready.forEach(listener => listener());
+	return {
+		// 与选择框相同：先改值，再从隐藏的 select 往上触发 change
+		select(row, option, value) {
+			const cbid = `cbid.table.${row}.${option}`;
+			elements[cbid].value = value;
+			for (const item of [elements[cbid], elements[cbid + ".main"]]) item.listeners.forEach(listener => listener());
+		},
+		// 依次是能否选择前置、前置的值、是否提示会断开、是否显示阻断的原因
+		state(row) {
+			const id = `cbid.table.${row}.`;
+			return [elements[id + "_proxy_tag.main"].visible, elements[id + "_proxy_tag"].value, !!elements[id + "_proxy_tag.tip"]?.visible, !!elements[id + "_node.blocked"]?.visible];
+		}
+	};
+}
+{
+	const page = shunt_page([{ node: "n1", front: "" }, { node: "S1", front: "" }, { node: "S1", front: "n2" }, { node: "_direct", front: "" }, { node: "n1", front: "n2", blocked: true }], { S1: true, g1: true });
+	eq("目标是普通节点时可以选前置", page.state(1), [true, "", false, false]);
+	eq("目标是 Socks 服务时不提供前置", page.state(2), [false, "", false, false]);
+	eq("已保存的前置照常显示，并提示会断开", page.state(3), [true, "n2", true, false]);
+	eq("直连时不提供前置", page.state(4), [false, "", false, false]);
+	page.select(1, "_node", "g1");
+	eq("目标改为分组后不再提供前置", page.state(1), [false, "", false, false]);
+	page.select(1, "_node", "n1");
+	page.select(1, "_proxy_tag", "S1");
+	eq("前置可以是 Socks 服务", page.state(1), [true, "S1", false, false]);
+	page.select(1, "_node", "S1");
+	eq("选了前置再改为不能接前置的目标时提示，不清掉前置", page.state(1), [true, "S1", true, false]);
+	page.select(3, "_node", "n1");
+	eq("目标改回普通节点后不再提示", page.state(3), [true, "n2", false, false]);
+	page.select(3, "_node", "S1");
+	page.select(3, "_proxy_tag", "");
+	eq("关闭前置后不再提示，也不再提供前置", page.state(3), [false, "", false, false]);
+
+	eq("显示已保存的规则被阻断的原因", page.state(5)[3], true);
+	for (const [option, other, saved] of [["_node", "n3", "n1"], ["_proxy_tag", "", "n2"]]) {
+		page.select(5, option, other);
+		eq(`改动 ${option} 后不再显示`, page.state(5)[3], false);
+		page.select(5, option, saved);
+		eq("  改回来后照常显示", page.state(5)[3], true);
+	}
+}
 
 console.log(`page_test: ${total} 项，失败 ${failed}`);
 process.exit(failed ? 1 : 0);

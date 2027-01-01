@@ -1864,6 +1864,19 @@ function set_default_cbi()
 		function Map.foreach(self, stype, func)
 			self.uci:foreach(self.config, stype, func)
 		end
+		-- 流量会被阻断的原因，见 get_blocked_checker。保存之后、显示时才能调用，一次请求只读取一次设置
+		function Map.get_blocked(self, section, option)
+			self.blocked_checker = self.blocked_checker or get_blocked_checker()
+			return self.blocked_checker(section, option)
+		end
+		-- 在节点选择框下方说明所选节点的流量为什么会被阻断
+		function Map.show_blocked(self, field)
+			function field.get_blocked(field, section)
+				local saved = self:get(section) or {}
+				saved[field.option] = field:cfgvalue(section) -- 切换节点预览时还没有保存
+				return self:get_blocked(saved, field.option)
+			end
+		end
 		function Map.template_path(self, template)
 			return appname .. template
 		end
@@ -2394,8 +2407,12 @@ function match_node_rule(name, rule)
 	return false
 end
 
+-- 正在为页面查找阻断原因时使用，见 get_blocked_checker。其中的 sections 是预先读出的全部节点和 Socks 服务，不能修改
+local checking
+
 local function get_chain_section(id)
 	if not id or id == "" then return nil end
+	if checking then return checking.sections[id] end
 	local section = uci_get_c(id)
 	if type(section) ~= "table" then return nil end
 	return (section[".type"] == "nodes" or section[".type"] == "socks") and section or nil
@@ -2811,21 +2828,27 @@ function get_chain_dns()
 	return dns
 end
 
--- Socks 服务由单独的进程运行。作目标或前置时，没有启用，或流量又会回到 node_id（当前进程使用的节点）而原地打转，都写日志并返回 true
-function is_socks_blocked(id, node_id)
+-- 流量经过 id 之后可能去往的节点。会绕回来的节点不会被批量添加，不必查找
+local function get_next_ids(id)
+	local section = get_chain_section(id)
+	return section and chain.next_ids(section, function(e) return get_alternatives(e, function() return {} end) end) or {}
+end
+
+-- Socks 服务由单独的进程运行。作目标或前置时，没有启用，或流量又会回到 node_id（当前进程使用的节点）而原地打转，都返回原因
+local function get_socks_blocked(id, node_id)
 	local s = get_chain_section(id)
 	if uci_get_c("@global[0]", "socks_enabled") ~= "1" or s.enabled ~= "1" then
-		log(2, i18n.translatef("Socks service [%s] is not enabled, so the traffic that uses it is blocked.", s.port or id))
-		return true
+		return i18n.translatef("Socks service [%s] is not enabled, so the traffic that uses it is blocked.", s.port or id)
 	end
-	-- 会绕回来的节点不会被批量添加，不必查找
-	local ids = chain.find_cycle(id, node_id, function(next_id)
-		local section = get_chain_section(next_id)
-		return section and chain.next_ids(section, function(e) return get_alternatives(e, function() return {} end) end) or {}
-	end)
-	if not ids then return false end
-	log(2, i18n.translatef("Node [%s] is blocked: its proxy chain forms a loop: %s", "Socks:" .. (s.port or id), get_chain_text(ids)))
-	return true
+	local ids = chain.find_cycle(id, node_id, get_next_ids)
+	return ids and i18n.translatef("Node [%s] is blocked: its proxy chain forms a loop: %s", "Socks:" .. (s.port or id), get_chain_text(ids)) or nil
+end
+
+-- 生成配置时使用：被阻断时写日志并返回 true
+function is_socks_blocked(id, node_id)
+	local reason = get_socks_blocked(id, node_id)
+	if reason then log(2, reason) end
+	return reason ~= nil
 end
 
 -- 校验节点的完整链路。node 可以是改写过的副本（例如带上尚未保存的前置）；front 为规则级前置。
@@ -2914,9 +2937,9 @@ local function has_string(t, text)
 	return false
 end
 
--- 节点要接在上一跳之后，但它自带的设置会绕开上一跳，或缺少连接所需的信息时，写日志并返回 true。
+-- 节点要接在上一跳之后，但它自带的设置会绕开上一跳，或缺少连接所需的信息时，返回原因。
 -- relayed：经本地转发口连接，转发口只能承接节点的一个地址
-function is_hop_blocked(node, relayed)
+local function get_hop_blocked(node, relayed)
 	local is_xray = node.type == "Xray"
 	local extra = is_xray and node.transport == "xhttp" and parse_xhttp_extra(node) or {}
 	local reason
@@ -2929,9 +2952,14 @@ function is_hop_blocked(node, relayed)
 	elseif relayed and not (node.address and chain.relay_port(node)) then
 		reason = i18n.translate("the server address or port is missing or invalid")
 	end
-	if not reason then return false end
-	log(2, i18n.translatef("Node [%s] cannot be used after other nodes and is blocked: %s", node.remarks or node[".name"], reason))
-	return true
+	return reason and i18n.translatef("Node [%s] cannot be used after other nodes and is blocked: %s", node.remarks or node[".name"], reason) or nil
+end
+
+-- 生成配置时使用：被阻断时写日志并返回 true
+function is_hop_blocked(node, relayed)
+	local reason = get_hop_blocked(node, relayed)
+	if reason then log(2, reason) end
+	return reason ~= nil
 end
 
 local normal_nodes = {}
@@ -3000,6 +3028,212 @@ function get_batch_nodes(node)
 		end
 	end
 	return nodes, skipped
+end
+
+-- 供页面显示流量会被阻断的原因。这里不生成配置，也不写日志；判断的顺序和文字与两种核心的 gen_outbound_get_tag 一致，
+-- tests/combination_test.lua 用真实的生成器逐一核对
+local NO_MEMBER = {
+	_balancing = "Load balancing node [%s] is blocked: it has no available child nodes.",
+	_urltest = "URLTest node [%s] is blocked: it has no available child nodes."
+}
+local check_node
+
+-- 接在其他节点之后的节点：core 实际使用的设置，以及是否要经本地转发口交给另一个进程
+local function get_hop(node, core)
+	node = clone(node)
+	return node, not chain.is_native(node, core)
+end
+
+-- 核心不接受的设置。经转发口连接时由另一个进程检查，它看到的是本机的地址和一个端口
+local function check_settings(node, relayed)
+	if node.type ~= "Xray" and node.type ~= "sing-box" and node.type ~= "Socks" then return nil end
+	if relayed then
+		node = clone(node)
+		node.address, node.port, node.hysteria_hop, node.hysteria2_hop = "127.0.0.1", tostring(chain.relay_port(node)), nil, nil
+	end
+	local _, invalid = pcall(require("luci.passwall.node_check").get_invalid, node, node.type)
+	if not invalid then return nil end
+	return i18n.translatef("Node [%s] is blocked: its settings are incomplete or invalid: %s", node.remarks or node[".name"], tostring(invalid)), relayed
+end
+
+local function check_front(front_id, core, root)
+	local front = get_chain_section(front_id)
+	if front.protocol ~= "_shunt" then
+		local reason, nested = check_node(front_id, core, nil, true, root)
+		-- 同一核心的分组没有可用的成员时，由使用它的一方说明
+		if not reason or nested or not NO_MEMBER[front.protocol or ""] or front.type ~= core then return reason, nested end
+	end
+	return i18n.translatef("Preproxy node [%s] is blocked: it has no available outbound.", front.remarks or front_id)
+end
+
+local function check_landing(node, core)
+	local to_node, message = get_chain_section(node.to_node), nil
+	if not to_node then
+		message = "Node [%s] is blocked: its landing node [%s] no longer exists."
+	elseif to_node[".type"] == "socks" then
+		message = "Node [%s] is blocked: its landing node [%s] is a Socks service."
+	elseif (to_node.protocol or ""):find("^_") then
+		message = "Node [%s] is blocked: its landing node [%s] is a group or network interface node."
+	end
+	if message then
+		to_node = to_node or get_lost_node(node, "to_node") or {}
+		local name = to_node[".type"] == "socks" and "socks[" .. (to_node.port or "") .. "]" or to_node.remarks or node.to_node
+		return i18n.translatef(message, node.remarks or node[".name"], name)
+	end
+	local relayed
+	to_node, relayed = get_hop(to_node, core)
+	local reason = get_hop_blocked(to_node, relayed)
+	if reason then return reason end
+	return check_settings(to_node, relayed)
+end
+
+local function find_reason(id, core, front_id, as_front, root)
+	local node = get_chain_section(id)
+	if not node then return nil end -- 页面上的名称已经说明它不存在
+	if node[".type"] == "socks" then
+		-- 服务的流量不会绕回它自己时，结果与 root 无关
+		if next((chain.find_loops(id, get_next_ids(id), get_next_ids))) then checking.by_root = true end
+		return get_socks_blocked(id, root)
+	end
+
+	local name, protocol, in_other = node.remarks or id, node.protocol or "", false
+	if node.type == "Xray" or node.type == "sing-box" then
+		-- 没有规则级前置时，节点的全部设置都由它自己的核心处理；网卡节点不另起进程
+		if not core or node.type ~= core and not front_id and protocol ~= "_iface" then in_other, core, root = core ~= nil, node.type, id end
+	elseif not core then
+		-- 由自己的程序直接运行；带前置时由核心串联，与 utils.sh 的 get_chain_core 一致
+		if not chain.front_id(node) then return nil end
+		checking.core = checking.core or finded_com("sing-box") and "sing-box" or "Xray"
+		core = checking.core
+	end
+
+	-- 当前核心就能发现的原因优先，只有另起的进程才会发现的先记下
+	local reason, later
+	local function pick(found, nested)
+		if not nested then return found end
+		later = later or found
+	end
+
+	if NO_MEMBER[protocol] then
+		local ids = node.node_add_mode == "batch" and get_batch_nodes(node) or node[protocol == "_balancing" and "balancing_node" or "urltest_node"]
+		local is_usable, member_reason = false, nil
+		for _, member_id in ipairs(type(ids) == "table" and ids or {}) do
+			local found, nested = check_node(member_id, core, nil, nil, root)
+			if not found and get_chain_section(member_id) then
+				is_usable = true
+				break
+			end
+			if nested then member_reason = member_reason or found end
+		end
+		if not is_usable then
+			if not member_reason then return i18n.translatef(NO_MEMBER[protocol], name), in_other end
+			-- 成员都连接失败时改用后备；后面还要接其他节点时不使用直连后备
+			local fallback = node.fallback_node or ""
+			if fallback == "_direct" then is_usable = not as_front and not has_landing(node) end
+			if get_chain_section(fallback) then is_usable = not check_node(fallback, core, nil, nil, root) end
+			if not is_usable then later = member_reason end
+		end
+	elseif protocol == "_iface" then
+		if (node.iface or "") == "" then reason = i18n.translatef("Node [%s] is blocked: no network interface is set.", name) end
+	elseif protocol:find("^_") then
+		-- 分流节点只有单独的进程才能使用
+		if not in_other then reason = i18n.translatef("Node [%s] is blocked: it has no available outbound.", name) end
+	else
+		local front, relayed = front_id or chain.front_id(node), false
+		if front then
+			-- 前置的缺失和循环由使用它的核心查出，即使节点由另一个进程运行
+			local ok, err, ids = check_chain(node, front_id)
+			if not ok then
+				return i18n.translatef(err == "loop" and "Node [%s] is blocked: its proxy chain forms a loop: %s" or "Node [%s] is blocked: its proxy chain lacks a preproxy node: %s",
+					name, get_chain_text(ids))
+			end
+			if front_id then node, relayed = get_hop(node, core) else relayed = chain.is_external(node) end
+			reason = get_hop_blocked(node, relayed) or pick(check_front(front, core, root))
+		end
+		reason = reason or pick(check_settings(node, relayed))
+	end
+	if not reason and not as_front and has_landing(node) then reason = pick(check_landing(node, core)) end
+	return reason or later, in_other or not reason and later ~= nil
+end
+
+-- 返回节点 id 会被阻断的原因。第二个返回值表示只有另起的进程才会发现，当前核心仍会使用这个节点。
+-- core：使用它的核心，直接使用时为空；front_id：规则级前置；as_front：后面还要接其他节点；root：当前进程使用的节点
+function check_node(id, core, front_id, as_front, root)
+	local reasons = checking.reasons
+	local key = table.concat({ id, core or "", front_id or "", as_front and "1" or "" }, "|")
+	local result = reasons[key] or reasons[key .. "|" .. root]
+	if not result then
+		-- 分组的成员都不可用才会检查后备，后备又指回它时同样不可用
+		reasons[key] = { "" }
+		local by_root = checking.by_root
+		checking.by_root = false
+		local reason, nested = find_reason(id, core, front_id, as_front, root)
+		result = { reason, nested, checking.by_root }
+		reasons[key] = nil
+		reasons[checking.by_root and key .. "|" .. root or key] = result
+		checking.by_root = by_root
+	end
+	checking.by_root = checking.by_root or result[3]
+	return result[1], result[2]
+end
+
+-- 分流规则的流量会被阻断的原因。option：规则名或 default_node
+local function check_rule(node, option)
+	local id, reason = node[option], get_rule_blocked(node, option)
+	if reason then
+		return i18n.translatef("Shunt rule [%s] is blocked: %s", option == "default_node" and i18n.translate("Default") or uci_get_c(option, "remarks") or option, reason)
+	end
+	if not id or id:find("^_") then return nil end
+	if option == "default_node" and not get_chain_section(id) then
+		-- 没有用到链式节点时照官方行为处理
+		return has_chain({ { node = node[".name"] } }) and i18n.translatef("Node [%s] is blocked: it no longer exists.", id) or nil
+	end
+	return (check_node(id, node.type, get_rule_front(node, option), nil, node[".name"]))
+end
+
+local function list_reasons(section, option)
+	local reasons, seen = {}, {}
+	local function add(reason)
+		if reason and not seen[reason] then seen[reason], reasons[#reasons + 1] = true, reason end
+	end
+	if section.protocol == "_shunt" then
+		local options = option and { option } or get_shunt_rules(section)
+		if not option then options[#options + 1] = "default_node" end
+		for _, name in ipairs(options) do add(check_rule(section, name)) end
+	elseif option then
+		local node = get_chain_section(section[option])
+		if node then return list_reasons(node) end
+		local lost = get_lost_node(section, option)
+		if lost then add(i18n.translatef("Node [%s] is blocked: it no longer exists.", lost.remarks or section[option])) end
+	elseif section[".type"] == "socks" then
+		add(get_socks_blocked(section[".name"]))
+		-- 会自动切换的服务不只使用选定的节点
+		if not reasons[1] and section.enable_autoswitch ~= "1" then return list_reasons(section, "node") end
+	else
+		add((check_node(section[".name"], nil, nil, nil, section[".name"])))
+	end
+	return reasons
+end
+
+-- 返回查找函数 check(section, option)，列出流量会被阻断的原因，没有时是空表。
+-- section：节点或 Socks 服务，分流节点列出正在使用的全部规则；提供 option 时只看这个选项引用的节点，例如 node、分流规则名、default_node。
+-- 每读取一次配置就是一次 ubus 调用，节点多时很慢，因此第一次查找时读出全部节点和 Socks 服务，之后都从中取用。
+-- nodes：全部节点的列表，调用方已经读出时传入
+function get_blocked_checker(nodes)
+	local state
+	return function(section, option)
+		if not state then
+			state = { sections = {}, reasons = {} }
+			local function add(s) state.sections[s[".name"]] = s end
+			if nodes then for _, s in ipairs(nodes) do add(s) end else uci_foreach_c("nodes", add) end
+			uci_foreach_c("socks", add)
+		end
+		checking = state
+		local ok, result = pcall(list_reasons, section, option)
+		checking = nil
+		-- 这里只是提示，出错时显示错误，不能让整个页面打不开
+		return ok and result or { tostring(result) }
+	end
 end
 
 function get_socks_backup_nodes(id)

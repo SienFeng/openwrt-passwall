@@ -205,6 +205,13 @@ end
 _node.get_saved = function(self, section)
 	return m:get(current_node_id), shunt_rules[section]["_node_option"]
 end
+-- 这条规则的流量被阻断的原因
+_node.get_blocked = function(self, section)
+	local node, option = m:get(current_node_id), shunt_rules[section]["_node_option"]
+	-- 目标不能再接前置的情况由页面脚本说明，改选后会随之更新
+	if no_front_ids[node[option]] and api.get_rule_front(node, option) then return {} end
+	return m:get_blocked(node, option)
+end
 _node.write = function(self, section, value)
 	if skip_rows then return end
 	return m:set(current_node_id, shunt_rules[section]["_node_option"], value)

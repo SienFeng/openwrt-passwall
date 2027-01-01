@@ -112,6 +112,7 @@ o.rmempty = false
 ---- Node
 o = s:taboption("Main", ListValue, "node", "<a style='color: red'>" .. translate("Proxy Node") .. "</a>")
 o.template = m:template_path("/cbi/nodes_listvalue")
+m:show_blocked(o)
 o:value("", translate("Close"))
 o.group = {""}
 
@@ -914,6 +915,7 @@ o.rmempty = false
 
 o = s2:option(ListValue, "node", translate("Socks Node"))
 o.template = m:template_path("/cbi/nodes_listvalue")
+m:show_blocked(o)
 o.group = {}
 
 o = s2:option(DummyValue, "now_node", translate("Current Node"))

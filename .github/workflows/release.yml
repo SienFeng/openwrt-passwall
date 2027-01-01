@@ -34,7 +34,7 @@ jobs:
             { echo "::error::请先把 .github/workflows 的改动合并到 $DEFAULT_BRANCH 分支"; exit 1; }
       - run: sudo apt-get update -q && sudo apt-get install -qy lua5.1
       - run: |
-          for t in chain node_check relay gen ui view controller update subscribe haproxy migrate backup; do lua5.1 tests/${t}_test.lua; done
+          for t in chain node_check relay gen combination ui view controller update subscribe haproxy migrate backup; do lua5.1 tests/${t}_test.lua; done
           for t in shell install acl; do sh tests/${t}_test.sh; done
           node tests/page_test.js
           python3 tests/versions_test.py

@@ -109,6 +109,15 @@ eq("选择的节点已删除", (shown("nodes_listvalue", "gone")), "gone=Deleted
 eq("还没有用到的设置照官方默认", (shown("nodes_listvalue", nil, { is_used = function() return false end })), "n4=fourth")
 local _, page, closable = shown("nodes_listvalue", nil, { keylist = { "", "n2" }, vallist = { "Close", "second" }, group = { "", "B" } })
 eq("有“关闭”选项的照常默认关闭", page:match('title="(.-)"') .. select(2, page:gsub('"key":""', "")), "Close1")
+-- 所选节点的流量会被阻断时，在选择框下面逐条说明原因
+do
+	local _, page = shown("nodes_listvalue", "n1", { get_blocked = function(_, section) return { section, EVIL } end })
+	local reasons = {}
+	for text in (page:match('<div id="cbid%.passwall%.s1%.node%.blocked" class="lv%-blocked">(.-)\n\t</div>') or ""):gmatch("<div>(.-)</div>") do reasons[#reasons + 1] = decode(text) end
+	eq("选择框说明阻断的原因", table.concat(reasons, "|"), "s1|" .. EVIL)
+	escaped("阻断的原因", page)
+	eq("  没有阻断时不显示", select(2, shown("nodes_listvalue", "n1", { get_blocked = function() return {} end })):find('class="lv-blocked"', 1, true), nil)
+end
 for file, variable in pairs({ nodes_listvalue = "lv", nodes_value = "v" }) do
 	local row = { [variable .. "_static_choices"] = true }
 	local first, first_page, cached = shown(file, "gone", row)

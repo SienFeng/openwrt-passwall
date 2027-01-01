@@ -168,7 +168,12 @@ local tab_name = self.tab_name
 						check_fakedns(i, true);
 						check_proxy_tag(i);
 					});
-					document.getElementById("cbid.table." + i + "._proxy_tag.main").addEventListener("change", () => check_proxy_tag(i));
+					const front = document.getElementById("cbid.table." + i + "._proxy_tag"), saved_front = front.value;
+					document.getElementById("cbid.table." + i + "._proxy_tag.main").addEventListener("change", () => {
+						check_proxy_tag(i);
+						// The reasons under the target describe the saved rule, so they no longer apply with another preproxy.
+						document.getElementById("cbid.table." + i + "._node.blocked")?.classList.toggle('shunt_hidden', front.value !== saved_front);
+					});
 					count = i;
 				}
 				const data = window.lv_dropdown_data["cbid.table." + count + "._node"];
