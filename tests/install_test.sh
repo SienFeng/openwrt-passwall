@@ -22,6 +22,7 @@ if [ "\$1" = list-installed ]; then
 	exit 0
 fi
 echo "\$@" >> args
+echo "\$PASSWALL_UPGRADE" >> upgrade
 case "\$*" in *i18n*)
 	[ "\$(cat rc_i18n)" = 0 ] || { echo "Collected errors: language package"; exit \$(cat rc_i18n); }
 	for file; do case "\$file" in *i18n*)
@@ -96,7 +97,7 @@ chmod +x "$T/bin/"*
 sed "s#^ROOT=.*#ROOT=\"$T\"#; s#/tmp/luci-indexcache#$T/tmp/luci-indexcache#g; s#\"/tmp/etc/#\"$T/tmp/etc/#g" "$SRC" > "$T/run.sh"
 # 用法：run <包管理器> [安装包版本] [是否强制]。已装 101，页面选定的版本始终是安装包应有的版本；languages 是一起下载的语言包
 run() {
-	rm -f "$T/args" "$T/started"; mkdir -p "$T/work"; echo 26.12.26-101 > "$T/tmp/etc/passwall_tmp/passwall_version"
+	rm -f "$T/args" "$T/started" "$T/upgrade"; mkdir -p "$T/work"; echo 26.12.26-101 > "$T/tmp/etc/passwall_tmp/passwall_version"
 	case "$1" in apk) ext=apk ;; *) ext=ipk ;; esac
 	for name in luci-app-passwall $(for i in $languages; do echo "luci-i18n-passwall-$i"; done); do [ -e "$T/work/$name.$ext" ] || : > "$T/work/$name.$ext"; done
 	new="${2:-26.12.26-102}"; echo "$new" > "$T/new"; echo "${old:-26.12.26-101}" | tee "$T/installed" "$T/installed_zh-cn" > "$T/installed_zh-tw"
@@ -156,7 +157,9 @@ check "apk 重装失败" '{"code":1}' "$(run apk 26.12.26-r101 1)"
 echo 0 > "$T/rc"; old=
 check "opkg 重装同一版本" '{"code":0}' "$(run opkg 26.12.26-101 1)"
 check "  主程序和语言包都重装" "2" "$(grep -c -- '--force-reinstall' "$T/args")"
+check "  先卸载再安装，告诉旧版之后会启动新版" "1" "$(head -n 1 "$T/upgrade")"
 check "opkg 强制换成不同的版本" '{"code":0}' "$(run opkg 26.12.26-102 1)"
+check "  升级由 opkg 自己标明" "" "$(head -n 1 "$T/upgrade")"
 check "  不先卸载旧版本，否则缺依赖时插件会丢失" "" "$(grep -- '--force-reinstall' "$T/args")"
 echo zh-cn > "$T/nodep"
 check "opkg 没有装上语言包却返回成功" '{"code":3}' "$(run opkg)"
@@ -181,6 +184,9 @@ check "旧版已被删除时如实返回" '{"code":1}' "$(restored "$all" "$all"
 rm -f "$T/removed"; services
 echo 0 > "$T/rc"
 check "安装成功时由安装包启动" "" "$(restored "$all" "$all" opkg)"
+check "  没有设为开机启动时安装包不启动，原来在运行的在这里启动新版" "passwall" "$(restored "$all" passwall_server opkg)"
+check "  原来没有运行的不启动" "" "$(restored "" "" opkg)"
+rm -f "$T/prerm"; check "  apk 升级时旧版一直在运行，也要换成新版" "passwall" "$(restored "$all" passwall_server apk)"; touch "$T/prerm"
 rm -f "$T/prerm"
 echo 1 > "$T/rc_i18n"
 check "只有语言包失败" '{"code":3}' "$(run opkg)"

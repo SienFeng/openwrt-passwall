@@ -1767,8 +1767,9 @@ flush_include() {
 	echo '#!/bin/sh' >$FWI
 }
 
+# 停止系统防火墙会删除全部规则，再次启动时由它运行的脚本用快照恢复。参数是快照的位置
 gen_include() {
-	local nft_chain_file=$TMP_PATH/PSW_RULE.nft
+	local nft_chain_file=${1:-$TMP_PATH/PSW_RULE.nft}
 	local tmp_file="${nft_chain_file}.$$"
 	nft list table $NFTABLE_NAME > "$tmp_file" && mv -f "$tmp_file" "$nft_chain_file" || {
 		rm -f "$tmp_file"
@@ -1840,7 +1841,7 @@ blackhole() {
 			mkdir -p "$TMP_PATH2"
 			: > "$TMP_PATH2/.blackhole_flush_sets"
 		fi
-		flush_include 2>/dev/null || :
+		gen_include "$TMP_PATH2/.blackhole.nft" 2>/dev/null || flush_include 2>/dev/null || :
 		log_i18n 0 "Switched %s proxy rules to blackhole during reload." "nftables"
 	else
 		# 用到链式节点时保留原来的规则：核心停止后流量同样会中断，新规则加载时一并替换
@@ -1900,6 +1901,8 @@ blackhole)
 	blackhole
 	;;
 remove_blackhole)
+	# 没有加载新规则时，防火墙脚本还会恢复阻断规则，先清空
+	! grep -qF "/.blackhole.nft" "$FWI" 2>/dev/null || flush_include
 	clear_blackhole_nftables
 	;;
 stop)

@@ -3218,3 +3218,9 @@ msgstr "已忽略寫錯的連接埠：%s"
 
 msgid "No mode is set for ACL [%s], so it is not proxied. Open the rule, select a mode and save it."
 msgstr "存取控制【%s】沒有設定模式，按不代理處理。請打開這條規則，選擇模式後儲存。"
+
+msgid "%s firewall rules are incomplete. The system firewall may have restarted while they were loading. Loading them again."
+msgstr "%s 防火牆規則不完整，可能是載入期間系統防火牆重新啟動過，正在重新載入。"
+
+msgid "Failed to load all %s firewall rules."
+msgstr "%s 防火牆規則沒有全部載入。"

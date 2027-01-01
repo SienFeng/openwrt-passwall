@@ -1828,7 +1828,7 @@ remove_blackhole() {
 		log_i18n 0 "Failed to remove the blackhole rules used during reload. Proxied traffic may stay blocked."
 		return 1
 	}
-	rm -f "$TMP_PATH2/.blackhole"
+	rm -f "$TMP_PATH2/.blackhole" "$TMP_PATH2/.blackhole.nft"
 }
 
 # 用到链式节点时启动失败也不停服：规则照常加载，转发端口上没有程序，流量会中断而不是直连
@@ -1838,7 +1838,8 @@ keep_blocked() {
 }
 
 start() {
-	busybox pgrep -f ${TMP_PATH}/bin > /dev/null 2>&1 && {
+	# 用到链式节点时，核心全部启动失败也会留下规则，没有进程也要清理
+	{ busybox pgrep -f ${TMP_PATH}/bin > /dev/null 2>&1 || [ "$(get_cache_var CHAIN_USED)" = "1" ]; } && {
 		logger -t PSW-RESTART "Upgrade or overload residue is detected, and the subprocess is being called to perform complete cleaning..."
 		# 用到链式节点时按重启处理，期间同样要阻断
 		(is_chain_used && PASSWALL_RESTART=1; stop "$1")
@@ -1922,7 +1923,10 @@ start() {
 			return 1
 		}
 	else
-		[ -n "$USE_TABLES" ] && source $APP_PATH/${USE_TABLES}.sh start
+		[ -z "$USE_TABLES" ] || source $APP_PATH/${USE_TABLES}.sh start || {
+			# iptables 规则没有加载完整，重启时的阻断规则仍在；首次启动时没有阻断规则，继续启动
+			[ -f "$TMP_PATH2/.blackhole" ] && keep_blocked && return 1
+		}
 	fi
 	remove_blackhole
 	if [ "$ENABLED_DEFAULT_ACL" = 1 ] || [ "$ENABLED_ACLS" = 1 ]; then

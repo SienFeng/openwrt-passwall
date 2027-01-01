@@ -210,7 +210,8 @@ out() { tr '\n' ';' < "$T/out"; [ ! -f "$mark" ] || printf '标记 %s' "$(cat "$
 : > "$T/out"; guard USE_TABLES= -- stop; check "上次停在停服之后：继续阻断" "iptables.sh blackhole;标记 iptablesend" "$(out)"
 : > "$T/out"; guard -- remove_blackhole; check "新规则加载后删除阻断规则" "iptables.sh remove_blackhole;end" "$(out)"
 echo iptables > "$mark"; : > "$T/out"; guard PASSWALL_RESTART= -- stop; check "单独停服时一并删除" "iptables.sh stop;iptables.sh remove_blackhole;end" "$(out)"
-echo nftables > "$mark"; : > "$T/out"; guard USE_TABLES=nftables -- remove_blackhole; check "nftables 的阻断规则已随新规则替换" "end" "$(out)"
+echo nftables > "$mark"; : > "$mark.nft"; : > "$T/out"; guard USE_TABLES=nftables -- remove_blackhole; check "nftables 的阻断规则已随新规则替换" "end" "$(out)"
+check "  快照一并删除" "no" "$([ -e "$mark.nft" ] || echo no)"
 echo nftables > "$mark"; : > "$T/out"; guard -- remove_blackhole; check "改用 iptables 后删除 nftables 的阻断规则" "nftables.sh remove_blackhole;end" "$(out)"
 echo iptables > "$mark"; echo remove_blackhole > "$T/fail"; : > "$T/out"; guard -- remove_blackhole
 check "没有删掉时写日志，保留记录" "iptables.sh remove_blackhole;LOG Failed to remove the blackhole rules used during reload. Proxied traffic may stay blocked.;标记 iptablesend" "$(out)"
@@ -230,7 +231,17 @@ check "  DNS 失败时停服" "failed dns  ;LOG DNS failed to start. Stopping th
 check "启动：用到链式节点" "ok dns  ;iptables.sh start;end" "$(load CHAIN_USED=1)"
 check "  全局节点失败时仍加载规则" "ok $blocked;ACL_GLOBAL_node=n;ACL_GLOBAL_redir_port=1041;dns 1 1;iptables.sh start;end" "$(load CHAIN_USED=1 g=1)"
 check "  DNS 失败时仍加载规则" "ok dns  ;$blocked;iptables.sh start;end" "$(load CHAIN_USED=1 d=1)"
+# 用真实的 start_global：没有可用的核心，或节点的地址无效
+fn app.sh start_global > "$T/start_global.sh"
+kept="$blocked;ACL_GLOBAL_node=%s;ACL_GLOBAL_redir_port=1041;dns 1 1;iptables.sh start;end"
+for n in h lost; do
+	check "  没有核心：$n" "$(printf "$kept" $n)" "$(load '. "$T/start_global.sh"' CHAIN_USED=1 NODE=$n SINGBOX_BIN= XRAY_BIN= | sed 's/.*LOG Startup/LOG Startup/')"
+done
+check "  地址无效" "$(printf "$kept" x)" "$(load '. "$T/start_global.sh"' 'check_host() { return 1; }' CHAIN_USED=1 NODE=x | sed 's/.*LOG Startup/LOG Startup/')"
 echo iptables > "$mark"; check "  规则加载后才删除阻断规则" "ok dns  ;iptables.sh start;iptables.sh remove_blackhole;end" "$(load CHAIN_USED=1)"
+echo start > "$T/fail"; echo iptables > "$mark"; check "  规则没有加载完整时保留阻断规则" "failed dns  ;iptables.sh start;$blocked;标记 iptablesend" "$(load CHAIN_USED=1)"
+command rm -f "$mark"; check "    首次启动时没有阻断规则，继续启动" "ok dns  ;iptables.sh start;end" "$(load CHAIN_USED=1)"
+check "    没有用到链式节点时与官方一致" "ok dns  ;iptables.sh start;end" "$(load)"; : > "$T/fail"
 check "nftables：没有链式节点且没有启用防泄漏" "ok dns  ;nftables.sh start;end" "$(load USE_TABLES=nftables)"
 check "  启用防泄漏" "ok dns  ;acl;wait;nftables.sh start;end" "$(load USE_TABLES=nftables global_forwarding_reload_blackhole=1 ENABLED_ACLS=1)"
 check "  核心没有就绪时停服" "failed dns  ;wait;LOG Proxy core failed to start. Stopping the service.;stop 0;end" "$(load USE_TABLES=nftables global_forwarding_reload_blackhole=1 w=1)"
@@ -251,9 +262,25 @@ check "nftables 停服" "ok LOG Switched nftables proxy rules to blackhole durin
 check "  没有改成时照旧停服；用到链式节点时保留原规则" "stop;end end" "$(nft_run 0 blackhole_nftables blackhole | cut -d' ' -f2) $(nft_run 1 blackhole_nftables blackhole | cut -d' ' -f2)"
 check "nftables 加载失败" "failed stop;end failed end" "$(nft_run 0 add_firewall_rule start) $(nft_run 1 add_firewall_rule start)"
 check "  没有记下快照" "failed end ok end" "$(nft_run 0 gen_include start) $(nft_run 1 gen_include start)"
+# 停止再启动系统防火墙会删除所有表，由防火墙脚本恢复阻断规则。停服会删除 TMP_PATH，快照要放在别处
+{ for f in flush_include gen_include blackhole; do fn nftables.sh $f; done; echo 'remove() {'; sed -n '/^remove_blackhole)$/,/^	;;$/p' "$APP/nftables.sh" | sed '1d;$d'; echo '}'; } > "$T/nft_include.sh"
+command mkdir -p "$T/state" "$T/cache"
+nft_include() ( # 系统中有没有规则 函数
+	FWI=$T/state/include TMP_PATH=$T/cache TMP_PATH2=$T/state MY_PATH=: NFTABLE_NAME="inet passwall" CHAIN_USED=1 exists=$1; shift
+	. "$T/nft_include.sh"; remove_policy_routes() { :; }; clear_blackhole_nftables() { echo clear; }
+	blackhole_nftables() { :; }
+	nft() { case "$*" in "list table inet passwall") echo blocked ;; "list chain"*) [ "$exists" = 0 ] || echo "jump PSW_DIVERT" ;; *) echo "nft $1 $(command cat "$2")" ;; esac; }
+	"$@"
+)
+echo old > "$T/state/include"; nft_include 1 blackhole; command rm -rf "$T/cache"
+check "nftables 停服后由防火墙脚本恢复阻断规则" "nft -f blocked" "$(nft_include 0 . "$T/state/include")"
+check "  规则还在时不动" "end" "$(nft_include 1 . "$T/state/include")end"
+check "  删除阻断规则时，防火墙脚本也不再恢复" "clear end" "$(nft_include 1 remove) $(nft_include 0 . "$T/state/include")end"
+command mkdir -p "$T/cache"; nft_include 1 gen_include; check "  已改为恢复新规则时不动" "clear nft -f blocked" "$(nft_include 1 remove) $(nft_include 0 . "$T/state/include")"
 
 # iptables 停服：删除规则之前先插入一份只阻断的副本
-{ for f in blackhole_iptables clear_blackhole_iptables; do fn iptables.sh $f; done; } > "$T/ipt.sh"
+{ for f in iptables_batch blackhole_iptables clear_blackhole_iptables flush_include gen_include is_rules_loaded blackhole start stop; do fn iptables.sh $f; done
+	echo 'remove() {'; sed -n '/^remove_blackhole)$/,/^	;;$/p' "$APP/iptables.sh" | sed '1d;$d'; echo '}'; } > "$T/ipt.sh"
 command mkdir "$T/fw"
 printf '#!/bin/sh\ncat "%s/fw/${0##*/}"\n' "$T" > "$T/v4-save"
 printf '#!/bin/sh\n{ echo "${0##*/} $*"; cat; } >> "%s/fw/log"\n' "$T" > "$T/v4-restore"
@@ -395,11 +422,139 @@ EOF
 ipt_run clear_blackhole_iptables > "$T/fw/got"; check "  删除副本" "same" "$(same)"
 cp "$T/fw/psw" "$T/fw/v4-save"; echo 'create psw_lan hash:net family inet' > "$T/fw/sets"
 check "  没有副本时什么也不做" "0" "$(ipt_run clear_blackhole_iptables)"
+
+# 重启期间系统防火墙（fw3）重启会清空所有规则，由防火墙脚本恢复副本
+protected() { # 有副本时 iptables-save 的内容
+	cat <<-'EOF'
+	*nat
+	:PREROUTING ACCEPT [0:0]
+	:OUTPUT ACCEPT [0:0]
+	:PWB - [0:0]
+	:PWB_DNS - [0:0]
+	-A PREROUTING -m comment --comment PWB -m mark --mark 0x50005731 -j RETURN
+	-A PREROUTING -m set --match-set pwb_lan src -j PWB_DNS
+	-A PREROUTING -m comment --comment "!fw3: Custom prerouting rule chain" -j prerouting_rule
+	-A PREROUTING -p tcp -j PWB
+	-A OUTPUT -m comment --comment PWB_DIRECT -m owner --gid-owner 9911 -j RETURN
+	-A PWB -p tcp -m comment --comment "默认" -m set --match-set pwb_gfw dst -j REDIRECT --to-ports 1
+	-A PWB_DNS -p udp -m udp --dport 53 -j REDIRECT --to-ports 1
+	COMMIT
+	*mangle
+	:PREROUTING ACCEPT [0:0]
+	:PWB - [0:0]
+	-A PREROUTING -j PWB
+	-A PREROUTING -j mwan3_hook
+	-A PWB -p udp -j DROP
+	COMMIT
+	EOF
+}
+printf '#!/bin/sh\nipt=%s/v4 ip6t=%s/v6\n. "%s/ipt.sh"\n[ "$1" != restore_iptables ] || iptables_batch "$2" restore "$3"\n' "$T" "$T" "$T" > "$T/restore"; chmod +x "$T/restore"
+include() ( # 函数 参数…，停服时删除规则的动作和防火墙脚本的内容各记一行
+	FWI=$T/fw/include MY_PATH=$T/restore CONFIG=passwall ipt=$T/v4 ip6t=$T/v6 PATH=$T:$PATH; : > "$T/fw/log"
+	. "$T/ipt.sh"; log_i18n() { :; }; del_firewall_rule() { echo "delete $1 $(grep -q ' PWB ' "$FWI" && echo PWB)"; }; "$@"
+)
+fwi() { grep -o 'restore_iptables "[^"]*" *[A-Z]*' "$T/fw/include" | sed 's#"[^"]*/#"#' | tr '\n' ';'; echo end; }
+protected > "$T/fw/v4-save"; echo old > "$T/fw/include"
+check "iptables 停服后由防火墙脚本恢复阻断规则" 'delete 0 PWB;restore_iptables "v4" PWB;end' "$(include blackhole | tr '\n' ';'; fwi)"
+check "  阻断期间不更新地址集合" "" "$(grep update_ "$T/fw/include")"
+cat > "$T/fw/v4-save" <<'EOF'
+*nat
+:PREROUTING ACCEPT [0:0]
+-A PREROUTING -m comment --comment "!fw3: Custom prerouting rule chain" -j prerouting_rule
+-A PREROUTING -i eth0 -j zone_wan_prerouting
+COMMIT
+*mangle
+:PREROUTING ACCEPT [0:0]
+-A PREROUTING -j mwan3_hook
+COMMIT
+EOF
+cat > "$T/fw/batch" <<'EOF'
+*nat
+:PWB - [0:0]
+:PWB_DNS - [0:0]
+-I PREROUTING 1 -m comment --comment PWB -m mark --mark 0x50005731 -j RETURN
+-I PREROUTING 2 -m set --match-set pwb_lan src -j PWB_DNS
+-I PREROUTING 4 -p tcp -j PWB
+-I OUTPUT 1 -m comment --comment PWB_DIRECT -m owner --gid-owner 9911 -j RETURN
+-A PWB -p tcp -m comment --comment "默认" -m set --match-set pwb_gfw dst -j REDIRECT --to-ports 1
+-A PWB_DNS -p udp -m udp --dport 53 -j REDIRECT --to-ports 1
+COMMIT
+*mangle
+:PWB - [0:0]
+-I PREROUTING 1 -j PWB
+-A PWB -p udp -j DROP
+COMMIT
+EOF
+{ echo "v4-restore -w -n --test"; cat "$T/fw/batch"; echo "v4-restore -w -n"; cat "$T/fw/batch"; } > "$T/fw/want"
+: > "$T/fw/log"; ( . "$T/fw/include" ); cp "$T/fw/log" "$T/fw/got"; check "  系统防火墙重启后恢复" "same" "$(same)"
+include remove; check "新规则没有加载、删除阻断规则时，防火墙脚本也不再恢复" "end" "$(fwi)"
+echo 'restore_iptables "/usr/sbin/iptables" PSW <<' > "$T/fw/include"; include remove; check "  已改为恢复新规则时不动" 'restore_iptables "iptables" PSW;end' "$(fwi)"
+# 规则加载期间系统防火墙重启，已经加载的规则会被清空
+cat > "$T/fw/loaded" <<'EOF'
+*filter
+:FORWARD ACCEPT [0:0]
+-A FORWARD -p tcp -m comment --comment PSW_REJECT -m mark --mark 0x58 -j REJECT --reject-with tcp-reset
+COMMIT
+*nat
+:PSW - [0:0]
+COMMIT
+*mangle
+:PSW_DIVERT - [0:0]
+:PSW - [0:0]
+COMMIT
+EOF
+reload() ( # 是否用到链式节点 每次加载后缺少哪张表，ok 为完整…
+	CHAIN_USED=$1; shift; echo "$*" | tr ' ' '\n' > "$T/fw/results"
+	add_firewall_rule() {
+		echo "load${ACL_APP_STARTED:+ again}"
+		sed "/^\*$(sed -n 1p "$T/fw/results")/,/^COMMIT/d" "$T/fw/loaded" > "$T/fw/v4-save"
+		sed -i.bak 1d "$T/fw/results"
+	}
+	ENABLED_DEFAULT_ACL=1 ENABLED_ACLS=0
+	protected > "$T/fw/v4-save"; include gen_include PWB
+	{ include start && echo ok || echo failed; } | sed 's/^delete .*/delete/' | tr '\n' ';'; fwi
+)
+psw='restore_iptables "v4" PSW;end'
+check "iptables 规则加载完整" "load;ok;$psw" "$(reload 1 ok)"
+for table in filter nat mangle; do check "  中途被清空时重新加载：$table" "load;delete;load again;ok;$psw" "$(reload 1 $table ok)"; done
+check "  仍不完整时只留下阻断规则" 'load;delete;load again;delete;failed;restore_iptables "v4" PWB;end' "$(reload 1 nat mangle)"
+check "  系统不支持 REJECT 时照常使用" "load;delete;load again;ok;$psw" "$(reload 1 filter filter)"
+check "  没有用到链式节点时与官方一致" "load;ok;$psw" "$(reload 0 mangle)"
+
 # 阻断期间路由器自身的 DNS 不通，解析节点域名改用直连组
 fn utils.sh get_host_ip > "$T/ip.sh"
 lookup() ( TMP_PATH2=$T IPv4_REGEX='[0-9.]+'; resolveip() { echo "$*"; }; run_as_direct() { echo "direct $*"; }; . "$T/ip.sh"; get_host_ip ipv4 "$1" 1 )
 check "解析节点域名" "192.0.2.9 -4 -t 1 a.example" "$(lookup 192.0.2.9) $(lookup a.example)"
 echo iptables > "$mark"; check "  阻断期间" "direct resolveip -4 -t 1 a.example" "$(lookup a.example)"; command rm -f "$mark"
+
+# opkg 升级时先让旧版停服，装好后再启动新版。用到链式节点时不停服，由新版启动时清理并重启，期间不直连；apk 升级时本来就不停
+INIT=$APP/../../../etc/init.d/passwall
+sed -n '/^# 升级/,/^}/p;/^stop() {/,/^}/p' "$INIT" > "$T/init.sh"
+upgrade() ( # 环境设置…
+	enabled=1 used=true PKG_UPGRADE=1 PASSWALL_UPGRADE= APP_FILE=app; for var; do eval "$var"; done
+	app() { echo "$*"; }; enabled() { [ "$enabled" = 1 ]; }; lua_api() { echo "$used"; }
+	set_lock_wait() { echo lock; }; unset_lock() { echo unlock; }
+	export PKG_UPGRADE PASSWALL_UPGRADE; . "$T/init.sh"; stop | tr '\n' ';'; env | grep '^[A-Z]*_UPGRADE='; echo end
+)
+check "opkg 升级：用到链式节点时不停服，只等正在执行的操作完成" "lock;unlock;end" "$(upgrade)"
+check "  没有用到时与官方一致" "lock;stop ;unlock;end" "$(upgrade used=false)"
+check "  没有设为开机启动时新版不会启动，照常停服" "lock;stop ;unlock;end" "$(upgrade enabled=0)"
+check "  卸载时照常停服" "lock;stop ;unlock;end" "$(upgrade PKG_UPGRADE=0 enabled=0)"
+check "  一键更新重装同一版本时会先卸载，也不停服" "lock;unlock;end" "$(upgrade PKG_UPGRADE=0 enabled=0 PASSWALL_UPGRADE=1)"
+check "  标记不传给启动的后台任务" "" "$(upgrade PASSWALL_UPGRADE=1 | grep =)"
+check "单独停服不受影响" "lock;stop ;unlock;end" "$(upgrade PKG_UPGRADE=)"
+# 新版启动时清理：进程还在，或者只剩规则
+{ echo 'clean() {'; fn app.sh start | sed -n '2,/^	mkdir/p' | sed '$d'; echo '}'; } > "$T/clean.sh"
+clean() ( # 是否有进程 上次启动是否用到链式节点
+	running=$1 cached=$2 TMP_PATH=$T; : > "$T/out"; . "$T/clean.sh"
+	busybox() { [ "$running" = 1 ]; }; get_cache_var() { [ "$1" != CHAIN_USED ] || echo "$cached"; }; logger() { :; }; sleep() { :; }
+	is_chain_used() { [ "$CHAIN" = 1 ]; }; stop() { echo "stop $PASSWALL_RESTART" >> "$T/out"; }
+	PASSWALL_RESTART=; clean; out
+)
+check "启动前没有残留" "end" "$(CHAIN=1 clean 0 0)"
+check "  旧版的进程还在时按重启处理" "stop 1;end" "$(CHAIN=1 clean 1 1)"
+check "  没有进程、规则还在时也要清理" "stop 1;end" "$(CHAIN=1 clean 0 1)"
+check "  没有用到链式节点时照旧" "stop ;end" "$(CHAIN=0 clean 1 0)"
 
 # 服务端：启动、停止、重启排队执行，服务进程不继承锁
 sed -n '/^run_locked() {/,$p' "$APP/../../../etc/init.d/passwall_server" | sed "s#/var/lock#$T/lock#" > "$T/server.sh"
@@ -435,6 +590,11 @@ check "    备份另外保存" "old" "$(lists "$T/mine" old > /dev/null; cat "$R
 check "  恢复后再改回默认列表，不会再次恢复" "default" "$(lists "" old > /dev/null; cp "$T/default" "$R/etc/passwall/rules/direct_host"; . "$T/lists.sh"; cat "$R/etc/passwall/rules/direct_host")"
 md5sum() { [ "$(cat)" = middle ] && echo "641ed67f4d58744da77df846e9f1f2a6  -" || echo "0  -"; }
 echo middle > "$T/middle"; check "  正在用中间版本的默认列表时也恢复" "old" "$(lists "$T/middle" old)"
+
+# 升级后清空缓存，但要留下阻断规则的记录，否则新规则加载后不会删除它们
+( TMP_ETC=$T/etc; command mkdir -p "$TMP_ETC/passwall_tmp/cache"; : > "$TMP_ETC/passwall_tmp/.blackhole"; : > "$TMP_ETC/passwall_tmp/file"
+  sed -n '/^rm .*passwall_tmp/p' "$DEFAULTS" | sed "s#/tmp/etc#$TMP_ETC#" > "$T/cache.sh"; . "$T/cache.sh" )
+check "升级后清空缓存，留下阻断规则的记录" ".blackhole" "$(ls -A "$T/etc/passwall_tmp")"
 
 # 转换旧设置失败时写入日志，只取第一行原因；语言包可能还没有更新，没有译文时用原文
 sed -n '/^if ! error=/,/^fi/p' "$DEFAULTS" | rewrite | sed "s#/tmp/#$R/tmp/#g" > "$T/convert.sh"

@@ -3185,3 +3185,9 @@ msgstr "已忽略写错的端口：%s"
 
 msgid "No mode is set for ACL [%s], so it is not proxied. Open the rule, select a mode and save it."
 msgstr "访问控制【%s】没有设置模式，按不代理处理。请打开这条规则，选择模式后保存。"
+
+msgid "%s firewall rules are incomplete. The system firewall may have restarted while they were loading. Loading them again."
+msgstr "%s 防火墙规则不完整，可能是加载期间系统防火墙重启过，正在重新加载。"
+
+msgid "Failed to load all %s firewall rules."
+msgstr "%s 防火墙规则没有全部加载。"

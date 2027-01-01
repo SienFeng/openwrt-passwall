@@ -40,6 +40,16 @@ boot() {
 	boot_func >/dev/null 2>&1 &
 }
 
+# 升级插件时，安装程序先让旧版停服，装好后才启动新版，期间会直连。用到链式节点时不停服，由新版启动时清理并重启，
+# 与 apk 升级时一样。没有设为开机启动时不会启动新版，照常停服。一键更新重装同一版本时会先卸载，由它设置 PASSWALL_UPGRADE。
+# 这两个变量不能传给启动的后台任务，否则定时停服也会被当作升级
+pkg_upgrade=$PKG_UPGRADE passwall_upgrade=$PASSWALL_UPGRADE
+unset PKG_UPGRADE PASSWALL_UPGRADE
+is_upgrading() {
+	{ [ "$pkg_upgrade" = "1" ] && enabled; } || [ "$passwall_upgrade" = "1" ] || return 1
+	[ "$(lua_api is_chain_used)" = "true" ]
+}
+
 start() {
 	set_lock || { log_i18n 0 "The script is already running, do not run it again. Exit."; return 0; }
 	"$APP_FILE" start "$2" 9>&-
@@ -48,7 +58,7 @@ start() {
 
 stop() {
 	set_lock_wait || { log_i18n 0 "Unable to acquire the stop lock. Exiting."; return 1; }
-	"$APP_FILE" stop "$2" 9>&-
+	is_upgrading || "$APP_FILE" stop "$2" 9>&-
 	unset_lock
 }
 
