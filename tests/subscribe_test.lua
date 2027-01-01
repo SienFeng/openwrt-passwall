@@ -852,7 +852,7 @@ local function start(args, o)
 		writefile = function(path, text) R.files[path] = text; return #text end, stat = function(path) return R.files[path] and "reg" end })
 	replace(api, { is_ip = real.is_ip, is_ipv6 = real.is_ipv6, get_ipv6_full = real.get_ipv6_full, get_ipv6_only = real.get_ipv6_only })
 	replace(api.datatypes, DATATYPES)
-	replace(api, { uci_save_c = commit, uci_save_s = function() commit(); R.server = true end, remove = remove, finded_com = function(name) return "/usr/bin/" .. name end, is_finded = function() return true end,
+	replace(api, { uci_save_c = commit, uci_save_s = function() commit(); R.server = true end, remove = remove, finded_com = function(name) return name ~= o.missing and "/usr/bin/" .. name or nil end, is_finded = function() return true end,
 		get_version = function() return o.version or "26.12.31-1" end, md5_string = function(text) return "md5" .. #text .. text:sub(-40) end, exec_call = function(cmd)
 			local f = io.popen("curl() { for a; do printf '%s\\n' \"$a\"; done; }; " .. cmd)
 			local list, file = {}, nil
@@ -1025,6 +1025,30 @@ do
 		for _, net in ipairs({ "kcp", "mkcp" }) do
 			airports({ ["@global_subscribe[0]"] = { vmess_type = core } }); subscribe(links(vmess("甲"), vmess("目标", { net = net, type = "srtp", seed = "x" })))
 			eq("VMess " .. core .. " " .. net, fields("目标", "transport", "mkcp_guise", "mkcp_seed"), core == "xray" and "mkcp srtp x" or "没有导入")
+		end
+		-- 一个节点的传输方式 Xray 不认识，就会使同一配置里的节点都不能用；sing-box 会忽略它，当成 TCP
+		local ss = "ss://" .. b64("aes-256-gcm:pw") .. "@h.example.com:443?security=tls&type=%s&host=x.example.com&path=/a#目标"
+		for scheme, link in pairs({ vless = "vless://" .. UUID .. "@h.example.com:443?security=tls&type=%s#目标", trojan = "trojan://pw@h.example.com:443?type=%s#目标", ss = ss, vmess = "" }) do
+			for _, t in ipairs({ "quic", "mkcp", "ws" }) do
+				airports({ ["@global_subscribe[0]"] = { [scheme .. "_type"] = core } }); subscribe(links(vmess("甲"), scheme == "vmess" and vmess("目标", { net = t }) or link:format(t)))
+				-- sing-box 不支持 mKCP：vless、ss 改用 Xray，其他的跳过
+				local skipped = core == "xray" and t == "quic" or core == "sing-box" and t == "mkcp" and (scheme == "trojan" or scheme == "vmess")
+				local kind = (core == "xray" or t == "mkcp") and "Xray" or "sing-box"
+				eq(scheme .. " " .. core .. " 传输方式 " .. t, fields("目标", "type", "transport"), skipped and "没有导入" or kind .. " " .. t)
+				eq("  其他节点和日志", names():gsub(",目标$", "") .. " " .. tostring(has_log("目标 ，原因： 字段 transport=quic 的内容无效。")), "丁,丙,甲 " .. tostring(core == "xray" and t == "quic"))
+			end
+			-- 没有写明（配置里没有这一项）或写成 none 的就是普通 TCP
+			for _, t in ipairs({ "", "none" }) do
+				airports({ ["@global_subscribe[0]"] = { [scheme .. "_type"] = core } }); subscribe(links(vmess("甲"), scheme == "vmess" and vmess("目标", { net = t }) or link:format(t)))
+				local transport = fields("目标", "transport")
+				eq(scheme .. " " .. core .. " 传输方式为“" .. t .. "”", transport == "nil" and t == "" and tcp or transport, tcp)
+			end
+		end
+		airports({ ["@global_subscribe[0]"] = { ss_type = core } }); subscribe(links(ss:format("httpupgrade")))
+		eq("ss " .. core .. " 的 HTTPUpgrade", fields("目标", "transport", "httpupgrade_host", "httpupgrade_path"), "httpupgrade x.example.com /a")
+		if core == "sing-box" then
+			airports(); subscribe(links(vmess("甲", { net = "ws" }), ss:format("mkcp")), { missing = "xray" })
+			eq("没有安装 Xray 时 ss 的 mKCP", fields("目标", "type") .. " " .. tostring(has_log("请更换 Xray 以支持 mkcp 传输方式")), "没有导入 true")
 		end
 	end
 

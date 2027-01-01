@@ -1071,7 +1071,7 @@ local function processData(szType, content, add_mode, group, sub_cfg)
 			local need_upgrade = (result.type ~= "Xray" and result.type ~= "sing-box")
 				and (params.type and params.type ~= "tcp")
 				and (params.headerType and params.headerType ~= "none")
-			if has_xray and (need_upgrade or params.type == "xhttp") then
+			if has_xray and (need_upgrade or ({ xhttp=true, kcp=true, mkcp=true })[params.type]) then
 				result.type = "Xray"
 				result.protocol = "shadowsocks"
 			elseif has_singbox and need_upgrade then
@@ -1164,6 +1164,9 @@ local function processData(szType, content, add_mode, group, sub_cfg)
 						end
 					end
 					if params.type == 'kcp' or params.type == 'mkcp' then
+						if result.type ~= "Xray" then
+							result.error_msg = api.i18n.translatef("Please replace %s to support %s transmission method.", "Xray", "mkcp")
+						end
 						result.transport = "mkcp"
 						result.mkcp_guise = params.headerType or "none"
 						result.mkcp_seed = params.seed
@@ -1177,6 +1180,10 @@ local function processData(szType, content, add_mode, group, sub_cfg)
 						if params.path then result.grpc_serviceName = params.path end
 						if params.serviceName then result.grpc_serviceName = params.serviceName end
 						result.grpc_mode = params.mode or "gun"
+					end
+					if params.type == 'httpupgrade' then
+						result.httpupgrade_host = params.host
+						result.httpupgrade_path = params.path
 					end
 					if params.type == 'xhttp' then
 						if result.type ~= "Xray" then
@@ -1917,6 +1924,11 @@ local SS_PLUGINS = {}
 for name in ("obfs-local v2ray-plugin xray-plugin shadow-tls ck-client gq-client gost-plugin kcptun kcptun-client simple-tls qtun-client mtt-client restls"):gmatch("%S+") do
 	SS_PLUGINS[name] = true
 end
+-- Xray 遇到不认识的传输方式会拒绝整个配置，同一进程里的其他节点也无法使用；sing-box 会忽略
+local XRAY_TRANSPORTS = {}
+for name in ("raw tcp mkcp ws websocket grpc httpupgrade xhttp splithttp"):gmatch("%S+") do
+	XRAY_TRANSPORTS[name] = true
+end
 
 -- 订阅和链接的内容来自外部，写入配置前统一各字段的类型，并检查会用在命令里的内容。不能使用时返回原因。
 -- 脚本按行读取配置，所以任何字段都不能含有换行等控制字符
@@ -1969,6 +1981,8 @@ local function check_node(node)
 	if node.plugin and node.plugin ~= "" and not SS_PLUGINS[node.plugin] then
 		return api.i18n.translatef("The plugin %s is not in the list of common plugins. Add the node manually if you need it.", node.plugin)
 	end
+	if node.transport == "none" then node.transport = node.type == "Xray" and "raw" or "tcp" end
+	if node.type == "Xray" and (node.transport or "") ~= "" and not XRAY_TRANSPORTS[node.transport] then return invalid("transport=" .. node.transport) end
 	local hop_key = node.hysteria2_hop and "hysteria2_hop" or node.hysteria_hop and "hysteria_hop"
 	local hop = {}
 	for part in tostring(node[hop_key] or ""):gsub("%s+", ""):gmatch("[^,]+") do
