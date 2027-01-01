@@ -15,6 +15,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     outputs:
       version: ${{ steps.v.outputs.version }}
       min_xray: ${{ steps.v.outputs.min_xray }}

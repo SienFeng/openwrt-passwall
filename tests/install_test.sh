@@ -8,12 +8,13 @@ total=0 failed=0
 check() { total=$((total + 1)); [ "$2" = "$3" ] || { failed=$((failed + 1)); echo "FAIL $1"; echo "  got:  $3"; echo "  want: $2"; }; }
 mkdir -p "$T/bin" "$T/etc/config" "$T/etc/init.d" "$T/etc/passwall/rules" "$T/tmp/etc/passwall_tmp" "$T/running" "$T/enabled"
 echo conf > "$T/etc/config/passwall"; echo rule > "$T/etc/passwall/rules/direct_host"; echo 26.12.26-101 > "$T/tmp/etc/passwall_tmp/passwall_version"
+# 检查是否继承锁要放在子 shell 里：dash 遇到重定向出错会退出整个脚本
 # 假的包管理器：installed 是已装版本，installed_<语言> 是语言包的，new 是安装包的版本；输出和返回值按 opkg、apk 源码中的写法。
 # rc_i18n 是安装语言包的返回值，nodep 里列出的语言因为缺少依赖而装不上
 cat > "$T/bin/opkg" <<EOF
 #!/bin/sh
 cd "$T"
-! { : >&9; } 2>/dev/null || echo "\$1" >> inherited
+! ( : >&9 ) 2>/dev/null || echo "\$1" >> inherited
 if [ "\$1" = list-installed ]; then
 	# busy 里每有一行，查询就因为别的程序正在使用包管理器而失败一次
 	[ ! -s busy ] || { sed -i.bak 1d busy; echo "opkg_conf_load: Could not lock /var/lock/opkg.lock: Resource temporarily unavailable." >&2; exit 255; }
@@ -69,14 +70,14 @@ services() {
 	for name in passwall passwall_server; do
 		cat > "$T/etc/init.d/$name" <<EOF
 #!/bin/sh
-! { : >&9; } 2>/dev/null || echo "$name" >> "$T/inherited"
+! ( : >&9 ) 2>/dev/null || echo "$name" >> "$T/inherited"
 case "\$1" in enabled) [ -e "$T/enabled/$name" ] ;; start) echo $name >> "$T/started"; : > "$T/running/$name" ;; esac
 EOF
 		chmod +x "$T/etc/init.d/$name"
 	done
 }
 services
-printf '#!/bin/sh\n! { : >&9; } 2>/dev/null || echo sleep >> "%s/inherited"\necho "$1" >> "%s/slept"\n' "$T" "$T" > "$T/bin/sleep"
+printf '#!/bin/sh\n! ( : >&9 ) 2>/dev/null || echo sleep >> "%s/inherited"\necho "$1" >> "%s/slept"\n' "$T" "$T" > "$T/bin/sleep"
 # macOS 没有 flock 命令，用同样的系统调用代替
 command -v flock > /dev/null || cat > "$T/bin/flock" <<EOF
 #!/usr/bin/env python3
@@ -88,7 +89,7 @@ except OSError:
 EOF
 printf '#!/bin/sh\necho x\n' > "$T/bin/md5sum"
 # 翻译日志文字：存在 translated 时给出译文，否则相当于插件已不完整、没有任何输出
-printf '#!/bin/sh\n! { : >&9; } 2>/dev/null || echo lua >> "%s/inherited"\n[ ! -e "%s/translated" ] || echo "译文 $*"\n' "$T" "$T" > "$T/bin/lua"
+printf '#!/bin/sh\n! ( : >&9 ) 2>/dev/null || echo lua >> "%s/inherited"\n[ ! -e "%s/translated" ] || echo "译文 $*"\n' "$T" "$T" > "$T/bin/lua"
 # 备份按秒命名，每次安装给出不同的时间，结果不依赖运行快慢
 printf '#!/bin/sh\necho x >> "%s/ticks"\nprintf "203001010000%%02d\\n" "$(wc -l < "%s/ticks")"\n' "$T" "$T" > "$T/bin/date"
 # 结果文件由脚本延时删除，测试只看写入的内容
