@@ -144,7 +144,7 @@ if singbox_tags:find("with_quic") then
 	o:depends({ protocol = "tuic" })
 
 	o = s:option(ListValue, "tuic_alpn", translate("QUIC TLS ALPN"))
-	o.default = "default"
+	o.default = "h3"
 	o:value("default", translate("Default"))
 	o:value("h3")
 	o:value("h2")
@@ -228,10 +228,6 @@ o:depends({ protocol = "direct" })
 o = s:option(Value, "d_port", translate("Destination port"))
 o.datatype = "port"
 o:depends({ protocol = "direct" })
-
-o = s:option(Value, "decryption", translate("Encrypt Method"))
-o.default = "none"
-o:depends({ protocol = "vless" })
 
 o = s:option(ListValue, "ss_method", translate("Encrypt Method"))
 o.rewrite_option = "method"

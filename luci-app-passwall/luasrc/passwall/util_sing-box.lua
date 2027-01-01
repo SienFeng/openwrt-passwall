@@ -121,6 +121,31 @@ local function add_ech_dns(dns, outbounds)
 	end
 end
 
+-- 节点自己指定的 DNS
+local function add_node_dns(dns)
+	dns.rules = dns.rules or {}
+	for i, v in pairs(GLOBAL.DNS_SERVER) do
+		table.insert(dns.servers, v.server)
+		table.insert(dns.rules, 1, {
+			action = "route",
+			server = v.server.tag,
+			disable_cache = false,
+			domain = v.domain,
+		})
+	end
+	if next(GLOBAL.DNS_HOSTNAME) then
+		local hostname = {}
+		for line, _ in pairs(GLOBAL.DNS_HOSTNAME) do
+			table.insert(hostname, line)
+		end
+		table.insert(dns.rules, 1, {
+			query_type = { "A", "AAAA" },
+			domain = hostname,
+			server = "direct"
+		})
+	end
+end
+
 function gen_outbound(flag, node, tag, proxy_table)
 	local result = nil
 	if node then
@@ -859,6 +884,7 @@ local function move_endpoints(config)
 end
 
 function gen_config_server(node)
+	GLOBAL.DNS_SERVER, GLOBAL.DNS_HOSTNAME = {}, {} -- 各个服务端在同一个进程中生成
 	local endpoints = {}
 	local inbounds = {}
 	local outbounds = {
@@ -905,7 +931,7 @@ function gen_config_server(node)
 		}
 	end
 
-	if node.tls == "1" and node.ech == "1" then
+	if node.ech == "1" then
 		tls.ech = {
 			enabled = true,
 			key = node.ech_key and api.split(node.ech_key:gsub("\\n", "\n"), "\n") or nil
@@ -1182,7 +1208,6 @@ function gen_config_server(node)
 					realm.port = nil
 					realm.stun_domain_resolver = "direct"
 					realm.port_mapping = (node.hysteria2_realm_upnp == "1") and { enabled = true } or nil
-					realm.http_client = { detour = "direct" }
 					return realm
 				end
 				return nil
@@ -1194,7 +1219,7 @@ function gen_config_server(node)
 		if users then
 			protocol_table = {
 				users = users,
-				tls = tls,
+				tls = (node.tls == "1") and tls or nil,
 			}
 		end
 	end
@@ -1249,6 +1274,9 @@ function gen_config_server(node)
 				outbound = node.accept_lan == "1" and "direct" or nil
 
 			}
+		},
+		default_domain_resolver = {
+			server = "direct"
 		}
 	}
 
@@ -1310,6 +1338,8 @@ function gen_config_server(node)
 		route = route
 	}
 
+	for _, v in pairs(GLOBAL.DNS_SERVER) do v.server.detour = nil end -- 服务端的直连出站没有其他设置，核心不允许指向它
+	add_node_dns(config.dns)
 	add_ech_dns(config.dns, config.outbounds)
 	for index, value in ipairs(config.outbounds) do
 		for k, v in pairs(config.outbounds[index]) do
@@ -2759,29 +2789,7 @@ function gen_config(var)
 		server = "direct"
 	}
 
-	if not dns.rules then dns.rules = {} end
-
-	for i, v in pairs(GLOBAL.DNS_SERVER) do
-		table.insert(dns.servers, v.server)
-		table.insert(dns.rules, 1, {
-			action = "route",
-			server = v.server.tag,
-			disable_cache = false,
-			domain = v.domain,
-		})
-	end
-	if next(GLOBAL.DNS_HOSTNAME) then
-		local hostname = {}
-		for line, _ in pairs(GLOBAL.DNS_HOSTNAME) do
-			table.insert(hostname, line)
-		end
-		table.insert(dns.rules, 1, {
-			query_type = { "A", "AAAA" },
-			domain = hostname,
-			server = "direct"
-		})
-	end
-
+	add_node_dns(dns)
 	add_ech_dns(dns, outbounds)
 
 	table.insert(dns.servers, {

@@ -2043,6 +2043,7 @@ do
 		local stream = inbound({ type = "Xray", protocol = "vmess", transport = transport, tcp_guise = "none", mkcp_guise = "none" }).streamSettings
 		eq("Xray 服务端只选了传输方式 " .. transport, stream.method .. " " .. (H.encode(stream):match('"%w+Settings":%[%]') or "没有空表"), transport .. " 没有空表")
 	end
+	eq("  没有选择伪装", H.encode(inbound({ type = "Xray", protocol = "vmess", transport = "raw" }).streamSettings.rawSettings), '{"header":{"type":"none"}}')
 	eq("  WebSocket 没有填写路径时使用默认值", H.encode(inbound({ type = "Xray", protocol = "vmess", transport = "ws" }).streamSettings.wsSettings), '{"path":"/"}')
 	for _, transport in ipairs({ "tcp", "ws", "http", "httpupgrade", "grpc" }) do
 		eq("sing-box 服务端只选了传输方式 " .. transport, inbound({ type = "sing-box", protocol = "vmess", transport = transport }).type, "vmess")
@@ -2050,6 +2051,62 @@ do
 	-- mKCP 自己要用这个 UDP 端口，Shadowsocks 不能再监听它，否则客户端连不上
 	for _, t in ipairs({ { "mkcp", "tcp,udp", "tcp" }, { "mkcp", nil, "tcp" }, { "mkcp", "tcp", "tcp" }, { "mkcp", "udp", "udp" }, { "ws", "tcp,udp", "tcp,udp" }, { "raw", nil, "tcp,udp" } }) do
 		eq("  Shadowsocks 经 " .. t[1] .. "，选择 " .. tostring(t[2]), inbound({ type = "Xray", protocol = "shadowsocks", method = "aes-256-gcm", transport = t[1], ss_network = t[2] }).settings.network, t[3])
+	end
+	-- 这些协议固定使用 TLS，页面没有 TLS 开关，ECH 同样要写入；AnyTLS 关闭 TLS 时不能留下没有证书的 TLS 设置，否则无法启动
+	local function server_tls(extra)
+		H.load({ u1 = with({ uuid = UUID }, person) })
+		return require("luci.passwall.util_sing-box").gen_config_server(with({ [".name"] = "srv", type = "sing-box", port = "8443", users = { "u1" }, tls_certificateFile = "/etc/ssl/a.crt", tls_keyFile = "/etc/ssl/a.key",
+			hysteria_up_mbps = "10", hysteria_down_mbps = "10" }, extra)).inbounds[1].tls
+	end
+	for _, protocol in ipairs({ "naive", "hysteria", "tuic", "hysteria2", "trojan", "anytls" }) do
+		local tls = (protocol == "trojan" or protocol == "anytls") and "1" or nil
+		eq("sing-box " .. protocol .. " 服务端的 ECH", H.encode(server_tls({ protocol = protocol, tls = tls, ech = "1", ech_key = "K1\\nK2" }).ech or "没有"), '{"enabled":true,"key":["K1","K2"]}')
+		eq("  没有开启 ECH", server_tls({ protocol = protocol, tls = tls, ech = "0" }).ech, nil)
+		if tls then eq("  关闭 TLS", server_tls({ protocol = protocol, tls = "0" }), nil) end
+	end
+	-- 服务端的直连出站没有其他设置，核心不允许指向它，否则无法向 realm 服务器注册
+	H.load({ u1 = person })
+	eq("sing-box Hysteria2 服务端的 realm", H.encode(require("luci.passwall.util_sing-box").gen_config_server({ [".name"] = "srv", type = "sing-box", protocol = "hysteria2", port = "8443", users = { "u1" }, hysteria2_realms = "1", hysteria2_realm_url = "realm://t@realm.example.com/a", hysteria2_realm_stun = { "192.0.2.3:3478" } }).inbounds[1].realm),
+		'{"realm_id":"a","server_url":"https://realm.example.com","stun_domain_resolver":"direct","stun_servers":["192.0.2.3:3478"],"token":"t"}')
+	-- 出口节点自己指定的 DNS：sing-box 找不到它就无法启动，Xray 则会改用系统的 DNS。各个服务端在同一个进程中生成，不能混入其他服务端的 DNS
+	for _, c in ipairs({ "xray", "sing-box" }) do
+		core = c
+		local function server_dns(node)
+			H.load({ u1 = with({ uuid = UUID }, person), n = node })
+			local conf = require("luci.passwall.util_" .. c).gen_config_server({ [".name"] = "srv", type = TYPE[c], protocol = "socks", port = "8443", users = { "u1" }, outbound_node = "n" })
+			dump(c, H.encode(conf))
+			local list, tag = {}
+			for _, server in ipairs(conf.dns and conf.dns.servers or {}) do
+				if type(server) == "table" and tostring(server.tag):find("^dns%-node%-") then
+					list[#list + 1] = (server.server or server.address) .. ":" .. (server.server_port or server.port)
+					tag = server.tag
+				end
+			end
+			if c == "sing-box" then
+				local out = conf.outbounds[1].type == "direct" and conf.endpoints[1] or conf.outbounds[1]
+				list[#list + 1] = out.domain_resolver.server == tag and "节点使用" or out.domain_resolver.server
+			elseif tag then
+				-- 查询不能再经过这个节点自己，也不能被禁止访问内网的规则拦下
+				local out
+				for _, rule in ipairs(conf.routing.rules) do
+					if rule.ip then break end
+					if rule.inboundTag and rule.inboundTag[1] == tag then out = rule.outboundTag end
+				end
+				list[#list + 1] = out or "没有规则"
+			end
+			return table.concat(list, " ")
+		end
+		local own = { domain_resolver = "udp", domain_resolver_dns = "9.9.9.9:5353" }
+		local used = c == "sing-box" and "节点使用" or "direct"
+		eq("服务端的出口节点指定了 DNS", server_dns(native("n", own)), "9.9.9.9:5353 " .. used)
+		eq("  WireGuard", server_dns(wg("n", own)), "9.9.9.9:5353 " .. used)
+		eq("  DNS 的地址是域名", server_dns(native("n", { domain_resolver = "https", domain_resolver_dns_https = "https://dns.example.net/dns-query" })), (c == "sing-box" and "dns.example.net" or "https://dns.example.net/dns-query") .. ":443 " .. used)
+		eq("  后一个服务端没有指定", server_dns(native("n")), c == "sing-box" and "direct" or "")
+		if c == "sing-box" then
+			-- 查询 ECH 配置也会增加 DNS。有多个 DNS 时必须写明默认使用哪一个，否则无法启动
+			eq("  出口节点要查询 ECH 配置", server_dns(native("n", { tls = "1", ech = "1" })), "ech-dns")
+			eq("  默认使用的 DNS", H.encode(require("luci.passwall.util_sing-box").gen_config_server({ [".name"] = "srv", type = "sing-box", protocol = "direct", port = "8443" }).route.default_domain_resolver or "没有"), '{"server":"direct"}')
+		end
 	end
 	-- 有多个用户的 Shadowsocks：Xray 要求每个用户写明加密方式，2022 系列则不能写
 	local function shadowsocks(method, password)

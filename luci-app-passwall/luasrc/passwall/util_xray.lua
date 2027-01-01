@@ -37,10 +37,36 @@ end
 -- 绑定节点设置的出口网卡
 local function set_outbound_iface(node, outbound)
 	if node.chain_proxy ~= "3" or not node.outbound_iface then return end
-	-- WireGuard 没有其他底层传输设置
-	if node.protocol == "wireguard" and not outbound.streamSettings then outbound.streamSettings = { sockopt = {} } end
 	if outbound.streamSettings and outbound.streamSettings.sockopt then
 		outbound.streamSettings.sockopt.interface = node.outbound_iface
+	end
+end
+
+-- 节点自己指定的 DNS，查询都直连。index 是路由规则的插入位置，direct_dns 用来解析这些 DNS 服务器的域名
+local function add_node_dns(dns, rules, index, direct_dns)
+	if next(GLOBAL.DNS_SERVER) and #dns.servers < 1 then
+		dns.servers = { "localhost" }
+	end
+	for _, server in pairs(GLOBAL.DNS_SERVER) do
+		table.insert(rules, index, {
+			inboundTag = { server.tag },
+			outboundTag = "direct",
+		})
+		table.insert(dns.servers, 2, server)
+	end
+	if next(GLOBAL.DNS_HOSTNAME) then
+		local hostname = {}
+		for line, _ in pairs(GLOBAL.DNS_HOSTNAME) do
+			table.insert(hostname, line)
+		end
+		local new_dns_server = direct_dns and next(direct_dns) and api.clone(direct_dns) or { address = "localhost" }
+		new_dns_server.tag = "dns-in-bootstrap"
+		new_dns_server.domains = hostname
+		table.insert(dns.servers, 2, new_dns_server)
+		table.insert(rules, index, {
+			inboundTag = { "dns-in-bootstrap" },
+			outboundTag = "direct"
+		})
 	end
 end
 
@@ -593,6 +619,7 @@ function gen_outbound(flag, node, tag, proxy_table)
 end
 
 function gen_config_server(node)
+	GLOBAL.DNS_SERVER, GLOBAL.DNS_HOSTNAME = {}, {} -- 各个服务端在同一个进程中生成
 	local settings = nil
 	local routing = nil
 	local outbounds = {
@@ -796,6 +823,12 @@ function gen_config_server(node)
 		end
 	end
 
+	local dns
+	if next(GLOBAL.DNS_SERVER) then
+		dns = { disableFallback = true, disableFallbackIfMatch = true, queryStrategy = "UseIP", useSystemHosts = true, servers = {} }
+		add_node_dns(dns, routing.rules, 1)
+	end
+
 	if node.protocol == "hysteria2" then
 		node.protocol = "hysteria"
 		node.transport = "hysteria"
@@ -807,6 +840,8 @@ function gen_config_server(node)
 			-- error = "/tmp/etc/passwall_server/log/" .. user[".name"] .. ".log",
 			loglevel = ("1" == node.log) and get_log_level(node.loglevel) or "none"
 		},
+		-- DNS
+		dns = dns,
 		-- 传入连接
 		inbounds = {
 			{
@@ -832,7 +867,7 @@ function gen_config_server(node)
 					} or nil,
 					rawSettings = (node.transport == "raw" or node.transport == "tcp") and {
 						header = {
-							type = node.tcp_guise,
+							type = node.tcp_guise or "none",
 							request = (node.tcp_guise == "http") and {
 								path = node.tcp_guise_http_path and (function()
 										local t, r = node.tcp_guise_http_path, {}
@@ -1959,15 +1994,7 @@ function gen_config(var)
 		end
 	end
 
-	local node_dns = {}
-	for i, v in pairs(GLOBAL.DNS_SERVER) do
-		table.insert(node_dns, {
-			server = v,
-			outboundTag = "direct"
-		})
-	end
-
-	if (remote_dns_udp_server and remote_dns_udp_port) or (remote_dns_tcp_server and remote_dns_tcp_port) or remote_dns_doh or #node_dns > 0 then
+	if (remote_dns_udp_server and remote_dns_udp_port) or (remote_dns_tcp_server and remote_dns_tcp_port) or remote_dns_doh or next(GLOBAL.DNS_SERVER) then
 		if not routing then
 			routing = {
 				domainStrategy = "IPOnDemand",
@@ -2307,35 +2334,7 @@ function gen_config(var)
 			table.insert(outbounds, remote_dns_outbound)
 		end
 
-		-- 自定义节点 DNS
-		if #node_dns > 0 and #dns.servers < 1 then
-			dns.servers = { "localhost" }
-		end
-		local idx = dns_listen_port and 2 or 1
-		for i = #node_dns, 1, -1 do
-			local value = node_dns[i]
-			table.insert(routing.rules, idx, {
-				inboundTag = {
-					value.server.tag
-				},
-				outboundTag = value.outboundTag,
-			})
-			table.insert(dns.servers, 2, value.server)
-		end
-		if next(GLOBAL.DNS_HOSTNAME) then
-			local hostname = {}
-			for line, _ in pairs(GLOBAL.DNS_HOSTNAME) do
-				table.insert(hostname, line)
-			end
-			local new_dns_server = next(_direct_dns) and api.clone(_direct_dns) or { address = "localhost" }
-			new_dns_server.tag = "dns-in-bootstrap"
-			new_dns_server.domains = hostname
-			table.insert(dns.servers, 2, new_dns_server)
-			table.insert(routing.rules, idx, {
-				inboundTag = { "dns-in-bootstrap" },
-				outboundTag = "direct"
-			})
-		end
+		add_node_dns(dns, routing.rules, dns_listen_port and 2 or 1, _direct_dns)
 	end
 
 	if inbounds or outbounds then

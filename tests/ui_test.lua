@@ -867,6 +867,10 @@ do
 	eq("sing-box 的 Shadowsocks 服务端提供的选项", offered("../../server/type/1_sing-box", "sing-box", "v"), "mux")
 	eq("Xray 的 Shadowsocks 节点照常提供", offered("2_xray", "Xray", "x"), "tls,transport")
 	eq("Xray 的 Shadowsocks 服务端照常提供", offered("../../server/type/2_xray", "Xray", "w"), "tls,transport")
+	-- sing-box 不支持 VLESS 的加密方式，填写了也不会加密；TUIC 两端的 ALPN 要相同，客户端默认使用 h3
+	local server = page("../../server/type/1_sing-box", "sing-box", "v")
+	eq("sing-box 服务端不提供 VLESS 的加密方式", server.decryption, nil)
+	eq("  TUIC 默认的 ALPN", server.tuic_alpn.default .. " " .. table.concat(server.tuic_alpn.keylist, " "), "h3 default h3 h2 h3,h2 http/1.1 h2,http/1.1 h3,h2,http/1.1 spdy/3.1 h3,spdy/3.1")
 	-- 只对 TCP 有效的选项，不提供给只使用 UDP 的协议
 	local client = page("2_xray", "Xray", "x")
 	local function tcp_options(protocol)
