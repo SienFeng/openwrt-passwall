@@ -445,5 +445,146 @@ for _, cancel in ipairs({ false, true }) do
 	update("g", sub("t")); eq(cancel and "  取消后重新订阅" or "  重新订阅后恢复", label(api.uci_get_c("@global[0]", "node")) .. " " .. label(api.uci_get_c("s", "R1")), cancel and "t t" or "t<p t<p")
 end
 
+-- 订阅组改换链式方式后更新，或清空后改换再订阅：引用照样跟随，以订阅组现在的设置为准
+do
+	local KINDS = { ["不设"] = { {}, "t" }, ["前置"] = { { chain_proxy = "1", preproxy_node = "p" }, "t<p" }, ["另一个前置"] = { { chain_proxy = "1", preproxy_node = "a" }, "t<a" },
+		["落地"] = { { chain_proxy = "2", to_node = "p" }, "t>p" }, ["出口网卡"] = { { chain_proxy = "3", outbound_iface = "eth1" }, "t" } }
+	local function set(chain)
+		for _, option in ipairs({ "chain_proxy", "preproxy_node", "to_node", "outbound_iface" }) do
+			api.uci_del_c("g", option)
+			if chain[option] then api.uci_set_c("g", option, chain[option]) end
+		end
+	end
+	local function heads() return state():match("^(.-) 前置=") end
+	for from, a in pairs(KINDS) do
+		for to, b in pairs(KINDS) do
+			if from ~= to then
+				world(); set(a[1]); update("g", sub("t")); set(b[1]); update("g", sub("t"))
+				eq("订阅组由" .. from .. "改为" .. to, state(), all(b[2]))
+				if from ~= "不设" and from ~= "出口网卡" then
+					world(); set(a[1]); update("g", sub("t")); clear("g"); set(b[1]); update("g", sub("t"))
+					eq("  先清空再改", heads(), all(b[2]):match("^(.-) 前置="))
+				end
+			end
+		end
+	end
+	-- 订阅组的落地写不到这种类型，新节点没有落地：不能顶替原来带落地的
+	world(); set(KINDS["落地"][1]); update("g", sub("t")); update("g", sub("u"), (function() local n = sub("t"); n.type = "SS-Rust"; return n end)())
+	eq("换成不支持落地的类型", heads(), (LOST:match("^(.-) 前置="):gsub("%(t%)", "(" .. api.uci_get_c("@global[0]", "node") .. ")")))
+end
+
+-- 机场节点共用入口地址、备注重复：设了链式的引用只跟随能确定是同一个的节点，否则保留并阻断；没有设的照官方行为
+do
+	local function N(name, port, key, address, extra)
+		local n = manual(name, { group = "g", add_mode = "2", address = address or "same.example.com", port = port, uuid = key or "k" })
+		for k, v in pairs(extra or {}) do n[k] = v end
+		return n
+	end
+	local function place(id) local n = api.uci_get_c(id); return n and n.remarks .. "@" .. n.address:match("^[^.]+") .. ":" .. n.port .. "/" .. n.uuid or "丢失" end
+	local function heads() return place(api.uci_get_c("m", "preproxy_node")) .. " " .. place(api.uci_get_c("n", "to_node")) .. " " .. place(api.uci_get_c("s", "default_node")) end
+	local function load(old)
+		local extra = { s = { type = "Xray", protocol = "_shunt", remarks = "s", default_node = "t", default_proxy_tag = "p", R1 = "t" } }
+		for i, id in ipairs({ "t", "v", "w" }) do extra[id] = old[i] end
+		world(nil, extra)
+	end
+	local function all_heads(want) return want .. " " .. want .. " " .. want end
+	local function case(name, old, new, want)
+		load(old); update("g", unpack(new)); eq(name, heads(), all_heads(want))
+		load(old); clear("g"); update("g", unpack(new)); eq("  清空后再订阅", heads(), all_heads(want))
+		load(old); delete("t"); update("g", unpack(new)); eq("  界面删除后再更新", heads(), all_heads(want))
+	end
+	local ports = { N("目标", "1"), N("甲", "2"), N("乙", "3") }
+	case("不同端口：目标还在", ports, { N("乙", "3"), N("甲", "2"), N("目标", "1") }, "目标@same:1/k")
+	case("不同端口：目标下架", ports, { N("甲", "2"), N("乙", "3") }, "丢失")
+	case("不同端口：只剩一个别的", ports, { N("甲", "2") }, "丢失")
+	case("不同端口：目标换端口", ports, { N("甲", "2"), N("目标", "9"), N("乙", "3") }, "目标@same:9/k")
+	case("不同端口：目标改名", ports, { N("甲", "2"), N("新名", "1"), N("乙", "3") }, "新名@same:1/k")
+	case("不同端口：几个节点互换端口", ports, { N("甲", "1"), N("目标", "2"), N("乙", "3") }, "目标@same:2/k")
+	case("不同端口：目标换端口，别的节点占了原来的", ports, { N("丙", "1"), N("目标", "9"), N("乙", "3") }, "目标@same:9/k")
+	case("不同端口：目标下架，后面的端口顺延", ports, { N("甲", "1"), N("乙", "2") }, "丢失")
+	case("不同端口：目标下架，原来的端口给了新节点", ports, { N("甲", "2"), N("新名", "1"), N("乙", "3") }, "新名@same:1/k")
+	local users = { N("目标", "1", "k1"), N("甲", "1", "k2"), N("乙", "1", "k3") }
+	case("同地址同端口：目标下架", users, { N("甲", "1", "k2"), N("乙", "1", "k3") }, "丢失")
+	case("同地址同端口：只剩一个别的", users, { N("甲", "1", "k2") }, "丢失")
+	case("同地址同端口：全部改名", users, { N("甲2", "1", "k2"), N("目标2", "1", "k1"), N("乙2", "1", "k3") }, "目标2@same:1/k1")
+	case("同地址同端口：目标换了密码", users, { N("甲", "1", "k2"), N("目标", "1", "k9"), N("乙", "1", "k3") }, "目标@same:1/k9")
+	case("同地址同端口：全部改名又换了密码", users, { N("甲2", "1", "k7"), N("目标2", "1", "k8"), N("乙2", "1", "k9") }, "丢失")
+	local names = { N("同名", "1", "k", "one.example.com"), N("同名", "1", "k", "two.example.com"), N("同名", "1", "k", "three.example.com") }
+	case("备注都相同：目标还在", names, { names[3], names[2], names[1] }, "同名@one:1/k")
+	case("备注都相同：目标下架", names, { names[2], names[3] }, "丢失")
+	case("备注都相同：只剩一个，地址换过", names, { N("同名", "1", "k", "four.example.com") }, "丢失")
+	case("备注都相同：只剩一个别的", names, { names[2] }, "丢失")
+	case("原来不重名，更新后有几个同名的", { N("目标", "1", "k", "one.example.com") }, { N("目标", "1", "k", "two.example.com"), N("目标", "1", "k", "three.example.com") }, "丢失")
+	case("原来不重名，更新后有同名的，原来的还在", { N("目标", "1", "k", "one.example.com") }, { N("目标", "1", "k", "two.example.com"), N("目标", "1", "k", "one.example.com") }, "目标@one:1/k")
+	case("完全相同的两个节点", { N("目标", "1"), N("目标", "1") }, { N("目标", "1"), N("目标", "1") }, "目标@same:1/k")
+	case("换了类型", { N("目标", "1") }, { N("甲", "2"), N("目标", "1", "k", nil, { type = "sing-box" }) }, "目标@same:1/k")
+
+	-- 丢失以后才出现的节点，后来占了原来的端口；原来不重名的，中间出现过同名的
+	load(ports); update("g", N("甲", "2")); update("g", N("甲", "2"), N("丙", "5")); update("g", N("甲", "2"), N("丙", "1"))
+	eq("后来的节点占了原来的端口", heads(), all_heads("丢失"))
+	update("g", N("甲", "2"), N("丙", "5"), N("目标", "7")); eq("  原来的节点重新出现", heads(), all_heads("目标@same:7/k"))
+	load({ N("目标", "1", "k", "one.example.com") }); update("g", N("目标", "1", "k", "two.example.com"), N("目标", "1", "k", "three.example.com")); update("g", N("目标", "1", "k", "three.example.com"))
+	eq("中间出现过几个同名的，只剩一个", heads(), all_heads("丢失"))
+	-- 同名又同地址的几个节点都换了密码：手工前置相同可以带过去，但分不清谁是谁
+	local front = { chain_proxy = "1", preproxy_node = "p" }
+	load({ N("同名", "1", "k1", nil, front), N("同名", "1", "k2", nil, front) }); update("g", N("同名", "1", "k3"), N("同名", "1", "k4"))
+	local carried = 0
+	api.uci_foreach_c("nodes", function(n) if n.remarks == "同名" and n.preproxy_node == "p" then carried = carried + 1 end end)
+	eq("同名同地址的节点都换了密码", heads() .. " " .. carried, all_heads("丢失") .. " 2")
+	-- 旧版本的记录没有这些内容：备注相同照样找回，备注换过的不能确定
+	for name, want in pairs({ ["目标"] = "目标@same:1/k", ["新名"] = "丢失" }) do
+		load({ N("目标", "1") }); clear("g")
+		for id, option in pairs({ m = "preproxy_node", n = "to_node", s = "default_node" }) do
+			api.uci_set_c(id, option .. "_lost", require("luci.jsonc").stringify({ [".name"] = "t", [".type"] = "nodes", add_mode = "2", type = "Xray", remarks = "目标", address = "same.example.com", port = "1", group = "g", digests = { uuid = "1" } }))
+		end
+		update("g", N(name, "1")); eq("旧版本的记录：" .. name, heads(), all_heads(want))
+	end
+
+	-- 订阅组设了前置时，各处引用都这样处理
+	local chain = { [".type"] = "subscribe_list", remark = "g", chain_proxy = "1", preproxy_node = "p" }
+	world(nil, { t = N("t", "1"), v = N("v", "2"), g = chain }); update("g", N("t", "1"), N("v", "2")); eq("订阅组设了前置", state(), all("t<p"))
+	local id = api.uci_get_c("@global[0]", "node")
+	update("g", N("v", "2")); eq("订阅组设了前置：目标下架", state(), (LOST:gsub("%(t%)", "(" .. id .. ")")))
+	-- 没有设链式的引用照官方行为，换成地址相同的第一个
+	world(nil, { t = N("t", "1"), v = N("v", "2") }); update("g", N("v", "2")); eq("没有设链式的引用照官方行为", label(api.uci_get_c("@global[0]", "node")) .. " " .. label(api.uci_get_c("K", "node")) .. " " .. label(api.uci_get_c("m", "preproxy_node")), "v v (t)")
+
+	-- 几个节点互换了端口：按地址和按备注看结果不同，手工设置的前置不能带到另一个节点上
+	world(nil, { t = N("t", "1", "k", nil, { chain_proxy = "1", preproxy_node = "p" }), v = N("v", "2") }); update("g", N("t", "2"), N("v", "1"))
+	eq("互换端口后不带过去手工前置", label(api.uci_get_c("@global[0]", "node")) .. " " .. label(api.uci_get_c("m", "preproxy_node")), "(t) (t)")
+	eq("  写日志", has_log("没有保留"), true)
+	world(nil, { t = N("t", "1", "k", nil, { chain_proxy = "1", preproxy_node = "p" }) }); update("g", N("t", "9"), N("x", "1"))
+	eq("换端口后原来的端口给了别的节点", label(api.uci_get_c("@global[0]", "node")), "(t)")
+end
+
+-- 节点很多时耗时不能按平方增长：用虚拟机指令数衡量，不受电脑快慢影响
+do
+	local function cost(count, renamed, chain)
+		local t = { a = manual("a"), p = manual("p"), m = manual("m", { chain_proxy = "1", preproxy_node = "o1" }), g = { [".type"] = "subscribe_list", remark = "g" } }
+		local new = {}
+		for i = 1, count do
+			local name = ("n%04d"):format(i)
+			t["o" .. i] = S(name, { address = "same.example.com", uuid = "k" .. i })
+			for k, v in pairs(chain and F or {}) do t["o" .. i][k] = v end
+			new[i] = S(name .. renamed, { address = "same.example.com", uuid = "k" .. i })
+		end
+		H.load(t)
+		local steps = 0
+		debug.sethook(function() steps = steps + 1 end, "", 1000)
+		update("g", unpack(new))
+		debug.sethook()
+		return steps, label(api.uci_get_c("m", "preproxy_node"))
+	end
+	for name, chain in pairs({ ["只有引用"] = false, ["节点都有手工前置"] = true }) do
+		for what, renamed in pairs({ ["内容不变"] = "", ["全部改名"] = "x" }) do
+			if not (chain and renamed == "") then
+				local few, one = cost(100, renamed, chain)
+				local many, two = cost(400, renamed, chain)
+				local want = "n0001" .. renamed .. (chain and "<p" or "")
+				eq("大量节点，" .. name .. "，" .. what, one .. " " .. two .. " " .. (many < few * 8 and "正常" or ("%d 倍"):format(many / few)), want .. " " .. want .. " 正常")
+			end
+		end
+	end
+end
+
 print(("subscribe_test: %d 项，失败 %d"):format(total, failed))
 os.exit(failed == 0 and 0 or 1)

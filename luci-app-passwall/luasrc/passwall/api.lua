@@ -2308,51 +2308,93 @@ function get_rule_front(node, target_option)
 	return front
 end
 
--- 节点匹配字段及权重：同级候选仅比较身份、分流和协议特征。
--- 匹配字段的权重累加，关键字段权重应大于所有辅助字段权重之和。
-MATCH_FIELDS = {
-	-- 用户及认证信息
-	uuid = 3, username = 3, password = 3, hysteria_auth_password = 3, hysteria2_auth_password = 3,
-	snell_psk = 3, wireguard_public_key = 3, reality_publicKey = 3, masque_warp_public_key = 3,
-	-- 路径及服务名称
-	ws_path = 3, http_path = 3, xhttp_path = 3, httpupgrade_path = 3,
-	tcp_guise_http_path = 3, grpc_serviceName = 3, masque_path = 3,
-	-- 请求域名及 SNI
-	ws_host = 3, http_host = 3, xhttp_host = 3, httpupgrade_host = 3,
-	tcp_guise_http_host = 3, tls_serverName = 3,
-	-- 协议及传输方式，仅作辅助
-	protocol = 1, transport = 1
+-- 地址、端口相同的节点靠账户、路径、域名等区分
+local IDENTITY_KEYS = {
+	"protocol", "transport", "uuid", "username", "password", "hysteria_auth_password", "hysteria2_auth_password", "snell_psk", "shadowtls_password",
+	"wireguard_public_key", "wireguard_secret_key", "masque_warp_public_key", "masque_warp_private_key", "reality_publicKey", "reality_shortId",
+	"ws_path", "http_path", "xhttp_path", "httpupgrade_path", "tcp_guise_http_path", "grpc_serviceName", "masque_path",
+	"ws_host", "http_host", "xhttp_host", "httpupgrade_host", "tcp_guise_http_host", "tls_serverName", "shadowtls_serverName",
+	"plugin_opts", "protocol_param", "obfs_param"
 }
 
--- 返回这些字段的校验值。已删除节点的记录里只留校验值，不留下账户信息
-function get_match_digests(node)
-	local digests = {}
-	for key in pairs(MATCH_FIELDS) do
+local function checksum(text)
+	local sum = 0
+	for i = 1, #text do sum = (sum * 131 + text:byte(i)) % 2147483647 end
+	return sum
+end
+
+-- 以上字段合在一起的校验值。已删除节点的记录里不留下账户信息，只留这一个值：不能还原出内容，不知道其余字段时也不能用来核对密码
+function get_node_digest(node)
+	local fields = {}
+	for i, key in ipairs(IDENTITY_KEYS) do
 		local value = node[key] or ""
-		if type(value) == "table" then value = table.concat(value, "\0") end
-		if value ~= "" then
-			local digest = 0
-			for i = 1, #value do digest = (digest * 131 + value:byte(i)) % 2147483647 end
-			digests[key] = tostring(digest)
-		end
+		fields[i] = type(value) == "table" and table.concat(value, "\0") or value
 	end
-	return digests
+	return tostring(checksum(table.concat(fields, "\n")))
+end
+
+local function get_name_digest(name)
+	return ("%04x"):format(checksum(name or "") % 65536)
+end
+
+local function get_place(node)
+	return table.concat({ node.remarks or "", node.type or "", (node.address or ""):lower(), node.port or "" }, "\n")
+end
+
+-- 各组现有节点的备注，键为小写的组名。节点被删除后，要靠它判断重新订阅到的是不是同一个节点，因此要在删除之前取得
+function get_group_names()
+	local groups = {}
+	uci_foreach_c("nodes", function(s)
+		local key, name = (s.group or ""):lower(), s.remarks or ""
+		local group = groups[key] or { digests = {}, count = {} }
+		groups[key] = group
+		if not group.count[name] then group.digests[#group.digests + 1] = get_name_digest(name) end
+		for _, v in ipairs({ name, get_place(s) }) do group.count[v] = (group.count[v] or 0) + 1 end
+	end)
+	return groups
+end
+
+-- 已删除节点的记录；node 本身是记录时，补上各组后来的变化。group_names 见 get_group_names。
+-- digest：账户等的校验值；names：同组用过的备注；twins：同组有重名的节点，为 node 时连类型、地址和端口都相同
+local LOST_KEYS = { ".name", ".type", "add_mode", "type", "remarks", "address", "port", "group", "chain_proxy", "preproxy_node", "to_node", "chain_proxy_sub" }
+function get_lost_record(node, group_names)
+	local record = { digest = node.digest, names = node.names, twins = node.twins }
+	for _, key in ipairs(LOST_KEYS) do record[key] = node[key] end
+	if node.type and not node.is_record then record.digest = get_node_digest(node) end
+	local group = node.type and group_names and group_names[(node.group or ""):lower()]
+	if group then
+		if (group.count[get_place(node)] or 0) > 1 then
+			record.twins = "node"
+		elseif (group.count[node.remarks or ""] or 0) > 1 then
+			record.twins = record.twins or "name"
+		end
+		local names, known = { record.names }, record.names or ""
+		for _, digest in ipairs(group.digests) do
+			if not known:find(digest, 1, true) then names[#names + 1] = digest end
+		end
+		record.names = table.concat(names, ",")
+	end
+	return record
+end
+
+-- 记录里的节点被删除前后，同组是否有过备注为 name 的节点
+function is_known_name(record, name)
+	return (record.names or ""):find(get_name_digest(name), 1, true) ~= nil
 end
 
 -- 前置节点、落地节点，以及链路上的目标节点（设了规则级前置，或自己带有前置、落地）被删除时，引用要保留：
 -- 清掉会让流量直连或链路变短，保留则由生成配置时阻断。
 -- 订阅节点每次更新都会换编号，因此另外记下原节点，重新订阅后按记录找回
-local LOST_KEYS = { ".name", ".type", "add_mode", "type", "remarks", "address", "port", "group", "chain_proxy", "preproxy_node", "to_node", "chain_proxy_sub" }
-function save_lost_node(id, option, node, set)
-	local record = { digests = node.digests or get_match_digests(node) }
-	for _, key in ipairs(LOST_KEYS) do record[key] = node[key] end
-	(set or uci_set_c)(id, option .. "_lost", jsonc.stringify(record))
+function save_lost_node(id, option, node, set, group_names)
+	(set or uci_set_c)(id, option .. "_lost", jsonc.stringify(get_lost_record(node, group_names)))
 end
 
 -- 返回 option 引用的已删除节点的记录；引用后来改过时，旧记录不再适用
 function get_lost_node(section, option)
 	local record = section[option .. "_lost"] and jsonc.parse(section[option .. "_lost"])
-	return record and record[".name"] == section[option] and record or nil
+	if type(record) ~= "table" or record[".name"] ~= section[option] then return nil end
+	record.is_record = true
+	return record
 end
 
 -- 订阅组改名时，节点的分组、按组批量添加的设置和已删除节点的记录跟着改名

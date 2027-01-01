@@ -166,6 +166,8 @@ load_nodes_table()
 -- 更新订阅会重新创建节点，能确定是同一节点时记下 原节点 id → 新节点 id；holders 只含链式设置也带过去的
 local renamed, holders = {}, {}
 local server_changed = false
+-- 删除节点之前各组的备注，用来判断重新订阅到的是不是同一个节点
+local group_names = api.get_group_names()
 
 -- 获取各项动态配置的当前服务器，可以用 get 和 set， get必须要获取到节点表
 local CONFIG = {}
@@ -179,7 +181,7 @@ do
 	-- keep：前置节点、落地节点、设了前置的目标节点，以及原来带有链式设置、已经丢失的节点。
 	-- 找不到替代时保留引用，由生成配置时阻断，避免流量直连、链路悄悄变短或换成别的节点
 	local function save_lost_node(config, id, option, set)
-		api.save_lost_node(id, option, config.currentNode, set)
+		api.save_lost_node(id, option, config.currentNode, set, group_names)
 		log(1, api.i18n.translatef("[%s] The original node no longer exists. The setting is kept and chains using it are blocked. It is restored automatically once a subscription contains the original node again, or you can select another node.", config.remarks))
 	end
 
@@ -1959,6 +1961,8 @@ local function truncate_nodes(group)
 end
 
 local CHAIN_TARGET = { ["1"] = "preproxy_node", ["2"] = "to_node", ["3"] = "outbound_iface" }
+-- 带过去链式设置时，几个原节点分不清谁是谁的。它们的编号不能直接换成新节点的
+local unsure = {}
 
 -- 节点生效的链式设置；启用了前置但没有选择时会阻断，也算设置
 local function get_chain_sign(node)
@@ -1986,19 +1990,26 @@ local function get_group_chain(sub_cfg, node_type)
 	return chain
 end
 
--- 原节点带有的前置或落地在换节点时不能悄悄丢掉：返回检查函数，替代的节点也要有同样的设置。
--- 由订阅组写入、订阅组里已经取消的不再要求
+-- 各订阅组的设置，键为小写的组名
+local sub_cfgs
+local function get_sub_cfg(group)
+	if not sub_cfgs then
+		sub_cfgs = {}
+		uci_foreach("subscribe_list", function(o) sub_cfgs[(o.remark or ""):lower()] = o end)
+	end
+	return sub_cfgs[(group or ""):lower()]
+end
+
+-- 原节点带有的前置或落地在换节点时不能悄悄丢掉：返回检查函数，替代的节点也要带有链式设置
 local function need_chain(config)
 	local current = config.currentNode
 	local check = config.chain_check or api.is_chained
 	if not check(current) then return nil end
-	if get_manual_sign(current) == "" then
-		local sub_cfg
-		uci_foreach("subscribe_list", function(o)
-			if (o.remark or ""):lower() == (current.group or ""):lower() then sub_cfg = o end
-		end)
-		if not get_group_chain(sub_cfg, current.type) then return nil end
-	end
+	-- 链式设置以订阅组为准。订阅组改换方式后，节点带有它现在写入的设置就行
+	local chain = get_group_chain(get_sub_cfg(current.group), current.type)
+	if chain then return function(node) return get_chain_sign(node) == chain.chain_proxy_sub end end
+	-- 由订阅组写入、订阅组里已经取消的不再要求；手工设置的要有同样的设置
+	if get_manual_sign(current) == "" then return nil end
 	return function(node) return node.chain_proxy == current.chain_proxy and check(node) end
 end
 
@@ -2023,11 +2034,25 @@ local function match_priority(old, node)
 	if same_remarks then return 5 end
 end
 
+-- 节点匹配字段及权重：同级候选仅比较身份、分流和协议特征。
+-- 匹配字段的权重累加，关键字段权重应大于所有辅助字段权重之和。
+local match_fields = {
+	-- 用户及认证信息
+	uuid = 3, username = 3, password = 3, hysteria_auth_password = 3, hysteria2_auth_password = 3,
+	snell_psk = 3, wireguard_public_key = 3, reality_publicKey = 3, masque_warp_public_key = 3,
+	-- 路径及服务名称
+	ws_path = 3, http_path = 3, xhttp_path = 3, httpupgrade_path = 3,
+	tcp_guise_http_path = 3, grpc_serviceName = 3, masque_path = 3,
+	-- 请求域名及 SNI
+	ws_host = 3, http_host = 3, xhttp_host = 3, httpupgrade_host = 3,
+	tcp_guise_http_host = 3, tls_serverName = 3,
+	-- 协议及传输方式，仅作辅助
+	protocol = 1, transport = 1
+}
+
 local function match_score(old, node)
-	-- 已删除节点的记录里只有校验值
-	if old.digests then old, node = old.digests, api.get_match_digests(node) end
 	local score = 0
-	for key, weight in pairs(api.MATCH_FIELDS) do
+	for key, weight in pairs(match_fields) do
 		local a, b = old[key], node[key]
 		-- UCI 列表按内容比较。
 		if type(a) == "table" and type(b) == "table" then
@@ -2038,13 +2063,62 @@ local function match_score(old, node)
 	return score
 end
 
+local function get_name_key(node)
+	return table.concat({ (node.group or ""):lower(), node.remarks or "" }, "\n")
+end
+
+local function get_place_key(node)
+	return table.concat({ (node.group or ""):lower(), node.type or "", (node.address or ""):lower(), node.port or "" }, "\n")
+end
+
+-- 更新后的节点分别按备注，按类型、地址和端口归类。各处引用共用，只归类一次
+local sorted
+local function sort_nodes(nodes)
+	if not sorted or sorted.nodes ~= nodes then
+		sorted = { nodes = nodes, names = {}, places = {} }
+		for _, node in ipairs(nodes) do
+			local name, place = get_name_key(node), get_place_key(node)
+			sorted.names[name], sorted.places[place] = sorted.names[name] or {}, sorted.places[place] or {}
+			table.insert(sorted.names[name], node)
+			table.insert(sorted.places[place], node)
+		end
+	end
+	return sorted
+end
+
+-- 用到链式设置的引用只换成能确定是同一个的节点，不能确定时返回 nil，由调用方保留引用并阻断：
+-- 备注没有变、更新前后都没有重名的，就是同一个，地址可以换过；有重名的，类型、地址和端口也要相同。
+-- 仍有几个的，以及备注换过的，账户、路径和域名等也要相同；备注是原来就有的，则是另一个节点
+local function find_same_node(nodes, current, is_usable)
+	local old, list = api.get_lost_record(current, group_names), sort_nodes(nodes)
+	local place, found, sure = get_place_key(old), {}, false
+	local same_name = list.names[get_name_key(old)]
+	if same_name then
+		sure = #same_name == 1 and not old.twins
+		for _, node in ipairs(same_name) do
+			if sure or get_place_key(node) == place then found[#found + 1] = node end
+		end
+		sure = sure or #found == 1 and old.twins ~= "node"
+	else
+		for _, node in ipairs(list.places[place] or {}) do
+			if not api.is_known_name(old, node.remarks) then found[#found + 1] = node end
+		end
+	end
+	for _, node in ipairs(found) do
+		if (sure or api.get_node_digest(node) == old.digest) and is_usable(node) then return node end
+	end
+end
+
 local function select_node(nodes, config, parentConfig)
 	local log_level = parentConfig and 2 or 1
 	if config.currentNode then
 		local server
 		if parentConfig and not parentConfig.usedNodes then parentConfig.usedNodes = {} end
 		local usedNodes = parentConfig and parentConfig.usedNodes or config.usedNodes
-		local current_id = renamed[config.currentNode[".name"]] or config.currentNode[".name"] or config.currentNode.Socks
+		local all_nodes, check = nodes, need_chain(config)
+		local strict = config.keep or check
+		local old_id = config.currentNode[".name"]
+		local current_id = not (strict and unsure[old_id]) and renamed[old_id] or old_id or config.currentNode.Socks
 		-- 已用于替换其他旧节点的候选节点，不再参与本列表的匹配。
 		if usedNodes then
 			local available_nodes = {}
@@ -2072,18 +2146,20 @@ local function select_node(nodes, config, parentConfig)
 				end
 			end
 		end
-		local check = not server and need_chain(config)
-		if check then
-			local chained_nodes = {}
-			for _, node in pairs(nodes) do
-				if check(node) then
-					chained_nodes[#chained_nodes + 1] = node
+		if not server and strict then
+			local node = find_same_node(all_nodes, config.currentNode, function(node)
+				local used_by = usedNodes and usedNodes[node[".name"]]
+				return (not used_by or used_by == current_id) and (not check or check(node))
+			end)
+			if node then
+				if config.log == nil or config.log == true then
+					log(log_level, api.i18n.translatef("Update [%s]", config.remarks) .. " " .. api.i18n.translate("Matching node:") .. " " .. node.remarks)
 				end
+				server = node[".name"]
 			end
-			nodes = chained_nodes
 		end
 		-- 优先级越小越优先；仅同级时评分，同分保留先匹配的节点。
-		if not server then
+		if not server and not strict then
 			local old = config.currentNode
 			local best, priority, score
 			for _, node in ipairs(nodes) do
@@ -2109,7 +2185,7 @@ local function select_node(nodes, config, parentConfig)
 			log(log_level, api.i18n.translatef("[%s] The original node used chained proxies and no node with the same settings was found. Removed.", config.remarks))
 			if config.delete and not usedNodes then config.delete(config) end
 		elseif not parentConfig and not usedNodes then
-			if not server and (config.keep or check) then
+			if not server and strict then
 				if config.lost then config.lost(config) end
 			-- 还不行 随便找一个
 			elseif not server then
@@ -2171,9 +2247,10 @@ local function match_nodes(old_nodes, new_nodes)
 		end
 		return true
 	end
-	local function pair(olds, news)
+	local function pair(olds, news, is_sure)
 		for i = 1, math.min(#olds, #news) do
 			matched[news[i]], done[olds[i]] = olds[i], true
+			if not is_sure then unsure[olds[i][".name"]] = true end
 		end
 	end
 	for _, by_remarks in ipairs({ true, false }) do
@@ -2181,13 +2258,20 @@ local function match_nodes(old_nodes, new_nodes)
 		local function is_compared(key)
 			return key ~= "group" and not key:find("^domain_") and (by_remarks or key ~= "remarks")
 		end
-		-- 在界面保存节点会增减选项，因此只比较双方都有的字段
-		local function is_same(old, new)
-			for key, value in pairs(new) do
-				local a, b = text(old[key]), text(value)
-				if is_compared(key) and a ~= "" and b ~= "" and a ~= b then return false end
+		local function join(node, keys)
+			local values = {}
+			for i, key in ipairs(keys) do values[i] = text(node[key]) end
+			return table.concat(values, "\0")
+		end
+		-- 备注还在用的原节点不是换了备注；新节点的备注原来就有的，是另一个原节点换了地址
+		local old_names, new_names = {}, {}
+		if not by_remarks then
+			for _, old in ipairs(old_nodes) do
+				if not done[old] then old_names[text(old.remarks)] = true end
 			end
-			return true
+			for _, new in ipairs(new_nodes) do
+				if not matched[new] then new_names[text(new.remarks)] = true end
+			end
 		end
 		local buckets = {}
 		local function get_bucket(node)
@@ -2196,34 +2280,61 @@ local function match_nodes(old_nodes, new_nodes)
 			return buckets[key]
 		end
 		for _, old in ipairs(old_nodes) do
-			if not done[old] then tinsert(get_bucket(old).olds, old) end
+			if not done[old] and not new_names[text(old.remarks)] then tinsert(get_bucket(old).olds, old) end
 		end
 		-- 比较的字段完全相同的新节点归为一种
 		for _, new in ipairs(new_nodes) do
-			if not matched[new] then
-				local fields = {}
+			if not matched[new] and not old_names[text(new.remarks)] then
+				local keys = {}
 				for key, value in pairs(new) do
-					if is_compared(key) then fields[#fields + 1] = key .. "=" .. text(value) end
+					if is_compared(key) and text(value) ~= "" then keys[#keys + 1] = key end
 				end
-				table.sort(fields)
-				local id, kinds = table.concat(fields, "\n"), get_bucket(new).kinds
+				table.sort(keys)
+				local shape, kinds = table.concat(keys, "\n"), get_bucket(new).kinds
+				local id = shape .. "\0" .. join(new, keys)
 				if not kinds[id] then
-					kinds[id] = { olds = {}, news = {} }
+					kinds[id] = { shape = shape, keys = keys, olds = {}, news = {} }
 					tinsert(kinds, kinds[id])
 				end
 				tinsert(kinds[id].news, new)
 			end
 		end
 		for _, bucket in pairs(buckets) do
+			-- 在界面保存节点会增减选项，因此只比较双方都有的字段。新节点按有哪些字段分类，每类按双方都有的字段列表查找，
+			-- 不逐个比较：几千个节点的地址、端口都相同时也不会太慢
+			local shapes = {}
+			for _, kind in ipairs(bucket.kinds) do
+				shapes[kind.shape] = shapes[kind.shape] or { keys = kind.keys, kinds = {}, indexes = {} }
+				tinsert(shapes[kind.shape].kinds, kind)
+			end
+			local function find_kind(old)
+				local count, found = 0, nil
+				for _, shape in pairs(shapes) do
+					local keys = {}
+					for _, key in ipairs(shape.keys) do
+						if text(old[key]) ~= "" then keys[#keys + 1] = key end
+					end
+					local id = table.concat(keys, "\n")
+					local index = shape.indexes[id]
+					if not index then
+						index = {}
+						for _, kind in ipairs(shape.kinds) do
+							local values = join(kind.news[1], keys)
+							index[values] = { kind = kind, count = (index[values] and index[values].count or 0) + 1 }
+						end
+						shape.indexes[id] = index
+					end
+					local same = index[join(old, keys)]
+					if same then count, found = count + same.count, same.kind end
+				end
+				return count, found
+			end
 			local rest_olds, rest_news = {}, {}
 			for _, old in ipairs(bucket.olds) do
-				local found = {}
-				for _, kind in ipairs(bucket.kinds) do
-					if is_same(old, kind.news[1]) then found[#found + 1] = kind end
-				end
-				if #found == 1 then
-					tinsert(found[1].olds, old)
-				elseif #found == 0 then
+				local count, kind = find_kind(old)
+				if count == 1 then
+					tinsert(kind.olds, old)
+				elseif count == 0 then
 					tinsert(rest_olds, old)
 				end
 			end
@@ -2231,11 +2342,15 @@ local function match_nodes(old_nodes, new_nodes)
 				if #kind.olds == 0 then
 					for _, new in ipairs(kind.news) do tinsert(rest_news, new) end
 				elseif same_chain(kind.olds) and #kind.news <= #kind.olds or by_remarks and #kind.news >= #kind.olds then
-					pair(kind.olds, kind.news)
+					local is_sure = true
+					for i = 2, #kind.olds do
+						is_sure = is_sure and api.get_node_digest(kind.olds[i]) == api.get_node_digest(kind.olds[1])
+					end
+					pair(kind.olds, kind.news, is_sure)
 				end
 			end
 			-- 类型、备注、地址、端口都相同，只是密码等换过
-			if by_remarks and #rest_news <= #rest_olds and same_chain(rest_olds) then pair(rest_olds, rest_news) end
+			if by_remarks and #rest_news <= #rest_olds and same_chain(rest_olds) then pair(rest_olds, rest_news, #rest_olds == 1) end
 		end
 	end
 	return matched
