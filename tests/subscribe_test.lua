@@ -22,7 +22,7 @@ local old = { [".name"] = "old", type = "Xray", remarks = "旧", address = "old.
 local new = { [".name"] = "new", type = "Xray", remarks = "新", address = "new.example.com", port = "443", group = "g", add_mode = "2" }
 local renewed = { [".name"] = "id2", type = "Xray", remarks = "旧", address = "old.example.com", port = "443", group = "g", add_mode = "2" }
 local function load_functions(config)
-	local env = setmetatable({ CONFIG = config, nodes_table = { new }, load_nodes_table = function() end, renamed = {}, api = api, log = function() end, uci_foreach = function() end,
+	local env = setmetatable({ CONFIG = config, nodes_table = { new }, load_nodes_table = function() end, load_references = function() end, renamed = {}, api = api, log = function() end, uci_foreach = function() end,
 		uci_del = function() end, uci_save = function() end }, { __index = _G })
 	local chunk = assert(loadstring(src:sub(first, last - 1) .. "\nreturn truncate_nodes, select_node"))
 	setfenv(chunk, env)
@@ -62,7 +62,7 @@ local function written(sub_cfg)
 	end
 	local store = { front = { type = "SS-Rust", add_mode = "1" }, land = { type = "Xray", add_mode = "1" } }
 	local env = setmetatable({ nodeResult = { { remark = "g", list = list, sub_cfg = sub_cfg } }, CONFIG = {}, c_config = "passwall",
-		renamed = {}, holders = {}, load_nodes_table = function() end, save_server = function() end,
+		renamed = {}, holders = {}, load_nodes_table = function() end, load_references = function() end, save_server = function() end,
 		log = function() end, uci_foreach = function() end, uci_get = function(id, key) return store[id] and store[id][key] end,
 		api = { gen_random_char = function() return "id" end }, uci = { section = function(_, _, _, _, v) created[v.remarks] = v end } }, { __index = _G })
 	local chunk = assert(loadstring(src:sub(first, last - 1) .. "\nend\nreturn update_node"))
@@ -961,6 +961,29 @@ do
 	airports(); subscribe(links(vmess("戊")), { ids = "gone,A" }); eq("编号不存在", names() .. tostring(has_log("gone")), "丙,戊true")
 	airports(); R = subscribe(links(vmess("戊")), { b = function() api.uci_del_c("B"); return links(vmess("丁")) end })
 	eq("下载期间删除了订阅", names() .. " " .. tostring(api.uci_get_c("B")) .. " " .. tostring(has_log("订阅过程中发生错误")), "丙,戊 nil false")
+
+	-- 下载期间在页面上改过的选择，以改过的为准
+	local places = { { "@global[0]", "node" }, { "s", "default_node" }, { "k", "node" }, { "c", "node" }, { "V", "outbound_node" } }
+	local function choose(name) for _, v in ipairs(places) do api.uci_set_c(v[1], v[2], named(name)[".name"]) end end
+	airports({ s = { type = "Xray", protocol = "_shunt", remarks = "s" }, k = { [".type"] = "socks", port = "1081" }, c = { [".type"] = "acl_rule" }, m = manual("m") }); choose("甲")
+	subscribe(links(vmess("甲"), vmess("乙")), { b = function() choose("乙"); return links(vmess("丙")) end })
+	local chosen = {}; for i, v in ipairs(places) do chosen[i] = api.uci_get_c(api.uci_get_c(v[1], v[2]), "remarks") or "悬空" end
+	eq("下载期间改了选择", table.concat(chosen, " "), "乙 乙 乙 乙 乙")
+	local lost = api.uci_get_c("k", "node")
+	subscribe(links(vmess("戊")), { b = function() api.uci_set_c("m", "chain_proxy", "1"); api.uci_set_c("m", "preproxy_node", "k"); return links(vmess("丙")) end })
+	eq("下载期间 Socks 服务改作前置", tostring(api.uci_get_c("k", "node") == lost) .. tostring(api.uci_get_c("k", "node_lost") ~= nil), "truetrue")
+	-- 订阅的设置改过时，按旧设置处理会缺少前置，或写到旧的分组名下，这次不更新
+	for name, change in pairs({
+		["设了前置"] = function() api.uci_set_c("A", "chain_proxy", "1"); api.uci_set_c("A", "preproxy_node", "p") end,
+		["改了名"] = function() api.uci_set_c("A", "remark", "新机场"); for _, n in ipairs({ "甲", "乙" }) do api.uci_set_c(named(n)[".name"], "group", "新机场") end end,
+		["改了关键字"] = function() api.uci_set_c("A", "filter_keyword_mode", "1"); api.uci_set_c("A", "filter_discard_list", { "戊" }) end,
+		["保存了页面"] = function() end
+	}) do
+		-- 与页面一样，保存设置时清掉 md5
+		airports(); local R = subscribe(links(vmess("戊")), { b = function() change(); api.uci_del_c("A", "md5"); return links(vmess("丁")) end })
+		eq("下载期间订阅" .. name, names() .. " " .. tostring(R.ok) .. tostring(R.clean) .. tostring(has_log("【机场A】的设置在下载期间改过")), "丁,乙,甲 truetruetrue")
+		subscribe(links(vmess("戊"), vmess("己")), { mode = "auto", b = links(vmess("丁")) }); eq("  下次更新（" .. name .. "）", names(), name == "改了关键字" and "丁,己" or "丁,己,戊")
+	end
 	airports(); api.uci_set_c("A", "url", "https://a.example.com/sub?a=1&b=$(echo x)`id`\"'$HOME"); api.uci_set_c("A", "user_agent", "a\"; echo x; \"$(id) 'b'")
 	local R = start({ "start", "A", "manual" }, { feed = { ["https://a.example.com/sub?a=1&b=$(echo x)`id`\"'$HOME"] = links(vmess("戊")) } })
 	local agent; for i, v in ipairs(R.curl[1]) do if v == "--user-agent" then agent = R.curl[1][i + 1] end end

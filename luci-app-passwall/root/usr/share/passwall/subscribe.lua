@@ -175,14 +175,15 @@ load_nodes_table()
 -- 更新订阅会重新创建节点，能确定是同一节点时记下 原节点 id → 新节点 id；holders 只含链式设置也带过去的
 local renamed, holders = {}, {}
 local server_changed = false
--- 删除节点之前各组的备注，用来判断重新订阅到的是不是同一个节点
-local group_names = api.get_group_names()
--- 链路中的各跳。其中的 Socks 服务、分流和分组所用的节点也在链路上，只能换成能确定是同一个的节点
-local hops = api.get_hops()
+-- group_names：删除节点之前各组的备注，用来判断重新订阅到的是不是同一个节点。
+-- hops：链路中的各跳。其中的 Socks 服务、分流和分组所用的节点也在链路上，只能换成能确定是同一个的节点
+local group_names, hops
 
 -- 获取各项动态配置的当前服务器，可以用 get 和 set， get必须要获取到节点表
 local CONFIG = {}
-do
+-- 到改动节点之前才读取：下载需要一些时间，用开始时的设置会把用户这期间改过的选择换回去
+local function load_references()
+	group_names, hops = api.get_group_names(), api.get_hops()
 	-- 已删除的订阅节点仍按原来的记录参与匹配；手动添加的节点删除后不自动换成别的
 	local function get_subscribed_lost_node(section, option)
 		local record = api.get_lost_node(section, option)
@@ -2011,6 +2012,7 @@ local function save_server()
 end
 
 local function truncate_nodes(group)
+	load_references()
 	uci_foreach("nodes", function(node)
 		if node.add_mode == "2" then
 			if (not group) or (group:lower() == (node.group or ""):lower()) then
@@ -2465,6 +2467,7 @@ local function update_node(manual)
 		log(1, api.i18n.translate("No node information updates are available."))
 		return false
 	end
+	load_references()
 
 	local group = {}
 	for _, v in ipairs(nodeResult) do
@@ -2735,6 +2738,20 @@ local execute = function()
 
 		local manual_sub = arg[3] == "manual"
 
+		-- 一个订阅用到的全部设置，用来判断下载期间有没有改过
+		local function get_settings(id)
+			local list = {}
+			for _, section in ipairs({ uci_get(id) or {}, uci_get("@global_subscribe[0]") or {} }) do
+				for key, value in pairs(section) do
+					if key:sub(1, 1) ~= "." then list[#list + 1] = key .. "=" .. (type(value) == "table" and table.concat(value, "\n") or value) end
+				end
+			end
+			table.sort(list)
+			return table.concat(list, "\0")
+		end
+		local settings = {}
+		for _, value in ipairs(subscribe_list) do settings[value[".name"]] = get_settings(value[".name"]) end
+
 		local function fetch(value)
 			local cfgid = value[".name"]
 			local remark = value.remark or ""
@@ -2841,9 +2858,17 @@ local execute = function()
 				log(1, api.i18n.translatef("[%s] Subscription failed. This could be due to an invalid subscription address or a network issue. Please diagnose the problem! [%s]", (value.remark or ""), tostring(value.http_code or 0)))
 			end
 		end
-		-- 下载需要一些时间，这期间订阅可能已经被删除
+		-- 下载需要一些时间，这期间订阅可能已经被删除或改过设置。按旧设置处理会缺少前置，或写到旧的分组名下，因此改过的这次不更新。
+		-- 旧版 LuCI 读过的配置留在内存里，要重新读取
+		uci:unload(c_config)
+		uci:unload(api.s_config)
 		for i = #nodeResult, 1, -1 do
-			if not uci_get(nodeResult[i].sub_cfg[".name"]) then table.remove(nodeResult, i) end
+			local id = nodeResult[i].sub_cfg[".name"]
+			if not uci_get(id) then
+				table.remove(nodeResult, i)
+			elseif get_settings(id) ~= settings[id] then
+				log(1, api.i18n.translatef("Subscription: [%s] Its settings were changed during the download, so it was not updated this time. Please update it again.", table.remove(nodeResult, i).remark))
+			end
 		end
 		local nodes_changed = update_node(0)
 		local info_changed = update_subscribe_info()

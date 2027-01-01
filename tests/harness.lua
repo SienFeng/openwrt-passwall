@@ -47,6 +47,7 @@ function cursor:get(_, id, opt)
 	if opt then return deep(s[opt]) end
 	return s[".type"]
 end
+function cursor:unload() return true end
 function cursor:foreach(_, stype, fn)
 	local ids = {}
 	for id, s in pairs(db) do if s[".type"] == stype then ids[#ids + 1] = id end end
