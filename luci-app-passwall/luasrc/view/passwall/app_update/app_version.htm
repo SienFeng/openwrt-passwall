@@ -111,7 +111,6 @@ local com = self.com
 			ckeckDetailElm.textContent = "";
 		}
 		XHR.get('<%=api.url("check_")%>' + app, {
-			token: tokenStr,
 			arch: ''
 		}, function (x, json) {
 			removePageNotice();
@@ -133,15 +132,18 @@ local com = self.com
 					btn.value = clickToUpdateText;
 					btn.placeholder = clickToUpdateText;
 
-					if (ckeckDetailElm) {
-						var urlNode = '';
-						if (json.remote_version) {
-							urlNode = '<em style="color:red;">' + json.remote_version + '</em>';
-							if (json.html_url) {
-								urlNode = '<a href="' + json.html_url + '" target="_blank">' + urlNode + '</a>';
-							}
+					if (ckeckDetailElm && json.remote_version) {
+						var version = document.createElement('em');
+						version.style.color = 'red';
+						version.textContent = json.remote_version;
+						if (/^https:\/\//.test(json.html_url)) {
+							var link = document.createElement('a');
+							link.href = json.html_url;
+							link.target = '_blank';
+							link.appendChild(version);
+							version = link;
 						}
-						ckeckDetailElm.innerHTML = urlNode;
+						ckeckDetailElm.appendChild(version);
 					}
 				} else {
 					setButtonDisabled(btn, true);
@@ -202,7 +204,6 @@ local com = self.com
 			}
 			downloadProgressPending = true;
 			XHR.get(appUpdateUrl, {
-				token: tokenStr,
 				task: 'progress',
 				id: downloadId,
 				total_size: totalSize
@@ -221,8 +222,8 @@ local com = self.com
 
 		function download(part) {
 			var asset = assets[part - 1];
-			XHR.get(appUpdateUrl, {
-				token: tokenStr, url: asset.browser_download_url,
+			pwPost(appUpdateUrl, {
+				url: asset.browser_download_url,
 				size: (app === appname && part === 1 ? totalSize : asset.size) / 1024,
 				id: downloadId, part: part
 			}, function (x, json) {
@@ -238,8 +239,8 @@ local com = self.com
 					installLuci(btn, appUpdateUrl, downloadId, assets.map(function (asset) { return { package_name: asset.package_name }; }));
 				} else if (json.zip) {
 					btn.value = decompressioningText;
-					XHR.get(appUpdateUrl, {
-						token: tokenStr, task: 'extract', file: json.file, subfix: appInfo.type || ''
+					pwPost(appUpdateUrl, {
+						task: 'extract', file: json.file, subfix: appInfo.type || ''
 					}, function (x, json) {
 						if (!json || json.code) {
 							removePageNotice(app);
@@ -247,11 +248,11 @@ local com = self.com
 						} else {
 							move(btn, app, appUpdateUrl, json.file);
 						}
-					}, 300);
+					});
 				} else {
 					move(btn, app, appUpdateUrl, json.file);
 				}
-			}, 300);
+			});
 		}
 		download(1);
 	}
@@ -260,18 +261,17 @@ local com = self.com
 		btn.value = movingText;
 
 		// Move file to target dir
-		XHR.get(url, {
-			token: tokenStr,
+		pwPost(url, {
 			task: 'move',
 			file: file
 		}, function (x, json) {
 			removePageNotice(app);
-			if (json.code) {
-				onRequestError(btn, json.error);
+			if (!json || json.code) {
+				onRequestError(btn, json && json.error);
 			} else {
 				onUpdateSuccess(btn);
 			}
-		}, 300)
+		});
 	}
 	function installLuci(btn, url, id, packages) {
 		btn.value = installingText;
@@ -422,7 +422,7 @@ local com = self.com
 		if (coms.length > 0) {
 			for (let i = 0; i < coms.length; i++) {
 				let key = coms[i].getAttribute("key");
-				coms[i].innerHTML = "<%=translate("Collecting data...")%>";
+				coms[i].textContent = "<%=translate("Collecting data...")%>";
 				XHR.get('<%=api.url("version_")%>' + key, null, function(x, result) {
 					coms[i].textContent = (x && x.status == 200 && result && result.code == 1 && result.data)
 						? result.data : "<%=translate("Null")%>";

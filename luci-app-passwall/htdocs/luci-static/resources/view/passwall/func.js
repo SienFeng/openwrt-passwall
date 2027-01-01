@@ -56,6 +56,37 @@ function get_current_url() {
 	return window.location.origin + window.location.pathname;
 }
 
+// 会改动设置、删除文件或执行动作的接口只接受带 token 的 POST，pwToken 由页面给出。
+// 旧版 LuCI 没有静态的 XHR.post()，实例的回调也没有解析好的 JSON，所以不用它。
+function pwPost(url, params, callback) {
+	const xhr = new XMLHttpRequest();
+	xhr.open("POST", url, true);
+	xhr.onloadend = function() {
+		let json = null;
+		try { json = JSON.parse(xhr.responseText); } catch (e) {}
+		callback(xhr, json);
+	};
+	xhr.send(new URLSearchParams(Object.assign({ token: pwToken }, params)));
+}
+
+// 处理后会跳转的接口：像普通表单一样提交，由浏览器跟随跳转
+function pwSubmit(url, params) {
+	const form = document.createElement("form");
+	const fields = Object.assign({ token: pwToken }, params);
+	form.method = "post";
+	form.action = url;
+	form.style.display = "none";
+	Object.keys(fields).forEach(name => {
+		const input = document.createElement("input");
+		input.type = "hidden";
+		input.name = name;
+		input.value = fields[name];
+		form.appendChild(input);
+	});
+	document.body.appendChild(form);
+	form.submit();
+}
+
 // 每次只传递决定控件布局的选择，避免把旧节点的规则组带到新节点。
 function pwPreview(params) {
 	const url = new URL(window.location.href);

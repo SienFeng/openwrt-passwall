@@ -635,17 +635,17 @@ table td, .table .td {
 				const master = document.getElementById("node_list");
 				const dom = master.getElementsByClassName("cbi-tab")[0];
 				const current_group = dom ? (dom.getAttribute("group_name") || "default") : "default";
-				window.location.href='<%=api.url("add_node")%>?redirect=1&group=' + encodeURIComponent(current_group);
+				pwSubmit('<%=api.url("add_node")%>', { redirect: 1, group: current_group });
 				break;
 			case "copy":
-				window.location.href = '<%=api.url("copy_node")%>' + "?section=" + cbi_id;
+				pwSubmit('<%=api.url("copy_node")%>', { section: cbi_id });
 				break;
 			case "edit":
 				window.location.href='<%=api.url("node_config")%>/' + cbi_id;
 				break;
 			case "del":
 				confirm_chain_dependents([cbi_id]).then((ok) => {
-					if (ok) window.location.href = '<%=api.url("delete_select_nodes")%>' + "?redirect=1&ids=" + cbi_id;
+					if (ok) pwSubmit('<%=api.url("delete_select_nodes")%>', { redirect: 1, ids: cbi_id });
 				});
 				break;
 			case "row_top":
@@ -662,9 +662,9 @@ table td, .table .td {
 				break;
 			case "del_all":
 				if (confirm('<%:Are you sure to clear all nodes?%>') == true){
-					XHR.get('<%=api.url("clear_all_nodes")%>', null,
+					pwPost('<%=api.url("clear_all_nodes")%>', null,
 					function(x, data) {
-						if(x && x.status == 200) {
+						if(x.status == 200) {
 							window.location.href = '<%=api.url("node_list")%>';
 						} else {
 							alert("<%:Error%>");
@@ -791,7 +791,7 @@ table td, .table .td {
 		try {
 			const response = await fetch('<%=api.url("delete_select_nodes")%>', {
 				method: 'POST',
-				body: new URLSearchParams({ ids: ids.join() })
+				body: new URLSearchParams({ token: pwToken, ids: ids.join() })
 			});
 			if (!response.ok) throw new Error(response.status);
 			ajax.abortAll();
@@ -1310,6 +1310,7 @@ table td, .table .td {
 						return;
 					};
 					const formData = new FormData();
+					formData.append("token", pwToken);
 					formData.append("chunk", chunk);
 					formData.append("chunk_index", currentChunk);
 					formData.append("total_chunks", totalChunks);
@@ -1368,12 +1369,12 @@ table td, .table .td {
 				}
 				if (ids.length > 0) {
 					ajax.abortAll();
-					XHR.get('<%=api.url("reassign_group")%>', {
+					pwPost('<%=api.url("reassign_group")%>', {
 						group: group,
 						ids: ids.join(",")
 					},
 					function(x, data) {
-						if (x && x.status == 200) {
+						if (x.status == 200) {
 							window.location.href = '<%=api.url("node_list")%>';
 						} else {
 							alert("<%:Error%>");
@@ -1405,7 +1406,7 @@ table td, .table .td {
 		set(type, config) {
 			if (confirm('<%:Are you sure set this node?%>') == true){
 				ajax.abortAll();
-				window.location.href = '<%=api.url("set_node")%>?type=' + type + '&config=' + config + '&section=' + this.section;
+				pwSubmit('<%=api.url("set_node")%>', { type: type, config: config, section: this.section });
 			}
 		}
 	}
@@ -1728,11 +1729,11 @@ table td, .table .td {
 		// Save node list options when they change.
 		function onChange(option, value, refresh) {
 			ajax.abortAll();
-			XHR.get('<%=api.url("save_node_list_opt")%>', {
+			pwPost('<%=api.url("save_node_list_opt")%>', {
 				option: option,
 				value: value
 			}, function(x) {
-				if (x && x.status == 200) {
+				if (x.status == 200) {
 					if (refresh) {
 						document.getElementById("node_list").innerHTML = "";
 						loadNodeList();

@@ -254,7 +254,9 @@ local api = self.map.api
 		}, 1000);
 		try {
 			for (let i = 0; i < packages.length; i++) {
-				await call(query({ id: id, part: i + 1, url: packages[i].browser_download_url, size: (i ? packages[i].size : total) / 1024 }));
+				await call(updateUrl, { method: "POST", body: new URLSearchParams({
+					token: token, id: id, part: i + 1, url: packages[i].browser_download_url, size: (i ? packages[i].size : total) / 1024
+				}) });
 			}
 			clearInterval(timer);
 			downloading = false;

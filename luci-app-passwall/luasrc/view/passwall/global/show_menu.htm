@@ -1,0 +1,10 @@
+<%
+local api = require "luci.passwall.api"
+-%>
+<%+header%>
+<h2><%:Pass Wall%></h2>
+<form method="post" action="<%=api.url("show")%>">
+	<input type="hidden" name="token" value="<%=token%>" />
+	<input class="btn cbi-button cbi-button-apply" type="submit" value="<%:Show in the main menu%>" />
+</form>
+<%+footer%>

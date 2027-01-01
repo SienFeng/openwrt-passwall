@@ -145,7 +145,40 @@ local function http_write_json_error(data)
 	http.write(jsonStringify({code = 0, data = data}))
 end
 
+-- 名称只能含有这些字符，与 uci 对节名和选项名的要求一致
+local function is_name(value)
+	return type(value) == "string" and value:match("^[%w_]+$") ~= nil
+end
+
+-- 取指定类型的节；名称不合法、不存在或类型不符时返回 nil
+local function get_section(id, section_type)
+	local section = is_name(id) and uci_get(id)
+	return section and section[".type"] == section_type and section or nil
+end
+
+local function alert_and_close(text)
+	http.prepare_content("text/html; charset=utf-8")
+	http.write(string.format("<script>alert('%s');window.close();</script>", i18n.translate(text)))
+end
+
+local function write_log_file(path)
+	if path and fs.access(path) then
+		http.prepare_content("text/plain; charset=utf-8")
+		http.write(luci.sys.exec("tail -n 5000 " .. util.shellquote(path)))
+	else
+		alert_and_close("Not enabled log")
+	end
+end
+
+-- 会改动设置、删除文件或执行动作的接口都要先通过 test_post_security()：只接受带 token 的 POST，
+-- 否则其他网页可以借用已登录的浏览器来调用
 function show_menu()
+	-- 这个地址由用户直接打开，先显示确认按钮，点击后再提交
+	if http.getenv("REQUEST_METHOD") ~= "POST" then
+		luci.template.render(appname .. "/global/show_menu")
+		return
+	end
+	if not luci.dispatcher.test_post_security() then return end
 	api.sh_uci_del(c_config, "@global[0]", "hide_from_luci", true)
 	api.remove("/tmp/luci-*")
 	luci.sys.call("/etc/init.d/rpcd restart >/dev/null")
@@ -153,6 +186,7 @@ function show_menu()
 end
 
 function hide_menu()
+	if not luci.dispatcher.test_post_security() then return end
 	api.sh_uci_set(c_config, "@global[0]", "hide_from_luci", "1", true)
 	api.remove("/tmp/luci-*")
 	luci.sys.call("/etc/init.d/rpcd restart >/dev/null")
@@ -160,6 +194,7 @@ function hide_menu()
 end
 
 function link_add_node()
+	if not luci.dispatcher.test_post_security() then return end
 	-- 分片接收以突破uhttpd的限制
 	local tmp_file = "/tmp/links.conf"
 	local chunk = http.formvalue("chunk")
@@ -174,21 +209,23 @@ function link_add_node()
 			mode = "w"
 		end
 		local f = io.open(tmp_file, mode)
-		if f then
-			f:write(chunk)
-			f:close()
+		local written = f and f:write(chunk)
+		if not (f and f:close() and written) then
+			http.status(500, "Write failed")
+			return
 		end
 		-- 如果是最后一片，才执行
 		if chunk_index + 1 == total_chunks then
-			luci.sys.call("lua /usr/share/passwall/subscribe.lua add " .. group)
+			luci.sys.call("lua /usr/share/passwall/subscribe.lua add " .. util.shellquote(group))
 		end
 	end
 end
 
 function socks_autoswitch_add_node()
+	if not luci.dispatcher.test_post_security() then return end
 	local id = http.formvalue("id")
 	local key = http.formvalue("key")
-	if id and id ~= "" and key and key ~= "" then
+	if get_section(id, "socks") and key and key ~= "" then
 		uci_set(id, "enable_autoswitch", "1")
 		local new_list = uci_get(id, "autoswitch_backup_node") or {}
 		for i = #new_list, 1, -1 do
@@ -208,9 +245,10 @@ function socks_autoswitch_add_node()
 end
 
 function socks_autoswitch_remove_node()
+	if not luci.dispatcher.test_post_security() then return end
 	local id = http.formvalue("id")
 	local key = http.formvalue("key")
-	if id and id ~= "" and key and key ~= "" then
+	if get_section(id, "socks") and key and key ~= "" then
 		uci_set(id, "enable_autoswitch", "1")
 		local new_list = uci_get(id, "autoswitch_backup_node") or {}
 		for i = #new_list, 1, -1 do
@@ -227,11 +265,15 @@ end
 
 function gen_client_config()
 	local id = http.formvalue("id")
+	if not get_section(id, "nodes") then
+		http.redirect(api.url("node_list"))
+		return
+	end
 	local config_file = api.TMP_PATH .. "/config_" .. id
 	luci.sys.call(string.format("/usr/share/passwall/app.sh run_socks flag=config_%s node=%s bind=127.0.0.1 socks_port=1080 config_file=%s no_run=1", id, id, config_file))
 	if nixio.fs.access(config_file) then
 		http.prepare_content("application/json")
-		http.write(luci.sys.exec("cat " .. config_file))
+		http.write(fs.readfile(config_file) or "")
 		api.remove(config_file)
 	else
 		http.redirect(api.url("node_list"))
@@ -250,52 +292,40 @@ end
 
 function get_redir_log()
 	local id = http.formvalue("id")
-	local path = api.TMP_PATH .. "/acl/" .. id
-
-	local function alert(msg)
-		http.prepare_content("text/html; charset=utf-8")
-		http.write(string.format("<script>alert('%s');window.close();</script>", i18n.translate(msg)))
+	if not is_name(id) then
+		alert_and_close("Not enabled log")
+		return
 	end
-
+	local path = api.TMP_PATH .. "/acl/" .. id
 	local name = "global"
-	if id and id ~= "default" then
+	if id ~= "default" then
 		local acl_node = uci_get(id, "node") or "nil"
 		local use_global_config = uci_get(id, "use_global_config") == "1"
 		local global_enabled = uci_get("@global[0]", "enabled") == "1"
 		if (use_global_config or acl_node == "default") and global_enabled then
 			path = api.TMP_PATH .. "/acl/default"
 			if uci_get("@global[0]", "log_node") ~= "1" then
-				alert("The access control node is the same as the global node. Please enable global logging.")
+				alert_and_close("The access control node is the same as the global node. Please enable global logging.")
 				return
 			end
 		else
 			name = "node"
 		end
 	end
-
-	path = path .. "/" .. name .. ".log"
-	if fs.access(path) then
-		http.prepare_content("text/plain; charset=utf-8")
-		http.write(luci.sys.exec("tail -n 5000 " .. util.shellquote(path)))
-	else
-		alert("Not enabled log")
-	end
+	write_log_file(path .. "/" .. name .. ".log")
 end
 
 function get_socks_log()
 	local name = http.formvalue("name")
-	local path = api.TMP_PATH .. "/" .. name .. ".log"
-	if fs.access(path) then
-		http.prepare_content("text/plain; charset=utf-8")
-		http.write(luci.sys.exec("tail -n 5000 " .. util.shellquote(path)))
-	else
-		http.prepare_content("text/html; charset=utf-8")
-		http.write(string.format("<script>alert('%s');window.close();</script>", i18n.translate("Not enabled log")))
-	end
+	write_log_file(is_name(name) and api.TMP_PATH .. "/" .. name .. ".log")
 end
 
 function get_chinadns_log()
 	local flag = http.formvalue("flag")
+	if not is_name(flag) then
+		alert_and_close("Not enabled log")
+		return
+	end
 	local path = api.TMP_PATH .. "/acl/" .. flag .. "/chinadns_ng.log"
 	if flag ~= "default" then
 		local acl_node = uci_get(flag, "node") or "nil"
@@ -303,38 +333,27 @@ function get_chinadns_log()
 		if (use_global_config or acl_node == "default") and uci_get("@global[0]", "enabled") == "1" then
 			path = api.TMP_PATH .. "/acl/default/chinadns_ng.log"
 			if uci_get("@global[0]", "log_chinadns_ng") ~= "1" then
-				http.prepare_content("text/html; charset=utf-8")
-				http.write(string.format("<script>alert('%s');window.close();</script>", i18n.translate("The access control node is the same as the global node. Please enable global logging.")))
+				alert_and_close("The access control node is the same as the global node. Please enable global logging.")
 				return
 			end
 		end
 	end
-	if fs.access(path) then
-		http.prepare_content("text/plain; charset=utf-8")
-		http.write(luci.sys.exec("tail -n 5000 " .. util.shellquote(path)))
-	else
-		http.prepare_content("text/html; charset=utf-8")
-		http.write(string.format("<script>alert('%s');window.close();</script>", i18n.translate("Not enabled log")))
-	end
+	write_log_file(path)
 end
 
 function get_smartdns_log()
-	local path = api.TMP_PATH .. "/acl/default/smartdns.log"
-	if fs.access(path) then
-		http.prepare_content("text/plain; charset=utf-8")
-		http.write(luci.sys.exec("tail -n 5000 " .. util.shellquote(path)))
-	else
-		http.prepare_content("text/html; charset=utf-8")
-		http.write(string.format("<script>alert('%s');window.close();</script>", i18n.translate("Not enabled log")))
-	end
+	write_log_file(api.TMP_PATH .. "/acl/default/smartdns.log")
 end
 
 function get_log()
 	-- luci.sys.exec("[ -f /tmp/log/passwall.log ] && sed '1!G;h;$!d' /tmp/log/passwall.log > /tmp/log/passwall_show.log")
+	-- 日志里有节点名称，不能当作网页显示
+	http.prepare_content("text/plain; charset=utf-8")
 	http.write(luci.sys.exec("[ -f '/tmp/log/passwall.log' ] && cat /tmp/log/passwall.log"))
 end
 
 function clear_log()
+	if not luci.dispatcher.test_post_security() then return end
 	luci.sys.call("echo '' > /tmp/log/passwall.log")
 end
 
@@ -417,6 +436,10 @@ function socks_status()
 	local index = http.formvalue("index")
 	local id = http.formvalue("id")
 	e.index = index
+	if not is_name(id) then
+		http_write_json(e)
+		return
+	end
 	e.socks_status = luci.sys.call(string.format("/bin/busybox top -bn1 | grep -v -E 'grep|acl/|acl_' | grep '%s/bin/' | grep '/%s' > /dev/null", appname, id)) == 0
 	local use_http = uci_get(id, "http_port") or 0
 	e.use_http = 0
@@ -432,7 +455,7 @@ function connect_status()
 	local e = {}
 	e.use_time = ""
 	local url = http.formvalue("url")
-	if not url or url == "" then
+	if not url or not url:match("^https?://") then
 		http_write_json(e)
 		return
 	end
@@ -468,19 +491,21 @@ end
 
 function ping_node()
 	local index = http.formvalue("index")
-	local address = http.formvalue("address")
+	local address = http.formvalue("address") or ""
 	local port = http.formvalue("port")
 	local type = http.formvalue("type") or "icmp"
+	-- 以 - 开头的内容会被当成命令的选项，也不可能是地址
+	if address:sub(1, 1) == "-" then address = "" end
 	local e = {}
 	e.index = index
 	if type == "tcping" and luci.sys.exec("echo -n $(command -v tcping)") ~= "" then
 		if api.is_ipv6(address) then
 			address = api.get_ipv6_only(address)
 		end
-		local _, result = api.exec_call_as_direct(string.format("tcping -q -c 1 -i 1 -t 2 -p %s %s 2>&1 | grep -o 'time=[0-9]*' | awk -F '=' '{print $2}' 2>/dev/null", util.shellquote(port or ""), util.shellquote(address or "")))
+		local _, result = api.exec_call_as_direct(string.format("tcping -q -c 1 -i 1 -t 2 -p %s %s 2>&1 | grep -o 'time=[0-9]*' | awk -F '=' '{print $2}' 2>/dev/null", util.shellquote(port or ""), util.shellquote(address)))
 		e.ping = result
 	else
-		local _, result = api.exec_call_as_direct("ping -c 1 -W 1 " .. util.shellquote(address or "") .. " 2>&1 | grep -o 'time=[0-9]*' | awk -F '=' '{print $2}' 2>/dev/null")
+		local _, result = api.exec_call_as_direct("ping -c 1 -W 1 " .. util.shellquote(address) .. " 2>&1 | grep -o 'time=[0-9]*' | awk -F '=' '{print $2}' 2>/dev/null")
 		e.ping = result
 	end
 	http_write_json(e)
@@ -491,7 +516,7 @@ function urltest_node()
 	local id = http.formvalue("id")
 	local e = {}
 	e.index = index
-	local result = luci.sys.exec("/usr/share/passwall/test.sh url_test_node " .. util.shellquote(id or ""))
+	local result = get_section(id, "nodes") and luci.sys.exec("/usr/share/passwall/test.sh url_test_node " .. id) or ""
 	local code, pretransfer, starttransfer = result:match("^%s*(%d+):([%d%.]+):([%d%.]+)%s*$")
 	code, pretransfer, starttransfer = tonumber(code), tonumber(pretransfer), tonumber(starttransfer)
 	if code and code > 0 then e.http_code = code end
@@ -503,24 +528,37 @@ function urltest_node()
 	http_write_json(e)
 end
 
-function update_config()
-	local id = http.formvalue("id") -- Node id
-	local data = http.formvalue("data") -- json new Data
-	if id and data then
-		local data_t = jsonParse(data) or {}
-		if next(data_t) then
-			for k, v in pairs(data_t) do
-				uci_set(id, k, v)
+-- data 是 JSON，值只能是字符串、数字或它们的列表；有一项不合法就全部不保存
+local function update_options(get, set, save)
+	local id = http.formvalue("id") or "" -- Node id
+	local data_t = jsonParse(http.formvalue("data") or "") -- json new Data
+	local valid = (is_name(id) or id:match("^@[%w_]+%[%d+%]$")) and get(id) and type(data_t) == "table" and next(data_t) ~= nil
+	if valid then
+		for k, v in pairs(data_t) do
+			valid = valid and is_name(k) and v ~= false
+			for _, item in ipairs(type(v) == "table" and v or { v }) do
+				valid = valid and (type(item) == "string" or type(item) == "number")
 			end
-			uci_save()
-			http_write_json_ok()
-			return
 		end
 	end
-	http_write_json_error()
+	if not valid then
+		http_write_json_error()
+		return
+	end
+	for k, v in pairs(data_t) do
+		set(id, k, v)
+	end
+	save()
+	http_write_json_ok()
+end
+
+function update_config()
+	if not luci.dispatcher.test_post_security() then return end
+	update_options(uci_get, uci_set, uci_save)
 end
 
 function add_node()
+	if not luci.dispatcher.test_post_security() then return end
 	local uid = api.gen_random_char()
 	local group = http.formvalue("group")
 	uci:section(c_config, "nodes", uid)
@@ -554,10 +592,18 @@ function add_node()
 	http_write_json({result = uid})
 end
 
+-- 把节点设为主节点，或设为分流节点中某条规则的目标
 function set_node()
+	if not luci.dispatcher.test_post_security() then return end
 	local type = http.formvalue("type")
 	local config = http.formvalue("config")
 	local section = http.formvalue("section")
+	local shunt = get_section(type, "nodes")
+	local is_rule = shunt and shunt.protocol == "_shunt" and (config == "default_node" or get_section(config, "shunt_rules"))
+	if not get_section(section, "nodes") or not (is_rule or type == "@global[0]" and config == "node") then
+		http.redirect(api.url("node_list"))
+		return
+	end
 	if type == "@global[0]" then
 		local node_protocol = uci_get(section, "protocol")
 		if node_protocol == "_shunt" then
@@ -578,10 +624,15 @@ function set_node()
 end
 
 function copy_node()
-	local section = http.formvalue("section")
+	if not luci.dispatcher.test_post_security() then return end
+	local node = get_section(http.formvalue("section"), "nodes")
+	if not node then
+		http.redirect(api.url("node_list"))
+		return
+	end
 	local uid = api.gen_random_char()
 	uci:section(c_config, "nodes", uid)
-	for k, v in pairs(uci_get(section)) do
+	for k, v in pairs(node) do
 		if not k:match("^%.") and k ~= "group" then
 			if k == "remarks" then v = (v or "") .. "(1)" end
 			uci_set(uid, k, v)
@@ -783,10 +834,13 @@ function get_node()
 end
 
 function reassign_group()
+	if not luci.dispatcher.test_post_security() then return end
 	local ids = http.formvalue("ids") or ""
 	local group = http.formvalue("group") or "default"
 	for id in ids:gmatch("([^,]+)") do
-		if group ~="" and group ~= "default" then
+		if not get_section(id, "nodes") then
+			-- 页面打开后节点已被删除
+		elseif group ~="" and group ~= "default" then
 			api.sh_uci_set(c_config, id, "group", group)
 		else
 			api.sh_uci_del(c_config, id, "group")
@@ -797,16 +851,27 @@ function reassign_group()
 end
 
 function save_node_list_opt()
-	local option = http.formvalue("option") or ""
+	if not luci.dispatcher.test_post_security() then return end
+	local option = http.formvalue("option")
 	local value = http.formvalue("value") or ""
-	if option ~= "" then
+	if option == "auto_detection_time" or option == "show_node_info" or option == "url_test_url" then
 		api.sh_uci_set(c_config, "@global_other[0]", option, value, true)
 	end
 	http_write_json({ status = "ok" })
 end
 
+-- 只保留 rule_update.lua 认得的规则名称
+local function get_rule_names(value)
+	local names = {}
+	for name in (value or ""):gmatch("[^,]+") do
+		if api.is_exist({ "gfwlist", "chnroute", "chnroute6", "chnlist", "geoip", "geosite" }, name) then names[#names + 1] = name end
+	end
+	return table.concat(names, ",")
+end
+
 function update_rules()
-	local update = http.formvalue("update") or ""
+	if not luci.dispatcher.test_post_security() then return end
+	local update = get_rule_names(http.formvalue("update"))
 	if update == "" then
 		http_write_json_error({ message = "missing update target" })
 		return
@@ -816,8 +881,9 @@ function update_rules()
 end
 
 function rollback_rules()
+	if not luci.dispatcher.test_post_security() then return end
 	local arg_type = http.formvalue("type")
-	local rules = http.formvalue("rules") or ""
+	local rules = get_rule_names(http.formvalue("rules"))
 	if arg_type ~= "geoip" and arg_type ~= "geosite" then
 		http_write_json_error()
 		return
@@ -836,46 +902,30 @@ function rollback_rules()
 end
 
 function server_update_config()
-	local id = http.formvalue("id") -- Node id
-	local data = http.formvalue("data") -- json new Data
-	if id and data then
-		local data_t = jsonParse(data) or {}
-		if next(data_t) then
-			for k, v in pairs(data_t) do
-				api.uci_set_s(id, k, v)
-			end
-			api.uci_save_s()
-			http_write_json_ok()
-			return
-		end
-	end
-	http_write_json_error()
+	if not luci.dispatcher.test_post_security() then return end
+	update_options(api.uci_get_s, api.uci_set_s, api.uci_save_s)
 end
 
 function server_status()
 	local e = {}
+	local id = http.formvalue("id")
 	e.index = http.formvalue("index")
-	e.status = luci.sys.call(string.format("/bin/busybox top -bn1 | grep -v 'grep' | grep '%s/bin/' | grep -i '%s' >/dev/null", appname .. "_server", http.formvalue("id"))) == 0
+	e.status = is_name(id) and luci.sys.call(string.format("/bin/busybox top -bn1 | grep -v 'grep' | grep '%s/bin/' | grep -i '%s' >/dev/null", appname .. "_server", id)) == 0
 	http_write_json(e)
 end
 
 function server_log()
 	local id = http.formvalue("id")
-	local f_file = api.S_TMP_PATH .. "/" .. id .. ".log"
-	if nixio.fs.access(f_file) then
-		local content = luci.sys.exec("cat " .. f_file)
-		content = content:gsub("\n", "<br />")
-		http.write(content)
-	else
-		http.write(string.format("<script>alert('%s');window.close();</script>", i18n.translate("Not enabled log")))
-	end
+	write_log_file(is_name(id) and api.S_TMP_PATH .. "/" .. id .. ".log")
 end
 
 function server_get_log()
+	http.prepare_content("text/plain; charset=utf-8")
 	http.write(luci.sys.exec("[ -f '/tmp/log/passwall_server.log' ] && cat /tmp/log/passwall_server.log"))
 end
 
 function server_clear_log()
+	if not luci.dispatcher.test_post_security() then return end
 	luci.sys.call("echo '' > /tmp/log/passwall_server.log")
 end
 
@@ -891,8 +941,9 @@ function app_update()
 	local result
 	if task == "progress" then
 		result = api.to_download_progress(appname, id, http.formvalue("total_size"))
+	elseif not luci.dispatcher.test_post_security() then
+		return
 	elseif task == "install" then
-		if not luci.dispatcher.test_post_security() then return end
 		local packages = jsonParse(http.formvalue("packages") or "[]")
 		result = api.to_install_self(id, http.formvalue("force"), packages, http.formvalue("version"))
 	else
@@ -913,6 +964,8 @@ function com_update(comname)
 	local task = http.formvalue("task")
 	if task == "progress" then
 		json = api.to_download_progress(comname, http.formvalue("id"), http.formvalue("total_size"))
+	elseif not luci.dispatcher.test_post_security() then
+		return
 	elseif task == "extract" then
 		json = api.to_extract(comname, http.formvalue("file"), http.formvalue("subfix"))
 	elseif task == "move" then
@@ -1098,6 +1151,7 @@ function restore_backup()
 end
 
 function reset_config()
+	if not luci.dispatcher.test_post_security() then return end
 	local type = http.formvalue("type")
 	if type == "client" then
 		uci:revert(c_config)
@@ -1158,17 +1212,21 @@ function geo_view()
 	local geo_dir = (uci_get("@global_rules[0]", "v2ray_location_asset") or "/usr/share/v2ray/"):match("^(.*)/")
 	local geosite_path = geo_dir .. "/geosite.dat"
 	local geoip_path = geo_dir .. "/geoip.dat"
-	local geo_type, file_path, cmd
+	local geo_type, file_path
 	local geo_string = ""
 	local bin = api.finded_com("geoview")
+	local function run(geo_action, option, text)
+		if not bin then return "" end
+		return luci.sys.exec(string.format("%s -type %s -action %s -input %s -%s %s -lowmem=true",
+			util.shellquote(bin), geo_type, geo_action, util.shellquote(file_path), option, util.shellquote(text)))
+	end
 	if action == "lookup" then
 		if api.datatypes.ipaddr(value) or api.datatypes.ip6addr(value) then
 			geo_type, file_path = "geoip", geoip_path
 		else
 			geo_type, file_path = "geosite", geosite_path
 		end
-		cmd = string.format("%q -type %q -action lookup -input %q -value %q -lowmem=true", bin, geo_type, file_path, value)
-		geo_string = luci.sys.exec(cmd):lower()
+		geo_string = run("lookup", "value", value):lower()
 		if geo_string ~= "" then
 			local lines, rules, seen = {}, {}, {}
 			for line in geo_string:gmatch("([^\n]+)") do
@@ -1201,8 +1259,7 @@ function geo_view()
 		if prefix and list and list ~= "" then
 			geo_type = prefix:sub(1, -2)
 			file_path = (geo_type == "geoip") and geoip_path or geosite_path
-			cmd = string.format("%q -type %q -action extract -input %q -list %q -lowmem=true", bin, geo_type, file_path, list)
-			geo_string = luci.sys.exec(cmd)
+			geo_string = run("extract", "list", list)
 		end
 	end
 	http.prepare_content("text/plain")
@@ -1214,6 +1271,7 @@ function geo_view()
 end
 
 function subscribe_del_node()
+	if not luci.dispatcher.test_post_security() then return end
 	local remark = http.formvalue("remark")
 	if remark and remark ~= "" then
 		luci.sys.call("lua /usr/share/" .. appname .. "/subscribe.lua truncate " .. luci.util.shellquote(remark) .. " > /dev/null 2>&1")
@@ -1222,14 +1280,16 @@ function subscribe_del_node()
 end
 
 function subscribe_del_all()
+	if not luci.dispatcher.test_post_security() then return end
 	luci.sys.call("lua /usr/share/" .. appname .. "/subscribe.lua truncate > /dev/null 2>&1")
 	http.status(200, "OK")
 end
 
 function subscribe_manual()
-	local section = http.formvalue("section") or ""
+	if not luci.dispatcher.test_post_security() then return end
+	local section = http.formvalue("section")
 	local current_url = http.formvalue("url") or ""
-	if section == "" or current_url == "" then
+	if not is_name(section) or current_url == "" then
 		http_write_json({ success = false, msg = "Missing section or URL, skip." })
 		return
 	end
@@ -1246,14 +1306,17 @@ function subscribe_manual()
 end
 
 function subscribe_manual_all()
-	local sections = http.formvalue("sections") or ""
-	local urls = http.formvalue("urls") or ""
-	if sections == "" or urls == "" then
+	if not luci.dispatcher.test_post_security() then return end
+	local section_list = {}
+	for section in (http.formvalue("sections") or ""):gmatch("[^,]+") do
+		if is_name(section) then section_list[#section_list + 1] = section end
+	end
+	-- 地址里可能有逗号，所以用 JSON 数组传递，与 sections 一一对应
+	local url_list = jsonParse(http.formvalue("urls") or "")
+	if #section_list == 0 or type(url_list) ~= "table" or #url_list ~= #section_list then
 		http_write_json({ success = false, msg = "Missing section or URL, skip." })
 		return
 	end
-	local section_list = util.split(sections, ",")
-	local url_list = util.split(urls, ",")
 	-- 检查是否存在未保存配置
 	for i, section in ipairs(section_list) do
 		local uci_url = api.sh_uci_get(c_config, section, "url")
@@ -1275,6 +1338,7 @@ function subscribe_manual_all()
 end
 
 function flush_set()
+	if not luci.dispatcher.test_post_security() then return end
 	local redirect = http.formvalue("redirect") or "0"
 	local reload = http.formvalue("reload") or "0"
 	if reload == "1" then
@@ -1289,12 +1353,12 @@ function flush_set()
 end
 
 function fetch_certsha256()
-	local id = http.formvalue("id") or ""
+	local id = get_section(http.formvalue("id"), "nodes") and http.formvalue("id") or ""
 	local address = (id ~= "") and uci_get(id, "address") or ""
 	local port = (id ~= "") and uci_get(id, "port") or 0
 	local sni = (id ~= "") and uci_get(id, "tls_serverName") or ""
 	sni = (sni ~= "") and sni or address
-	local protocol = uci_get(id, "protocol")
+	local protocol = (id ~= "") and uci_get(id, "protocol")
 	local h3, timeout = false, 10
 	if protocol == "hysteria2" then
 		h3 = true
@@ -1334,21 +1398,43 @@ function get_shunt_rules()
 	http_write_json(result)
 end
 
+-- 规则在每个分流节点里的设置：目标、前置、FakeDNS，以及已删除节点的记录
+local function del_rule_options(id)
+	uci_foreach("nodes", function(s)
+		if s["protocol"] ~= "_shunt" then return end
+		for _, option in ipairs({ id, id .. "_lost", id .. "_proxy_tag", id .. "_proxy_tag_lost", id .. "_fakedns" }) do
+			if s[option] ~= nil then uci_del(s[".name"], option) end
+		end
+	end)
+end
+
 function add_shunt_rule()
-	local add_name = http.formvalue("add_name")
+	if not luci.dispatcher.test_post_security() then return end
+	local add_name = http.formvalue("add_name") or ""
 	local redirect = http.formvalue("redirect")
 
-	local uid = add_name
-	if add_name then
-		local has = uci_get(uid)
-		if has then
+	-- 规则编号也是分流节点里的选项名。输入的名称不能作编号时（含中文、空格，或与节点已有的选项重名），
+	-- 编号随机生成，名称写进备注
+	local uid = is_name(add_name) and add_name ~= "default" and add_name
+	if uid then
+		if uci_get(uid) then
 			http_write_json_error({ message = i18n.translate("This ID already exists.") })
 			return
 		end
+		uci_foreach("nodes", function(s)
+			if s["protocol"] == "_shunt" and s[add_name] ~= nil then uid = nil end
+		end)
+	end
+	if uid then
+		-- 以前删除同名规则时留下的设置，不能带到新规则上
+		del_rule_options(uid)
 	else
 		uid = api.gen_random_char()
 	end
 	uci:section(c_config, "shunt_rules", uid)
+	if uid ~= add_name and add_name ~= "" then
+		uci_set(uid, "remarks", add_name)
+	end
 
 	local group = http.formvalue("group")
 	if group and group ~= "default" then
@@ -1365,16 +1451,15 @@ function add_shunt_rule()
 end
 
 function delete_select_shunt_rules()
-	local ids = http.formvalue("ids")
+	if not luci.dispatcher.test_post_security() then return end
+	local ids = http.formvalue("ids") or ""
 	local redirect = http.formvalue("redirect")
-	string.gsub(ids, '[^' .. "," .. ']+', function(w)
-		uci_foreach("nodes", function(s)
-			if s["protocol"] and s["protocol"] == "_shunt" then
-				uci_del(s[".name"], w)
-			end
-		end)
-		uci_del(w)
-	end)
+	for id in ids:gmatch("[^,]+") do
+		if get_section(id, "shunt_rules") then
+			del_rule_options(id)
+			uci_del(id)
+		end
+	end
 	if redirect == "1" then
 		uci_save()
 		http.redirect(api.url("rule"))

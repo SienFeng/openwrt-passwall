@@ -13,7 +13,7 @@ local api = map.api
 		display: inline-block;
 	}
 	.reset-title {
-		color: var(--primary)；
+		color: var(--primary);
 		font-weight: bolder;
 		margin-bottom: 0.3rem;
 		display: inline-block;
@@ -59,9 +59,9 @@ local api = map.api
 	var hide_url = origin + "<%=api.url("hide")%>";
 	var show_url = origin + "<%=api.url("show")%>";
 
-	function hide(url) {
+	function hide() {
 		if (confirm('<%:Are you sure to hide?%>') == true) {
-			window.location.href = hide_url;
+			pwSubmit(hide_url);
 		}
 	}
 

@@ -151,14 +151,14 @@ table td, .table .td {
 			const master = document.getElementById("shunt_rule_list");
 			const dom = master.getElementsByClassName("cbi-tab")[0];
 			const current_group = dom ? (dom.getAttribute("group_name") || "default") : "default";
-			const add_name_val = document.getElementById("add_name_" + current_group).value;
-			if (add_name_val.length > 1) {
-				XHR.get('<%=api.url("add_shunt_rule")%>', {
-						add_name: add_name_val,
+			const add_name = document.getElementById("add_name_" + current_group);
+			if (add_name.value.trim()) {
+				pwPost('<%=api.url("add_shunt_rule")%>', {
+						add_name: add_name.value.trim(),
 						group: current_group
 					},
 					function(x, result) {
-						if (x && x.status === 200) {
+						if (x.status === 200 && result) {
 							if (result.code == 1) {
 								window.location.href = result.data.redirect_url;
 							} else {
@@ -169,13 +169,15 @@ table td, .table .td {
 						}
 					}
 				);
+			} else {
+				add_name.focus();
 			}
 		}
 		if (action == "edit") {
 			window.location.href='<%=api.url("shunt_rules")%>/' + cbi_id;
 		}
 		if (action == "del") {
-			window.location.href = '<%=api.url("delete_select_shunt_rules")%>' + "?redirect=1&ids=" + cbi_id;
+			pwSubmit('<%=api.url("delete_select_shunt_rules")%>', { redirect: 1, ids: cbi_id });
 		}
 	}
 

@@ -169,24 +169,30 @@ function uci_save(cursor, config, commit, apply)
 	end
 end
 
+-- 值可能来自页面或订阅，整个参数加引号，原样交给 uci
+local function sh_uci(action, config, section, option, val)
+	local name = config .. "." .. section .. "." .. option
+	return exec_call("uci -q " .. action .. " " .. util.shellquote(val and (name .. "=" .. val) or name))
+end
+
 function sh_uci_get(config, section, option)
-	local _, val = exec_call(string.format("uci -q get %s.%s.%s", config, section, option))
+	local _, val = sh_uci("get", config, section, option)
 	return val
 end
 
 function sh_uci_set(config, section, option, val, commit)
-	exec_call(string.format("uci -q set %s.%s.%s=\"%s\"", config, section, option, val))
+	sh_uci("set", config, section, option, val)
 	if commit then sh_uci_commit(config) end
 end
 
 function sh_uci_del(config, section, option, commit)
-	exec_call(string.format("uci -q delete %s.%s.%s", config, section, option))
+	sh_uci("delete", config, section, option)
 	if commit then sh_uci_commit(config) end
 end
 
 function sh_uci_add_list(config, section, option, val, commit)
-	exec_call(string.format("uci -q del_list %s.%s.%s=\"%s\"", config, section, option, val))
-	exec_call(string.format("uci -q add_list %s.%s.%s=\"%s\"", config, section, option, val))
+	sh_uci("del_list", config, section, option, val)
+	sh_uci("add_list", config, section, option, val)
 	if commit then sh_uci_commit(config) end
 end
 
@@ -194,16 +200,24 @@ function sh_uci_commit(config)
 	exec_call(string.format("uci -q commit %s", config))
 end
 
+-- utils.sh 用 eval 读写变量，变量名含有其他字符时会被当成命令
+local function is_cache_key(key)
+	return type(key) == "string" and key:match("^[%w_]+$") ~= nil
+end
+
 function del_cache_var(key)
-	sys.call(string.format('. /usr/share/passwall/utils.sh ; del_cache_var "%s"', key))
+	if not is_cache_key(key) then return end
+	sys.call(string.format(". /usr/share/passwall/utils.sh ; del_cache_var %s", key))
 end
 
 function set_cache_var(key, val)
-	sys.call(string.format('. /usr/share/passwall/utils.sh ; set_cache_var %s %s', util.shellquote(tostring(key)), util.shellquote(tostring(val))))
+	if not is_cache_key(key) then return end
+	sys.call(string.format(". /usr/share/passwall/utils.sh ; set_cache_var %s %s", key, util.shellquote(tostring(val))))
 end
 
 function get_cache_var(key)
-	local val = sys.exec(string.format('. /usr/share/passwall/utils.sh ; echo -n $(get_cache_var "%s")', key))
+	if not is_cache_key(key) then return end
+	local val = sys.exec(string.format(". /usr/share/passwall/utils.sh ; echo -n $(get_cache_var %s)", key))
 	if val == "" then val = nil end
 	return val
 end
@@ -367,9 +381,9 @@ end
 function curl_base(url, file, args, direct)
 	if not args then args = {} end
 	if file then
-		args[#args + 1] = "-o " .. file
+		args[#args + 1] = "-o " .. util.shellquote(file)
 	end
-	local cmd = string.format('curl %s "%s"', table_join(args), url)
+	local cmd = string.format("curl %s %s", table_join(args), util.shellquote(url))
 	if direct then return exec_call_as_direct(cmd) end
 	return exec_call(cmd)
 end
@@ -380,7 +394,7 @@ function curl_proxy(url, file, args)
 	if socks_server and socks_server ~= "" then
 		if not args then args = {} end
 		local tmp_args = clone(args)
-		tmp_args[#tmp_args + 1] = "-x socks5h://" .. socks_server
+		tmp_args[#tmp_args + 1] = "-x " .. util.shellquote("socks5h://" .. socks_server)
 		return curl_base(url, file, tmp_args)
 	end
 	return nil, nil
@@ -484,11 +498,12 @@ function repeat_exist(table, value)
 	return false
 end
 
+-- 路径里只有 * 是通配符，其他字符原样处理
 function remove(...)
 	for i = 1, select("#", ...) do
 		local value = select(i, ...)
 		if type(value) == "string" and #value > 0 and value ~= "/" then
-			sys.call(string.format("rm -rf -- %s", value))
+			sys.call("rm -rf -- " .. util.shellquote(value):gsub("%*", "'*'"))
 		end
 	end
 end
@@ -502,7 +517,7 @@ function is_install(package)
 			file_path = "/lib/apk/packages"
 			file_ext = ".list"
 		end
-		return sys.call(string.format('[ -s "%s/%s%s" ]', file_path, package, file_ext)) == 0
+		return sys.call("[ -s " .. util.shellquote(file_path .. "/" .. package .. file_ext) .. " ]") == 0
 	end
 	return false
 end
@@ -890,7 +905,7 @@ end
 function finded_com(e)
 	local bin = get_app_path(e)
 	if not bin then return end
-	local s = luci.sys.exec('echo -n $(type -t -p "%s" | head -n1)' % { bin })
+	local s = sys.exec("echo -n $(type -t -p " .. util.shellquote(bin) .. " | head -n1)")
 	if s == "" then
 		s = nil
 	end
@@ -898,7 +913,8 @@ function finded_com(e)
 end
 
 function finded(e)
-	return luci.sys.exec('echo -n $(type -t -p "/bin/%s" -p "/usr/bin/%s" "%s" | head -n1)' % {e, e, e})
+	return sys.exec(string.format("echo -n $(type -t -p %s -p %s %s | head -n1)",
+		util.shellquote("/bin/" .. e), util.shellquote("/usr/bin/" .. e), util.shellquote(e)))
 end
 
 function is_finded(e)
@@ -1032,7 +1048,8 @@ local function is_dir(path)
 end
 
 local function get_final_dir(path)
-	if is_dir(path) then
+	-- 一直找到根目录都不存在时停下，否则会无限循环
+	if #path < 2 or is_dir(path) then
 		return path
 	else
 		return get_final_dir(fs.dirname(path))
@@ -1040,7 +1057,7 @@ local function get_final_dir(path)
 end
 
 local function get_free_space(dir)
-	if dir == nil then dir = "/" end
+	dir = util.shellquote(dir or "/")
 	if sys.call("df -k " .. dir .. " >/dev/null 2>&1") == 0 then
 		return tonumber(sys.exec("echo -n $(df -k " .. dir .. " | awk 'NR>1' | awk '{print $4}')"))
 	end
@@ -1050,7 +1067,7 @@ end
 local function get_file_space(file)
 	if file == nil then return 0 end
 	if fs.access(file) then
-		return tonumber(sys.exec("echo -n $(du -k " .. file .. " | awk '{print $1}')"))
+		return tonumber(sys.exec("echo -n $(du -k " .. util.shellquote(file) .. " | awk '{print $1}')"))
 	end
 	return 0
 end
@@ -1451,7 +1468,7 @@ function to_download(app_name, url, size, task_id, keep_files)
 
 	if size then
 		local kb1 = get_free_space("/tmp")
-		if tonumber(size) > tonumber(kb1) then
+		if (tonumber(size) or 0) > tonumber(kb1) then
 			return {code = 1, error = i18n.translatef("%s not enough space.", "/tmp")}
 		end
 	end
@@ -1515,13 +1532,19 @@ function to_download_progress(app_name, task_id, total_size)
 	return {code = 0, downloaded = downloaded, total = total_size, percent = percent}
 end
 
+-- 页面传回的路径只能是本插件自己下载或解压的：/tmp/<组件>_download.<编号> 或 /tmp/<组件>_extract.<编号>
+local function is_update_file(app_name, kind, file)
+	local prefix = "/tmp/" .. app_name .. "_" .. kind .. "."
+	return type(file) == "string" and file:sub(1, #prefix) == prefix and file:sub(#prefix + 1):match("^[%w_-]+$") ~= nil
+end
+
 function to_extract(app_name, file, subfix)
 	local result = check_path(app_name)
 	if result.code ~= 0 then
 		return result
 	end
 
-	if not file or file == "" or not fs.access(file) then
+	if not is_update_file(app_name, "download", file) or not fs.access(file) then
 		return {code = 1, error = i18n.translate("File path required.")}
 	end
 
@@ -1585,12 +1608,10 @@ function to_move(app_name,file)
 	local app_path = result.app_path
 	local bin_path = file
 	local rm_tmp = "/tmp/" .. app_name .. "_download.*"
-	if fs.stat(file, "type") == "dir" then
+	if is_update_file(app_name, "extract", file) then
 		bin_path = file .. "/" .. com[app_name].name:lower()
 		rm_tmp = "/tmp/" .. app_name .. "_extract.*"
-	end
-
-	if not file or file == "" then
+	elseif not is_update_file(app_name, "download", file) then
 		remove(rm_tmp)
 		return {code = 1, error = i18n.translate("Client file is required.")}
 	end
@@ -2804,22 +2825,23 @@ function fetch_cert_sha256(host, port, sni, timeout, http3)
 	port = tonumber(port) or 443
 	sni = sni or host
 	timeout = tonumber(timeout) or 5
+	local server = (is_ipv6(host) and get_ipv6_full(host) or host) .. ":" .. port
 	local cmd
 	if http3 then
 		cmd = string.format(
-			"timeout %d curl --http3 -k -w '%%{certs}' -o /dev/null https://%s:%d 2>/dev/null " ..
+			"timeout %d curl --http3 -k -w '%%{certs}' -o /dev/null %s 2>/dev/null " ..
 			"| awk 'BEGIN{c=0}/BEGIN CERT/{c++} c==1{print} /END CERT/{if(c==1)exit}' " ..
 			"| openssl x509 -outform der 2>/dev/null " ..
 			"| sha256sum 2>/dev/null",
-			timeout, host, port
+			timeout, util.shellquote("https://" .. server)
 		)
 	else
 		cmd = string.format(
-			"timeout %d openssl s_client -connect %s:%d -servername %s -showcerts </dev/null 2>/dev/null " ..
+			"timeout %d openssl s_client -connect %s -servername %s -showcerts </dev/null 2>/dev/null " ..
 			"| awk 'BEGIN{c=0}/BEGIN CERT/{c++} c==1{print} /END CERT/{if(c==1)exit}' " ..
 			"| openssl x509 -outform der 2>/dev/null " ..
 			"| sha256sum 2>/dev/null",
-			timeout, host, port, sni
+			timeout, util.shellquote(server), util.shellquote(sni)
 		)
 	end
 	local _, result = exec_call_as_direct(cmd)
@@ -3003,7 +3025,7 @@ end
 function gen_wireguard_key()
 	if sys.call("command -v wg >/dev/null") == 0 then
 		local private_key = sys.exec('echo -n $(wg genkey)')
-		local public_key = sys.exec('echo -n $(echo "%s" | wg pubkey)' % private_key)
+		local public_key = sys.exec("echo -n $(echo " .. util.shellquote(private_key) .. " | wg pubkey)")
 		return {
 			private_key = private_key,
 			public_key = public_key
@@ -3011,7 +3033,7 @@ function gen_wireguard_key()
 	end
 	local xray = finded_com("xray")
 	if xray then
-		local result = sys.exec(xray .. " wg | awk -F ': ' '{print $2}'")
+		local result = sys.exec(util.shellquote(xray) .. " wg | awk -F ': ' '{print $2}'")
 		local s = split(result, "\n")
 		local private_key = s[1]
 		local public_key = s[2]
@@ -3022,7 +3044,7 @@ function gen_wireguard_key()
 	end
 	local sb = finded_com("sing-box")
 	if sb then
-		local result = sys.exec(sb .. " generate wg-keypair | awk '{print $2}'")
+		local result = sys.exec(util.shellquote(sb) .. " generate wg-keypair | awk '{print $2}'")
 		local s = split(result, "\n")
 		local private_key = s[1]
 		local public_key = s[2]

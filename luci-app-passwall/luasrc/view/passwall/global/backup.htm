@@ -188,10 +188,13 @@ local api = map.api
 		if (confirm(message)) {
 			setTimeout(function () {
 				if (confirm(confirm_message)) {
-					const xhr = new XMLHttpRequest();
-					xhr.open("GET", '<%=api.url("reset_config")%>?type=' + type, false);
-					xhr.send();
-					window.location.href = redirect;
+					pwPost('<%=api.url("reset_config")%>', { type: type }, function(x) {
+						if (x.status == 200) {
+							window.location.href = redirect;
+						} else {
+							alert(x.status === 403 ? '<%:Login has expired. Refresh the page and log in again.%>' : '<%:Error%>');
+						}
+					});
 				}
 			}, 1000);
 		}

@@ -7,36 +7,32 @@ local api = map.api
 	//<![CDATA[
 	var appname = "<%= api.appname %>"
 
-	function confirmDeleteNode(remark) {
-		if (!confirm("<%:Delete the subscribed node%>: " + remark + " ?"))
-			return false;
+	function afterDelete(x) {
+		if (x.status == 200) {
+			location.reload();
+		} else {
+			alert("<%:Failed to delete.%>");
+		}
+	}
 
-		fetch('<%= api.url("subscribe_del_node") %>?remark=' + encodeURIComponent(remark), {
-			method: "GET"
-		}).then(res => {
-			if (res.ok) {
-				location.reload();
-			} else {
-				alert("<%:Failed to delete.%>");
-			}
-		});
+	function confirmDeleteNode(remark) {
+		if (confirm("<%:Delete the subscribed node%>: " + remark + " ?"))
+			pwPost('<%=api.url("subscribe_del_node")%>', { remark: remark }, afterDelete);
 		return false;
 	}
 
 	function confirmDeleteAll() {
-		if (!confirm("<%:Are you sure you want to delete all subscribed nodes?%>"))
-			return false;
-
-		fetch('<%= api.url("subscribe_del_all") %>', {
-			method: "GET"
-		}).then(res => {
-			if (res.ok) {
-				location.reload();
-			} else {
-				alert("<%:Failed to delete.%>");
-			}
-		});
+		if (confirm("<%:Are you sure you want to delete all subscribed nodes?%>"))
+			pwPost('<%=api.url("subscribe_del_all")%>', null, afterDelete);
 		return false;
+	}
+
+	function afterSubscribe(x, data) {
+		if (data && data.success) {
+			window.location.href = '<%=api.url("log")%>';
+		} else {
+			alert(data && data.msg || "<%:Operation failed%>");
+		}
 	}
 
 	function ManualSubscribe(sectionId) {
@@ -47,18 +43,7 @@ local api = map.api
 			return;
 		}
 
-		fetch('<%= api.url("subscribe_manual") %>?section='
-			+ encodeURIComponent(sectionId)
-			+ '&url='
-			+ encodeURIComponent(currentUrl))
-		.then(response => response.json())
-		.then(data => {
-			if (!data.success) {
-				alert(data.msg || "Operation failed");
-			} else {
-				window.location.href = '<%= api.url("log") %>'
-			}
-		});
+		pwPost('<%=api.url("subscribe_manual")%>', { section: sectionId, url: currentUrl }, afterSubscribe);
 	}
 
 	function ManualSubscribeAll() {
@@ -92,22 +77,8 @@ local api = map.api
 			return;
 		}
 
-		var params = new URLSearchParams();
-		params.append("sections", sectionIds.join(","));
-		params.append("urls", urls.join(","));
-
-		fetch('<%= api.url("subscribe_manual_all") %>', {
-			method: 'POST',
-			body: params
-		})
-		.then(response => response.json())
-		.then(data => {
-			if (!data.success) {
-				alert(data.msg || "Operation failed");
-			} else {
-				window.location.href = '<%= api.url("log") %>'
-			}
-		});
+		// 地址里可能有逗号，用 JSON 数组传递
+		pwPost('<%=api.url("subscribe_manual_all")%>', { sections: sectionIds.join(","), urls: JSON.stringify(urls) }, afterSubscribe);
 	}
 	//]]>
 </script>
