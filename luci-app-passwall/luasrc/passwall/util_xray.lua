@@ -1,6 +1,7 @@
 module("luci.passwall.util_xray", package.seeall)
 local api = require "luci.passwall.api"
 local chain = require "luci.passwall.chain"
+local node_check = require "luci.passwall.node_check"
 local sys = api.sys
 local jsonc = api.jsonc
 local fs = api.fs
@@ -202,8 +203,10 @@ function gen_outbound(flag, node, tag, proxy_table)
 					verifyPeerCertByName = node.tls_CertByName or "",
 					echConfigList = (node.ech == "1") and node.ech_config or nil,
 					certificates = (node.tls_certificate == "1" and node.tls_certificate_pem ~= "") and {
-						certificate = api.split(node.tls_certificate_pem:gsub("\\n", "\n"), "\n"),
-						usage = "verify"
+						{
+							certificate = api.split(node.tls_certificate_pem:gsub("\\n", "\n"), "\n"),
+							usage = "verify"
+						}
 					} or nil,
 					cipherSuites = node.cipherSuites or nil
 				} or nil,
@@ -312,31 +315,32 @@ function gen_outbound(flag, node, tag, proxy_table)
 						return api.cleanEmptyTables(extra)
 					end)()
 				} or nil,
-				masqueSettings = (node.protocol == "masque") and {
-					path = (node.masque_path and node.masque_path ~= "") and node.masque_path or nil,
-					xmux = (tonumber(node.masque_xmux_connections) or 0) > 0 and {
-						maxConnections = tonumber(node.masque_xmux_connections)
-					} or nil,
-					warp = (node.masque_warp == "1") and {
-						privateKey = (node.masque_warp_private_key or ""):gsub("\\n", "\n"),
-						publicKey = (node.masque_warp_public_key or ""):gsub("\\n", "\n"),
-						address = node.masque_warp_address
-					} or nil,
-					headers = (function()
-						local headers = {}
-						if node.masque_warp ~= "1" and ((node.username and node.username ~= "") or (node.password and node.password ~= "")) then
-							headers["authorization"] = "Basic " .. api.base64Encode((node.username or "") .. ":" .. (node.password or ""))
-						end
-						if node.user_agent and node.user_agent ~= "" then
-							headers["user-agent"] = node.user_agent
-						end
-						for line in (node.masque_headers or ""):gsub("\\n", "\n"):gmatch("[^\r\n]+") do
-							local key, value = line:match("^%s*([^:]+):%s*(.-)%s*$")
-							if key then headers[api.trim(key):lower()] = value end
-						end
-						return next(headers) and headers or nil
-					end)()
-				} or nil,
+				masqueSettings = (node.protocol == "masque") and (function()
+					local headers = {}
+					if node.masque_warp ~= "1" and ((node.username and node.username ~= "") or (node.password and node.password ~= "")) then
+						headers["authorization"] = "Basic " .. api.base64Encode((node.username or "") .. ":" .. (node.password or ""))
+					end
+					if node.user_agent and node.user_agent ~= "" then
+						headers["user-agent"] = node.user_agent
+					end
+					for line in (node.masque_headers or ""):gsub("\\n", "\n"):gmatch("[^\r\n]+") do
+						local key, value = line:match("^%s*([^:]+):%s*(.-)%s*$")
+						if key then headers[api.trim(key):lower()] = value end
+					end
+					local settings = {
+						path = (node.masque_path and node.masque_path ~= "") and node.masque_path or nil,
+						xmux = (tonumber(node.masque_xmux_connections) or 0) > 0 and {
+							maxConnections = tonumber(node.masque_xmux_connections)
+						} or nil,
+						warp = (node.masque_warp == "1") and {
+							privateKey = (node.masque_warp_private_key or ""):gsub("\\n", "\n"),
+							publicKey = (node.masque_warp_public_key or ""):gsub("\\n", "\n"),
+							address = node.masque_warp_address
+						} or nil,
+						headers = next(headers) and headers or nil
+					}
+					return next(settings) and settings or nil -- 空表会写成数组，核心不接受
+				end)() or nil,
 				hysteriaSettings = (node.transport == "hysteria") and {
 					version = 2,
 					auth = node.hysteria2_auth_password
@@ -527,7 +531,7 @@ function gen_outbound(flag, node, tag, proxy_table)
 		end
 
 		local dns_proto = node.domain_resolver
-		if #node_domains > 0 and dns_proto and dns_proto ~= "" and (node.domain_resolver_dns or node.domain_resolver_dns_https) then
+		if #node_domains > 0 and dns_proto and dns_proto ~= "" and node[dns_proto == "https" and "domain_resolver_dns_https" or "domain_resolver_dns"] then
 			local config_address
 			local config_port
 			if dns_proto == "https" then
@@ -540,16 +544,11 @@ function gen_outbound(flag, node, tag, proxy_table)
 					end
 				end
 			else
-				local server_address = node.domain_resolver_dns
-				config_port = 53
-				local split = api.split(server_address, ":")
-				if #split > 1 then
-					server_address = split[1]
-					config_port = tonumber(split[#split])
-				end
-				config_address = server_address
+				local server = api.parseURL(node.domain_resolver_dns) -- IP、IP:端口 或 [IPv6]:端口
+				config_address = server.hostname
+				config_port = server.port or 53
 				if dns_proto == "tcp" then
-					config_address = dns_proto .. "://" .. server_address .. ":" .. config_port
+					config_address = dns_proto .. "://" .. (api.is_ipv6(config_address) and api.get_ipv6_full(config_address) or config_address) .. ":" .. config_port
 				end
 			end
 			if not config_address or config_address == "" then return result end
@@ -1099,6 +1098,8 @@ function gen_config(var)
 				-- 经本地转发口连接：前置由调用方负责，证书仍按原服务器域名校验
 				if chain.is_relayed(node, server_host) then
 					node.chain_proxy = nil
+					-- 分片和噪声只作用于真正对外连接的最前一跳
+					xray_settings.fragment, xray_settings.noise = nil, nil
 					-- 转发口只有一个端口，端口跳跃不适用
 					node.hysteria_hop = nil
 					node.hysteria2_hop = nil
@@ -1182,6 +1183,7 @@ function gen_config(var)
 			if section[".type"] == "socks" then
 				return {
 					[".name"] = section[".name"],
+					[".type"] = "socks",
 					remarks = "socks[%s]" % section.port,
 					type = "Xray",
 					protocol = "socks",
@@ -1216,6 +1218,20 @@ function gen_config(var)
 			return loopback_outbound
 		end
 
+		-- 节点缺少必需的设置时只阻断这个节点，不能让整份配置都生成不了。无法生成时返回空值
+		local function try_gen_outbound(flag, node, tag, proxy_table)
+			local name = node.remarks or node[".name"]
+			local ok, result = pcall(function()
+				local invalid = node_check.get_invalid(node, "Xray")
+				if invalid then error(invalid, 0) end
+				return gen_outbound(flag, node, tag, proxy_table)
+			end)
+			if ok then return result end
+			api.log(2, api.i18n.translatef("Node [%s] is blocked: its settings are incomplete or invalid: %s", name, tostring(result)))
+			return nil
+		end
+
+		local member_tags, fallback_tags = {}, {} -- 分组成员和后备节点的出站标签，几个分组共用同一个节点时只生成一次
 		-- hop：分组后面还要接其他节点，不能带入直连后备，否则后备生效时会跳过这一跳。
 		-- trail：正在以本分组为后备的分组，后备不能再指回它们。
 		-- 同一分组因此可能有不同的后备，这时用后缀区分，各自生成
@@ -1252,17 +1268,10 @@ function gen_config(var)
 			local valid_node_tags = {}
 			for i = 1, #(blc_nodes or {}) do
 				local blc_node_id = blc_nodes[i]
-				local blc_node_tag = "blc-" .. blc_node_id
-				local outboundTag
-				for _, outbound in ipairs(outbounds) do
-					if string.sub(outbound.tag, 1, #blc_node_tag) == blc_node_tag then
-						outboundTag = outbound.tag
-						break
-					end
+				if member_tags[blc_node_id] == nil then
+					member_tags[blc_node_id] = gen_outbound_get_tag(flag, blc_node_id, "blc-" .. blc_node_id, { fragment = xray_settings.fragment == "1" or nil, noise = xray_settings.noise == "1" or nil }) or false
 				end
-				if not outboundTag then
-					outboundTag = gen_outbound_get_tag(flag, blc_node_id, blc_node_tag, { fragment = xray_settings.fragment == "1" or nil, noise = xray_settings.noise == "1" or nil })
-				end
+				local outboundTag = member_tags[blc_node_id]
 				-- 每个成员标签只保留一次，复用已有出站时也需要去重。
 				if outboundTag and outboundTag ~= "blackhole" and not valid_node_tags[outboundTag] then
 					valid_node_tags[outboundTag] = true
@@ -1297,22 +1306,11 @@ function gen_config(var)
 					-- 后备分组自己设置的落地节点
 					if loopback_outbound then fallback_node_tag = set_outbound_detour(fallback_node, loopback_outbound, outbounds) end
 				end
-			elseif fallback_node_id then
-				local is_new_node = true
-				for _, outbound in ipairs(outbounds) do
-					-- 以后备节点为前置的出站也带有相同前缀，它的出口是别的节点；只作前置的出站又去掉了落地节点
-					if not outbound["_chain_front"] and not outbound["_front_only"] and string.sub(outbound.tag, 1, #fallback_node_id) == fallback_node_id then
-						is_new_node = false
-						fallback_node_tag = outbound.tag
-						break
-					end
+			elseif fallback_node then
+				if not fallback_tags[fallback_node_id] then
+					fallback_tags[fallback_node_id] = gen_outbound_get_tag(flag, fallback_node_id, fallback_node_id, { fragment = xray_settings.fragment == "1" or nil, noise = xray_settings.noise == "1" or nil })
 				end
-				if is_new_node and fallback_node then
-					local outboundTag = gen_outbound_get_tag(flag, fallback_node, fallback_node_id, { fragment = xray_settings.fragment == "1" or nil, noise = xray_settings.noise == "1" or nil })
-					if outboundTag then
-						fallback_node_tag = outboundTag
-					end
-				end
+				fallback_node_tag = fallback_tags[fallback_node_id]
 			end
 			if _node.balancingStrategy == "leastLoad" then
 				strategy = {
@@ -1408,18 +1406,19 @@ function gen_config(var)
 			if api.has_landing(node) then
 				local to_node = get_node_by_id(node.to_node)
 				-- Landing Node not support use special node.
-				if not to_node or (to_node.protocol and to_node.protocol:find("^_")) then
-					api.log(2, api.i18n.translatef(to_node and "Node [%s] is blocked: its landing node [%s] is a group or network interface node." or "Node [%s] is blocked: its landing node [%s] no longer exists.",
-						node.remarks or node[".name"], to_node and to_node.remarks or node.to_node))
+				if not to_node or to_node[".type"] == "socks" or (to_node.protocol and to_node.protocol:find("^_")) then
+					api.log(2, api.i18n.translatef(not to_node and "Node [%s] is blocked: its landing node [%s] no longer exists." or to_node[".type"] == "socks" and "Node [%s] is blocked: its landing node [%s] is a Socks service."
+						or "Node [%s] is blocked: its landing node [%s] is a group or network interface node.", node.remarks or node[".name"], to_node and to_node.remarks or node.to_node))
 					return "blackhole"
 				else
 					local chained_tag = outbound.tag .. " -> " .. to_node[".name"] .. (to_node.remarks and ":" .. to_node.remarks or "")
 					for _, o in ipairs(outbounds_table) do
 						if o.tag == chained_tag then return chained_tag, last_insert_outbound end
 					end
-					if api.is_hop_blocked(to_node, to_node.type ~= "Xray") then return "blackhole" end
+					local is_native = chain.is_native(to_node, "Xray")
+					if api.is_hop_blocked(to_node, not is_native) then return "blackhole" end
 					local to_outbound
-					if to_node.type ~= "Xray" then
+					if not is_native then
 						local in_tag = "inbound_" .. to_node[".name"] .. "_" .. tostring(outbound.tag)
 						local new_port = api.get_new_port()
 						table.insert(inbounds, {
@@ -1438,22 +1437,22 @@ function gen_config(var)
 							inboundTag = {in_tag},
 							outboundTag = outbound.tag
 						})
-						to_outbound = gen_outbound(flag, to_node, to_node[".name"], {
+						to_outbound = try_gen_outbound(flag, to_node, to_node[".name"], {
 							tag = to_node[".name"],
 						})
 					else
-						to_outbound = gen_outbound(flag, to_node)
+						to_outbound = try_gen_outbound(flag, to_node)
 					end
-					if to_outbound then
-						to_outbound.tag = outbound.tag .. " -> " .. to_outbound.tag
-						to_outbound["_landing"] = true
-						to_outbound["_chain_front"] = outbound["_chain_front"]
-						if to_node.type == "Xray" then
-							set_dialer_proxy(to_node, to_outbound, outbound.tag)
-						end
-						table.insert(outbounds_table, to_outbound)
-						default_outTag = to_outbound.tag
+					-- 没有落地节点的出站时不能只走到上一跳
+					if not to_outbound then return "blackhole" end
+					to_outbound.tag = outbound.tag .. " -> " .. to_outbound.tag
+					to_outbound["_landing"] = true
+					to_outbound["_chain_front"] = outbound["_chain_front"]
+					if is_native then
+						set_dialer_proxy(to_node, to_outbound, outbound.tag)
 					end
+					table.insert(outbounds_table, to_outbound)
+					default_outTag = to_outbound.tag
 				end
 			end
 			set_outbound_iface(node, outbound)
@@ -1490,7 +1489,7 @@ function gen_config(var)
 			if front_node and front_node.protocol == "_balancing" then
 				local _, loopback_outbound = gen_balancer(front_node, nil, true)
 				front_tag = loopback_outbound and loopback_outbound.tag
-			elseif front_node then
+			elseif front_node and front_node.protocol ~= "_shunt" then
 				front_tag = gen_outbound_get_tag(flag, front_id, front_id, {
 					fragment = proxy_table.fragment,
 					noise = proxy_table.noise,
@@ -1509,7 +1508,8 @@ function gen_config(var)
 			local node = get_node_by_id(node_id)
 			if not tag then tag = node[".name"] end
 			if node then
-				local front_id, front_tag, relayed, front_only
+				if node[".type"] == "socks" and api.is_socks_blocked(node[".name"], var["node"]) then return "blackhole" end
+				local front_id, front_tag, relayed
 				-- 节点自身排在它的前置之前
 				local insert_index = tag == "default" and 1 or #outbounds + 1
 				local is_special = node.protocol and node.protocol:find("^_")
@@ -1523,8 +1523,8 @@ function gen_config(var)
 							node.remarks or node[".name"], api.get_chain_text(ids)))
 						return "blackhole"
 					end
-					local is_native = node.type == "Xray" or node.type == "Socks"
-					-- 另一核心的节点由自己的进程处理自身的前置；规则级前置只有这里知道，须经转发口接入
+					-- 另一核心的节点由自己的进程处理自身的前置；规则级前置只有这里知道，须由这里接入
+					local is_native = proxy_table.front_id and chain.is_native(node, "Xray") or node.type == "Xray" or node.type == "Socks"
 					if is_native or chain.is_external(node) or proxy_table.front_id then
 						if api.is_hop_blocked(node, not is_native) then return "blackhole" end
 						front_tag = gen_front(front_id, proxy_table)
@@ -1543,15 +1543,15 @@ function gen_config(var)
 						tag = tag .. "-hop"
 					end
 					node.chain_proxy = nil
-					front_only = true
 				end
 				-- 另一核心的节点由自己的进程接上落地节点、绑定出口网卡，这里不再重复
 				if not relayed and node.type == "sing-box" then node.chain_proxy = nil end
 				local outbound, has_add_outbound
+				local flag_proxy_tag = "socks <- " .. node[".name"]
 				for _, _outbound in ipairs(outbounds) do
 					-- Avoid generating duplicate nested processes
 					-- 作为别人的落地节点生成的出站要经过那个节点，不能复用
-					if _outbound["_chain_front"] == front_tag and _outbound["_as_hop"] == proxy_table.as_hop and not _outbound["_landing"] and _outbound["_flag_proxy_tag"] and _outbound["_flag_proxy_tag"]:find("socks <- " .. node[".name"], 1, true) then
+					if _outbound["_flag_proxy_tag"] == flag_proxy_tag and _outbound["_chain_front"] == front_tag and _outbound["_as_hop"] == proxy_table.as_hop and not _outbound["_landing"] then
 						outbound = api.clone(_outbound)
 						outbound.tag = tag
 						break
@@ -1564,29 +1564,36 @@ function gen_config(var)
 						node[".name"] = outbound.tag
 						has_add_outbound = true
 					else
-						api.log(2, api.i18n.translatef("Load balancing node [%s] is blocked: it has no available child nodes.", node.remarks or node_id))
+						api.log(2, api.i18n.translatef("Load balancing node [%s] is blocked: it has no available child nodes.", node.remarks or node[".name"]))
 						return "blackhole"
 					end
 				elseif node.protocol == "_iface" then
-					if node.iface then
-						outbound = {
-							tag = tag,
-							protocol = "direct",
-							streamSettings = {
-								sockopt = {
-									mark = 255,
-									interface = node.iface
-								}
-							},
-							settings = {
-								firewall = {{ action = "allow" }}
-							}
-						}
-						sys.call(string.format("mkdir -p %s && touch %s/%s", api.TMP_IFACE_PATH, api.TMP_IFACE_PATH, node.iface))
+					if (node.iface or "") == "" then
+						api.log(2, api.i18n.translatef("Node [%s] is blocked: no network interface is set.", node.remarks or node[".name"]))
+						return "blackhole"
 					end
+					outbound = {
+						tag = tag,
+						protocol = "direct",
+						streamSettings = {
+							sockopt = {
+								mark = 255,
+								interface = node.iface
+							}
+						},
+						settings = {
+							firewall = {{ action = "allow" }}
+						}
+					}
+					sys.call(string.format("mkdir -p %s && touch %s", api.TMP_IFACE_PATH, api.util.shellquote(api.TMP_IFACE_PATH .. "/" .. node.iface)))
+				elseif is_special and node.type == "Xray" then
+					-- 分流节点等不能作为一个出站使用
+					api.log(2, api.i18n.translatef("Node [%s] is blocked: it has no available outbound.", node.remarks or node[".name"]))
+					return "blackhole"
 				end
 				if not outbound then
-					outbound = gen_outbound(flag, node, tag, relayed and { tag = front_tag } or proxy_table)
+					-- 分片和噪声只作用于真正对外连接的最前一跳
+					outbound = try_gen_outbound(flag, node, tag, front_tag and { tag = relayed and front_tag or nil } or proxy_table)
 				end
 				if outbound then
 					if node.single_port then remove_udphop(outbound.streamSettings or {}) end
@@ -1600,7 +1607,6 @@ function gen_config(var)
 							set_dialer_proxy(node, outbound, front_tag)
 						end
 					end
-					outbound["_front_only"] = front_only
 					for _, _outbound in ipairs(outbounds) do
 						if not has_add_outbound and _outbound.tag == outbound.tag then
 							-- 同一节点可能先作为前置生成过，这里仍要接上它的落地节点
@@ -1619,6 +1625,8 @@ function gen_config(var)
 					end
 					return default_outbound_tag
 				end
+				-- 节点存在却没有出站：返回空值会改走默认出口
+				return "blackhole"
 			end
 		end
 
@@ -2147,7 +2155,7 @@ function gen_config(var)
 					else
 						if value.fakedns then
 							dns_server = api.clone(_remote_fakedns)
-						else
+						elseif _remote_dns.address then -- 只有节点单独使用的 DNS 时没有远程 DNS
 							dns_server = api.clone(_remote_dns)
 						end
 					end

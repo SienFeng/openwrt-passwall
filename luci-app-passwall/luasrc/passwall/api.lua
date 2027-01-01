@@ -2301,6 +2301,16 @@ local function get_shunt_rules(node)
 	return names
 end
 
+-- 分流节点由 Socks 服务使用时生效的规则名：限定了透明代理入口的规则不起作用
+local function get_socks_rules(node)
+	local names = {}
+	for _, name in ipairs(get_shunt_rules(node)) do
+		local inbound = uci_get_c(name, "inbound") or ""
+		if inbound == "" or inbound:find("socks") then names[#names + 1] = name end
+	end
+	return names
+end
+
 -- 分流规则生效的前置；target_option 是规则名或 default_node。目标是直连、黑洞等，或前置就是目标节点时不生效，返回 nil
 function get_rule_front(node, target_option)
 	local target, front = node[target_option], node[(target_option == "default_node" and "default" or target_option) .. "_proxy_tag"]
@@ -2399,6 +2409,8 @@ function get_rule_blocked(node, target_option)
 		return front and i18n.translate("it has a preproxy node, but the target node no longer exists") or get_lost_node(node, target_option) and i18n.translate("the target node no longer exists, and it used chained proxies") or nil
 	end
 	if front and target.protocol and target.protocol:find("^_") then return i18n.translate("it has a preproxy node, but the target is a group or network interface node, which cannot be used after other nodes") end
+	-- Socks 服务在路由器自己的端口上，前置节点连接不到
+	if front and target[".type"] == "socks" then return i18n.translate("it has a preproxy node, but the target is a Socks service, which cannot be used after other nodes") end
 	return nil
 end
 
@@ -2440,9 +2452,10 @@ end
 
 -- 分流、负载均衡类节点的成员，或 Socks 服务启用自动切换时的后备节点。
 -- get_batch(node_group, match_rule)：返回按组批量添加的节点
-local function get_alternatives(section, get_batch)
+-- get_rules(node)：返回分流节点生效的规则名。分流节点只能由主节点、访问控制和 Socks 服务使用，不提供时按 Socks 服务使用计算
+local function get_alternatives(section, get_batch, get_rules)
 	if section[".type"] ~= "socks" then
-		return chain.members(section, function(node) return get_batch(node.node_group, node.node_match_rule) end, get_shunt_rules, get_chain_section)
+		return chain.members(section, function(node) return get_batch(node.node_group, node.node_match_rule) end, get_rules or get_socks_rules, get_chain_section)
 	end
 	if section.enable_autoswitch ~= "1" then return {} end
 	if section.backup_node_add_mode == "batch" then
@@ -2451,6 +2464,13 @@ local function get_alternatives(section, get_batch)
 	local ids = {}
 	for id in get_socks_backup_nodes(section[".name"]):gmatch("%S+") do ids[#ids + 1] = id end
 	return ids
+end
+
+-- 供 get_alternatives 使用：返回分组或 Socks 服务按组批量添加的节点
+local function get_batch_of(section)
+	return function(node_group, match_rule)
+		return (get_batch_nodes({ [".name"] = section[".name"], node_group = node_group, node_match_rule = match_rule }))
+	end
 end
 
 -- 删除 selected（以 id 为键的集合）中的节点后，列出链路会因此缺少一跳而被阻断的设置，供删除前提示；原来就被阻断的不算。
@@ -2462,9 +2482,9 @@ function get_blocked_by(selected)
 			local id = s[".name"]
 			sections[id], ids[#ids + 1] = s, id
 			if section_type == "socks" or s.protocol == "_balancing" or s.protocol == "_urltest" then
-				alternatives[id] = get_alternatives(s, function(node_group, match_rule)
-					return (get_batch_nodes({ [".name"] = id, node_group = node_group, node_match_rule = match_rule }))
-				end)
+				-- 成员都不可用时整个分组阻断，有后备节点也一样
+				s.fallback_node = nil
+				alternatives[id] = get_alternatives(s, get_batch_of(s))
 			end
 		end)
 	end
@@ -2475,16 +2495,11 @@ function get_blocked_by(selected)
 	local function is_landing_lost(id) return sections[id] and has_landing(sections[id]) and selected[sections[id].to_node] end
 	-- 没有链式设置的目标被删除后不会阻断，照官方行为换成别的节点或不再设置
 	local function is_target_lost(id) return as_target[id] or selected[id] and sections[id] and is_chained(sections[id]) end
-	-- 直连后备只在分组单独使用时有效
-	local function is_all_lost(id, is_hop)
-		local lost = false
+	local function is_all_lost(id)
 		for _, member_id in ipairs(alternatives[id]) do
-			if member_id ~= "_direct" or not is_hop then
-				if not selected[member_id] and not as_target[member_id] then return false end
-				lost = true
-			end
+			if not selected[member_id] and not as_target[member_id] then return false end
 		end
-		return lost
+		return #alternatives[id] > 0
 	end
 	local changed
 	local function mark(list, id, lost)
@@ -2501,7 +2516,7 @@ function get_blocked_by(selected)
 			elseif not selected[id] and s.protocol ~= "_shunt" then
 				local front_id = chain.front_id(s)
 				local group = alternatives[id] ~= nil
-				mark(as_hop, id, group and is_all_lost(id, true) or front_id and is_hop_lost(front_id))
+				mark(as_hop, id, group and is_all_lost(id) or front_id and is_hop_lost(front_id))
 				mark(as_target, id, group and is_all_lost(id) or not group and as_hop[id] or is_landing_lost(id))
 			end
 		end
@@ -2541,9 +2556,9 @@ function get_blocked_by(selected)
 	return names
 end
 
--- 透明代理（主节点和启用的访问控制）用到的节点里，是否有前置、落地，或已丢失的链式节点。
--- 用到时，重启期间和启动失败时都要阻断原来走代理的流量，不能直连
-function is_chain_used()
+-- 这些设置（主节点、访问控制、Socks 服务等，节点写在 node 选项里）用到的节点里，是否有前置、落地，或已丢失的链式节点，
+-- 包括经分组、分流规则和 Socks 服务间接用到的
+local function has_chain(sections)
 	local ids, seen, lost = {}, {}, false
 	local function add(id)
 		if id and id ~= "" and not seen[id] then seen[id], ids[#ids + 1] = true, id end
@@ -2552,18 +2567,7 @@ function is_chain_used()
 		add(section.node)
 		if not get_chain_section(section.node or "") and get_lost_node(section, "node") then lost = true end
 	end
-	local function alternatives(section)
-		return get_alternatives(section, function(node_group, match_rule)
-			return (get_batch_nodes({ [".name"] = section[".name"], node_group = node_group, node_match_rule = match_rule }))
-		end)
-	end
-
-	if uci_get_c("@global[0]", "enabled") == "1" then use(uci_get_c("@global[0]")) end
-	if uci_get_c("@global[0]", "acl_enable") == "1" then
-		uci_foreach_c("acl_rule", function(s)
-			if s.enabled == "1" and s.use_global_config ~= "1" then use(s) end
-		end)
-	end
+	for _, section in ipairs(sections) do use(section) end
 	for _, id in ipairs(ids) do
 		local s = get_chain_section(id)
 		if s then
@@ -2576,10 +2580,45 @@ function is_chain_used()
 					if get_rule_front(s, option) or get_rule_blocked(s, option) then return true end
 				end
 			end
-			for _, next_id in ipairs(chain.next_ids(s, alternatives)) do add(next_id) end
+			for _, next_id in ipairs(chain.next_ids(s, function(section) return get_alternatives(section, get_batch_of(section), get_shunt_rules) end)) do add(next_id) end
 		end
 	end
 	return lost
+end
+
+-- 透明代理（主节点和启用的访问控制）是否用到链式节点。
+-- 用到时，重启期间和启动失败时都要阻断原来走代理的流量，不能直连
+function is_chain_used()
+	local sections = {}
+	if uci_get_c("@global[0]", "enabled") == "1" then sections[#sections + 1] = uci_get_c("@global[0]") end
+	if uci_get_c("@global[0]", "acl_enable") == "1" then
+		uci_foreach_c("acl_rule", function(s)
+			if s.enabled == "1" and s.use_global_config ~= "1" then sections[#sections + 1] = s end
+		end)
+	end
+	return has_chain(sections)
+end
+
+-- 分流规则或默认节点的流量是否要经过其他节点，或已经因此被阻断；target_option 是规则名或 default_node
+function is_rule_chained(node, target_option)
+	return get_rule_front(node, target_option) ~= nil or get_rule_blocked(node, target_option) ~= nil or has_chain({ { node = node[target_option] } })
+end
+
+-- Socks 服务由单独的进程运行。作目标或前置时，没有启用，或流量又会回到 node_id（当前进程使用的节点）而原地打转，都写日志并返回 true
+function is_socks_blocked(id, node_id)
+	local s = get_chain_section(id)
+	if uci_get_c("@global[0]", "socks_enabled") ~= "1" or s.enabled ~= "1" then
+		log(2, i18n.translatef("Socks service [%s] is not enabled, so the traffic that uses it is blocked.", s.port or id))
+		return true
+	end
+	-- 会绕回来的节点不会被批量添加，不必查找
+	local ids = chain.find_cycle(id, node_id, function(next_id)
+		local section = get_chain_section(next_id)
+		return section and chain.next_ids(section, function(e) return get_alternatives(e, function() return {} end) end) or {}
+	end)
+	if not ids then return false end
+	log(2, i18n.translatef("Node [%s] is blocked: its proxy chain forms a loop: %s", "Socks:" .. (s.port or id), get_chain_text(ids)))
+	return true
 end
 
 -- 校验节点的完整链路。node 可以是改写过的副本（例如带上尚未保存的前置）；front 为规则级前置。
@@ -2593,7 +2632,9 @@ function check_chain(node, front)
 		members = function(section)
 			-- 会绕回来的节点不会被批量添加（见 get_batch_nodes），因此批量成员不会造成循环，不必逐个查找
 			return get_alternatives(section, function() return {} end)
-		end
+		end,
+		-- 是否有后备节点可用则要看实际添加的
+		backups = function(section) return get_alternatives(section, get_batch_of(section)) end
 	})
 	if ok then return true, nil, chain.path(node[".name"], get_node, front) end
 	return false, err, ids

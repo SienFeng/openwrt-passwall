@@ -100,6 +100,19 @@ local function kspairs(t)
 	return function() i = i + 1; return keys[i], t[keys[i]] end
 end
 
+-- 与真实的 luci.cbi.datatypes 一致，只写用到的几种；没有写的一律返回 false
+local datatypes = setmetatable({}, { __index = function() return function() return false end end })
+function datatypes.ip4addr(s)
+	local a, b, c, d, mask = tostring(s):match("^(%d+)%.(%d+)%.(%d+)%.(%d+)/?(%d*)$")
+	return a ~= nil and math.max(a, b, c, d) <= 255 and (tonumber(mask) or 0) <= 32
+end
+function datatypes.ip6addr(s)
+	local ip, mask = tostring(s):match("^([%x:%.]+)/?(%d*)$")
+	return ip ~= nil and ip:find(":", 1, true) ~= nil and (tonumber(mask) or 0) <= 128
+end
+function datatypes.ipaddr(s) return datatypes.ip4addr(s) or datatypes.ip6addr(s) end
+function datatypes.hostname(s) return type(s) == "string" and s:match("^[%w%-%._]+$") ~= nil and s:match("[^0-9%.]") ~= nil end
+
 local function sys_call(cmd) H.calls[#H.calls + 1] = cmd; return 1 end
 local mods = {
 	["luci.passwall.com"] = {},
@@ -108,13 +121,13 @@ local mods = {
 	["nixio.fs"] = { access = function() return false end, readfile = function() end, mkdir = function() end, mkdirr = function() end, unlink = function() end },
 	["luci.sys"] = { call = sys_call, exec = function() return "" end },
 	["luci.model.uci"] = { cursor = function() return cursor end },
-	["luci.util"] = { shellquote = function(s) return "'" .. s .. "'" end, kspairs = kspairs },
-	["luci.cbi.datatypes"] = setmetatable({ hostname = function(h) return type(h) == "string" and h:match("%a") ~= nil end }, { __index = function() return function() return false end end }),
+	["luci.util"] = { shellquote = function(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end, kspairs = kspairs },
+	["luci.cbi.datatypes"] = datatypes,
 	["luci.jsonc"] = { stringify = function(t) last = t; return encode(t) end, parse = function() end },
 	["luci.i18n"] = { default = "en", setlanguage = function() end, translate = translate, translatef = function(text, ...) return translate(text):format(...) end },
 }
 for name, m in pairs(mods) do package.preload[name] = function() return m end end
-for _, name in ipairs({ "api", "chain", "util_xray", "util_sing-box", "util_hysteria2", "util_naiveproxy" }) do
+for _, name in ipairs({ "api", "chain", "node_check", "util_xray", "util_sing-box", "util_hysteria2", "util_naiveproxy" }) do
 	local f = loadfile(SRC .. name .. ".lua")
 	if f then package.preload["luci.passwall." .. name] = f end
 end
@@ -127,9 +140,6 @@ api.log = function(...) H.logs[#H.logs + 1] = api.format_log(...) end
 api.get_new_port = function() port = port + 1; return 40000 + port end
 api.get_socks_port_by_cache = function() end
 api.set_socks_port_to_cache = function() end
-api.is_ipv6 = function(s) return s ~= nil and s:find(":", 1, true) ~= nil end
-api.is_ip = function(s) return s ~= nil and (s:match("^%d+%.%d+%.%d+%.%d+$") ~= nil or api.is_ipv6(s)) end
-api.is_local_ip = function() return false end
 api.get_app_version = function(n) return n == "xray" and "26.12.31" or "1.14.13" end
 api.compare_versions = function(a, op, b)
 	local function num(v) local r = 0; for i = 1, 3 do r = r * 1000 + (tonumber(({ v:match("(%d+)%.(%d+)%.?(%d*)") })[i]) or 0) end return r end
@@ -142,8 +152,11 @@ function H.load(sections)
 	for id, s in pairs(sections) do
 		s = deep(s)
 		s[".name"], s[".type"] = id, s[".type"] or "nodes"
+		-- 没有特别说明的 Socks 服务都是启用的
+		if s[".type"] == "socks" and s.enabled == nil then s.enabled = "1" end
 		db[id] = s
 	end
+	if not db["@global[0]"] then db["@global[0]"] = { [".name"] = "@global[0]", [".type"] = "global", socks_enabled = "1" } end
 	-- 按组批量添加会缓存全部节点，换配置后要清掉
 	for i = 1, 60 do
 		local name, value = debug.getupvalue(api.get_batch_nodes, i)

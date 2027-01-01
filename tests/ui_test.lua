@@ -338,8 +338,10 @@ do
 	list(rules({ R1 = "g", R1_proxy_tag = "a", R2 = "gone", R2_proxy_tag = "p" }, { g = G({ "p" }) }), "a", "b,l", "原来就被阻断的规则不算")
 	-- 分组和 Socks 服务
 	list({ b = F("b", "a"), g = G({ "a", "b" }), h = G({ "b", "p" }), c = F("c", "g"), d = F("d", "h") }, "a", "b,c,组", "分组的成员全部不可用")
-	list({ b = F("b", "a"), g = G({ "b" }, "_direct"), c = F("c", "g") }, "a", "b,c", "分组的直连后备只在单独使用时有效")
-	list({ b = F("b", "a"), g = G({ "b" }, "p"), c = F("c", "g") }, "a", "b", "分组还有后备节点")
+	-- 成员都不可用时，生成配置会阻断整个分组，不使用后备
+	list({ b = F("b", "a"), g = G({ "b" }, "_direct"), c = F("c", "g") }, "a", "b,c,组", "分组的成员全部不可用，后备为直连")
+	list({ b = F("b", "a"), g = G({ "b" }, "p"), c = F("c", "g") }, "a", "b,c,组", "分组的成员全部不可用，还有后备节点")
+	list({ g = G({ "p" }, "a"), c = F("c", "g") }, "a", "", "分组只失去后备节点")
 	list({ g = G({ "p" }, nil, { chain_proxy = "2", to_node = "a" }), c = F("c", "g") }, "a", "组", "分组自己的落地节点")
 	list({ g = G(nil), c = F("c", "g") }, "a", "", "原来就没有成员的分组不算")
 	list({ b = F("b", "a"), K1 = socks("1081", { node = "b" }), K2 = socks("1082", { node = "a" }), K3 = socks("1083", { node = "b", enable_autoswitch = "1", autoswitch_backup_node = { "p" } }), K4 = socks("1084", { node = "b", enable_autoswitch = "1", autoswitch_backup_node = { "a" } }),
@@ -525,7 +527,7 @@ do
 		for text in source:match("\nfunction " .. name .. "%b()(.-)\nend\n"):gmatch('translatef?%("(.-)"[,)]') do count = count + 1; check_text(name, text) end
 	end
 	eq("阻断原因的译文", table.concat(bad, "\n"), "")
-	eq("  检查到的原因数量", count, 11)
+	eq("  检查到的原因数量", count, 12)
 end
 
 print(("ui_test: %d 项，失败 %d"):format(total, failed))

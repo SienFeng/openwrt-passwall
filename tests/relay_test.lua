@@ -61,7 +61,8 @@ local function host_of(core, node, extra)
 	return host
 end
 local function plain(core, extra)
-	local n = { type = core == "xray" and "Xray" or "sing-box", protocol = "vless", address = "p.example.com", port = "80", uuid = UUID }
+	-- Xray 不接受没有 TLS 又连接公网地址的 VLESS，因此用 VMess
+	local n = { type = core == "xray" and "Xray" or "sing-box", protocol = "vmess", address = "p.example.com", port = "80", uuid = UUID }
 	for k, v in pairs(extra) do n[k] = v end
 	return n
 end
@@ -97,7 +98,7 @@ eq("gRPC 明文 IPv6 带方括号和端口", authority({ address = "2001:db8::1"
 eq("gRPC 加密时由核心取 TLS 域名", authority({ tls = "1", port = "443" }, true), nil)
 eq("gRPC 加密且填了域名", authority({ tls = "1", port = "443", address = "192.0.2.9", tls_serverName = "sni.example.com" }, true), nil)
 eq("gRPC 加密但没有域名可用", authority({ tls = "1", port = "443", address = "192.0.2.9" }, true), "192.0.2.9:443")
-eq("gRPC REALITY 不取 TLS 域名", authority({ tls = "1", reality = "1", port = "443", tls_serverName = "sni.example.com", reality_publicKey = "k" }, true), "p.example.com:443")
+eq("gRPC REALITY 不取 TLS 域名", authority({ tls = "1", reality = "1", port = "443", tls_serverName = "sni.example.com", reality_publicKey = ("k"):rep(43) }, true), "p.example.com:443")
 
 print(("relay_test: %d 项，失败 %d"):format(total, failed))
 os.exit(failed == 0 and 0 or 1)

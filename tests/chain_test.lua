@@ -98,6 +98,7 @@ eq("规则级前置为空时不算设置", via_shunt({ R1 = "b", R1_proxy_tag = 
 local group = { h = N(nil, { protocol = "_balancing", balancing_node = { "a" } }) }
 eq("目标是分组又设了前置的规则会被阻断，没有流量", via_shunt({ default_node = "h", default_proxy_tag = "a", R1 = "h", R1_proxy_tag = "b" }, group), "ok")
 eq("目标是分组、前置与目标相同时不算设置", via_shunt({ R1 = "h", R1_proxy_tag = "h" }, group), "loop:a,g,s,a")
+eq("目标是 Socks 服务又设了前置的规则会被阻断，没有流量", via_shunt({ default_node = "h", default_proxy_tag = "a", R1 = "h", R1_proxy_tag = "b" }, { h = { [".type"] = "socks", node = "a" } }), "ok")
 eq("规则级前置只对本条规则生效", via_shunt({ default_node = "a" }, { a = N() }, "s"), "ok")
 eq("从别处回到本节点时走它自己的前置", via_shunt({ default_node = "a" }, nil, "s"), "loop:s,g,s,a")
 
@@ -110,6 +111,19 @@ eq("自动切换的后备含本节点", via_backup({ "c", "a" }), "loop:a,s,a")
 eq("自动切换的后备以本节点为前置", via_backup({ "b" }), "loop:a,s,a")
 eq("自动切换的后备与本节点无关", via_backup({ "c", "gone" }), "ok")
 eq("未启用自动切换", via_backup(nil), "ok")
+-- 服务的主节点不可用时会切换到后备节点，有一个可用就不算断开
+local bad = { c = N("gone") }
+eq("服务的主节点缺前置，没有后备", via_backup(nil, bad), "missing:gone,c,s,a")
+eq("服务的主节点缺前置，后备可用", via_backup({ "x", "y" }, { c = N("gone"), x = N("gone"), y = N("z"), z = N() }), "ok")
+eq("服务的主节点缺前置，后备也都缺", via_backup({ "x", "gone" }, { c = N("gone"), x = N("gone") }), "missing:gone,c,s,a")
+eq("服务的主节点缺前置，后备绕回本节点", via_backup({ "x", "b" }, { c = N("gone"), x = N() }), "loop:a,s,a")
+eq("服务的主节点自己成环，后备可用", via_backup({ "x" }, { c = N("d"), d = N("c"), x = N() }), "ok")
+eq("服务的主节点自己成环，没有后备", via_backup(nil, { c = N("d"), d = N("c") }), "loop:c,d,c,s,a")
+eq("服务的主节点以本节点为前置", via_backup({ "x" }, { c = N("a"), x = N() }), "loop:a,c,s,a")
+eq("服务的主节点已删除，没有后备", check("a", nodes({ a = N("s"), s = { [".type"] = "socks", node = "gone" } }), opts), "missing:gone,s,a")
+eq("服务的主节点已删除，后备可用", check("a", nodes({ a = N("s"), c = N(), s = { [".type"] = "socks", node = "gone", backup = { "c" } } }), opts), "ok")
+eq("服务没有选择节点时不会启动", check("a", nodes({ a = N("s"), c = N(), s = { [".type"] = "socks", backup = { "c" } } }), opts), "missing:,s,a")
+eq("后备又经另一个服务，那个服务的主节点不可用", via_backup({ "x" }, { c = N("gone"), x = N("s2"), s2 = { [".type"] = "socks", node = "c", backup = { "y" } }, y = N() }), "ok")
 eq("前置链更深处的 Socks 服务", check("d", nodes({ d = N("a"), a = N("s"), s = { [".type"] = "socks", node = "c", backup = { "d" } }, c = N() }), opts), "loop:d,s,a,d")
 -- 与本节点无关的环不能让检查停不下来，也不能算作本节点的循环
 eq("互相引用的组和 Socks 服务", via_shunt({ default_node = "h" }, {
@@ -141,6 +155,26 @@ eq("经另一个分组绕回", loops("G", { "a", "c" }, { a = { "H" }, H = { "x"
 eq("两个分组互相以对方的成员为前置", loops("G", { "a", "b" }, { a = { "H" }, b = { "G" }, H = { "a", "b" } }), "a,b")
 eq("与分组无关的环", loops("G", { "a", "c" }, { a = { "b" }, b = { "a" }, c = { "p" } }), "")
 eq("前置缺失", loops("G", { "a" }, { a = { "gone" } }), "")
+-- 从自己出发又回到自己的路径，最前一跳在首位；与自己或 via 无关的环不算
+local function cycle(id, via, edges) return table.concat(chain.find_cycle(id, via, function(x) return edges[x] or {} end) or {}, ">") end
+eq("经分组回到自己", cycle("S", "g", { S = { "g" }, g = { "x", "S" } }), "S>g>S")
+eq("取最短的一条", cycle("S", "h", { S = { "g", "h" }, g = { "h" }, h = { "a" }, a = { "S" } }), "S>a>h>S")
+eq("从环外来的不算", cycle("S", "m", { m = { "S" }, S = { "g" }, g = { "x", "S" } }), "")
+eq("只经过别处的环", cycle("S", "g", { S = { "g" }, g = { "x", "T" }, T = { "g" } }), "")
+eq("没有环", cycle("S", "g", { S = { "g" }, g = { "x", "gone" } }), "")
+
+-- 另一核心的 SOCKS5 节点也由当前核心连接，经转发口时 UDP 会绕开上一跳
+for _, core in ipairs({ "Xray", "sing-box" }) do
+	local other = core == "Xray" and "sing-box" or "Xray"
+	local function native(node) return tostring(chain.is_native(node, core)) .. " " .. node.type end
+	eq(core .. "：本核心的节点", native({ type = core, protocol = "socks" }), "true " .. core)
+	eq(core .. "：Socks 类型", native({ type = "Socks" }), "true Socks")
+	eq(core .. "：另一核心的 SOCKS5 节点", native({ type = other, protocol = "socks" }), "true Socks")
+	eq(core .. "：另一核心的其他节点", native({ type = other, protocol = "vmess" }), "false " .. other)
+	eq(core .. "：外部类型", native({ type = "SS-Rust" }), "false SS-Rust")
+end
+eq("UDP over TCP 仍交给 sing-box", tostring(chain.is_native({ type = "sing-box", protocol = "socks", uot = "1" }, "Xray")), "false")
+
 eq("Socks 服务的去向", table.concat(chain.next_ids({ [".type"] = "socks", node = "x" }, function() return { "y" } end), ","), "x,y")
 eq("普通节点的去向", table.concat(chain.next_ids(N("x"), function() return { "y" } end), ","), "x")
 do

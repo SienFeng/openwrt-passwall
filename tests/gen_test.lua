@@ -255,6 +255,9 @@ for _, c in ipairs({ "xray", "sing-box" }) do
 	for _, t in ipairs(members) do list[#list + 1] = trace(conf, t) end
 	eq("组剔除失效成员", table.concat(list, " | "), "a>w | x")
 	eq("组成员全部失效时阻断", main({ g = group({ "bad" }), bad = native("bad", front("gone")), b = native("b", front("g")) }, "b"), "blackhole")
+	for name, id in pairs({ ["后备为直连"] = "_direct", ["还有后备节点"] = "x" }) do
+		eq("  " .. name .. "时也阻断", main({ g = with(group({ "bad" }), { fallback_node = id }), bad = native("bad", front("gone")), x = native("x") }, "g"), "blackhole")
+	end
 end
 
 -- 节点测试：子进程须带测试标记，才能随测试一起清理
@@ -1025,6 +1028,235 @@ do
 end
 
 api.get_app_path = function(name) return "/usr/bin/" .. name end
+-- 生成配置时另起的节点进程数
+local function run_count()
+	local count = 0
+	for _, call in ipairs(H.calls) do if call:find("run_socks", 1, true) then count = count + 1 end end
+	return count
+end
+-- 链路中的 SOCKS5 节点：它的 UDP 要发往服务器另外返回的地址，经转发口时会绕开上一跳。
+-- 无论节点属于哪个核心，都由当前核心直接连接，TCP、UDP 一起经过上一跳
+for _, c in ipairs({ "xray", "sing-box" }) do
+	core = c
+	local S5 = { protocol = "socks", port = "1080", username = "u", password = "p" }
+	local kinds = {
+		["Socks 类型"] = function(id, extra) return socks(id, extra) end,
+		["本核心的 socks 协议"] = function(id, extra) return native(id, with(api.clone(S5), extra)) end,
+		["另一核心的 socks 协议"] = function(id, extra) return other(id, with(api.clone(S5), extra)) end,
+	}
+	local relayed
+	local function path(sections, domain)
+		local conf = gen(sections, "s", DNS)
+		relayed = 0
+		for _, i in ipairs(conf.inbounds) do
+			if (i.override_address or (i.settings or {}).rewriteAddress or ""):find("example.com", 1, true) then relayed = relayed + 1 end
+		end
+		return trace(conf, domain and rule_tag(conf, domain) or main_tag(conf)), conf
+	end
+	for name, K in pairs(kinds) do
+		local function T(extra) return with({ a = native("a", landing("k")), k = K("k"), p = native("p"), x = native("x"), R1 = rule("one.test"), R2 = rule("two.test") }, extra) end
+		local function direct(name2, want, sections, domain)
+			eq(name .. "：" .. name2, path(sections, domain), want)
+			eq("  不经转发口，也不另起进程", relayed .. " " .. run_count(), "0 0")
+		end
+		direct("作落地", "a>k", T({ s = shunt({ default_node = "a" }) }))
+		direct("作落地，再加规则级前置", "p>a>k", T({ s = shunt({ R1 = "a", R1_proxy_tag = "p" }) }), "one.test")
+		direct("作规则目标，有规则级前置", "p>k", T({ s = shunt({ R1 = "k", R1_proxy_tag = "p" }) }), "one.test")
+		direct("作默认节点，有前置", "p>k", T({ s = shunt({ default_node = "k", default_proxy_tag = "p" }) }))
+		local _, conf = path(T({ s = shunt({ default_node = "x", R1 = "a", R2 = "k", R2_proxy_tag = "p" }) }))
+		for _, domain in ipairs({ "one.test", "two.test" }) do
+			for _, o in ipairs(conf.outbounds) do
+				if o.tag == rule_tag(conf, domain) then
+					eq("  账号不变", (o.username or o.settings.user) .. ":" .. (o.password or o.settings.pass) .. "@" .. (o.server or o.settings.address) .. ":" .. (o.server_port or o.settings.port), "u:p@k.example.com:1080")
+				end
+			end
+		end
+		local function two(list) return group_of(list, { remarks = list[1] .. list[2] }) end
+		conf = gen(T({ g = two({ "a", "x" }), h = two({ "x", "a" }), s = shunt({ R1 = "g", R2 = "h" }) }), "s")
+		eq(name .. "：落地是它的成员被两个分组共用", full(conf, rule_tag(conf, "one.test")):gsub("~blackhole", "") .. full(conf, rule_tag(conf, "two.test")):gsub("~blackhole", ""), "(a>k|x)(x|a>k)")
+		-- 自己带前置、排在中间或作前置时，另一核心的节点由它自己的进程连接前置
+		local own = name:find("另一核心") and "k*" or "a>k"
+		eq(name .. "：自己带前置", main({ a = native("a"), k = K("k", front("a")) }, "k"), own)
+		eq(name .. "：排在中间", main({ a = native("a"), k = K("k", front("a")), c = native("c", front("k")) }, "c"), own .. ">c")
+	end
+	-- 开启了 UDP over TCP 的节点，UDP 也在原来的连接里，可以经转发口；只有 sing-box 支持
+	local uot = with(api.clone(S5), { type = "sing-box", address = host("k"), remarks = "k", uot = "1" })
+	eq("UDP over TCP 的 SOCKS5 作落地", main({ a = native("a", landing("k")), k = uot }, "a"), core == "xray" and "a>k*" or "a>k")
+	uot.type = "Xray"
+	eq("Xray 节点残留的 uot 选项不起作用", main({ a = native("a", landing("k")), k = uot }, "a"), "a>k")
+end
+
+-- Socks 服务由单独的进程运行。分组、分流规则用到它，而它的流量又会回来时，会在本机无限循环，必须切断并写日志
+local function svc(node, extra) return with({ [".type"] = "socks", port = "1070", node = node }, extra) end
+for _, c in ipairs({ "xray", "sing-box" }) do
+	core = c
+	local function T(extra) return with({ x = native("x"), y = native("y"), R1 = rule("one.test"), R2 = rule("two.test") }, extra) end
+	local function members(conf, tag) return (full(conf, tag):gsub("~blackhole", "")) end
+	local conf = gen(T({ S = svc("g"), g = group_of({ "S", "x" }) }), "g")
+	eq("服务使用的分组里有该服务：剔除", members(conf, main_tag(conf)), "(x)")
+	eq("  日志写明路径", logged("Socks:1070 -> g -> Socks:1070"), true)
+	eq("分组里只有该服务时阻断", main(T({ S = svc("g"), g = group_of({ "S" }) }), "g"), "blackhole")
+	eq("分组带落地节点时同样检查", main(T({ S = svc("g"), g = group_of({ "S" }, landing("y")) }), "g"), "blackhole")
+	conf = gen(T({ S = svc("s"), s = shunt({ default_node = "x", R1 = "S", R2 = "y" }) }), "s", DNS)
+	eq("分流规则指向使用该分流的服务时阻断", trace(conf, rule_tag(conf, "one.test")), "blackhole")
+	eq("  其他规则和默认 DNS 不受影响", trace(conf, rule_tag(conf, "two.test")) .. " " .. tostring(dns_blocked(conf)), "y false")
+	conf = gen(T({ S = svc("s"), s = shunt({ default_node = "S" }) }), "s", DNS)
+	eq("默认节点指向使用该分流的服务时阻断", trace(conf, main_tag(conf)) .. " " .. tostring(dns_blocked(conf)), "blackhole true")
+	conf = gen(T({ S = svc("x", { enable_autoswitch = "1", autoswitch_backup_node = { "y", "g" } }), g = group_of({ "S", "x" }) }), "g")
+	eq("自动切换的后备又用到该服务", members(conf, main_tag(conf)), "(x)")
+	local pair = { S = svc("g"), Q = svc("h", { port = "1071" }), g = group_of({ "Q", "x" }), h = group_of({ "S", "y" }, { remarks = "h" }) }
+	conf = gen(T(pair), "g")
+	eq("两个服务互相引用", members(conf, main_tag(conf)), "(x)")
+	eq("  日志写明路径", logged("Socks:1071 -> g -> Socks:1070 -> h -> Socks:1071"), true)
+	conf = gen(T(pair), "h")
+	eq("  在另一个服务里同样切断", members(conf, main_tag(conf)), "(y)")
+	-- 只切断循环本身：不在循环上的进程照常使用该服务，它的其他流量不受影响
+	conf = gen(T({ S = svc("s2"), s2 = shunt({ default_node = "x", R1 = "S" }), s = shunt({ default_node = "S" }) }), "s", DNS)
+	eq("别处使用有循环的服务时照常转发", trace(conf, main_tag(conf)) .. " " .. tostring(logged("已阻断")), "?* false")
+	-- 限定了透明代理入口的规则对 Socks 服务不起作用，不是循环
+	conf = gen(T({ S = svc("s"), R1 = with(rule("one.test"), { inbound = "tproxy" }), s = shunt({ default_node = "x", R1 = "S" }) }), "s", DNS)
+	eq("只限透明代理的规则指向使用该分流的服务", trace(conf, rule_tag(conf, "one.test")), "?*")
+
+	-- 停用的服务没有监听端口：阻断并写日志
+	local off = { ["服务已停用"] = { S = svc("x", { enabled = "0" }) }, ["Socks 总开关已关闭"] = { S = svc("x"), ["@global[0]"] = { [".type"] = "global", socks_enabled = "0" } } }
+	for name, more in pairs(off) do
+		local function O(extra) return with(T(more), extra) end
+		conf = gen(O({ s = shunt({ default_node = "x", R1 = "S" }) }), "s", DNS)
+		eq(name .. "：作规则目标时阻断", trace(conf, rule_tag(conf, "one.test")) .. " " .. tostring(logged("1070")), "blackhole true")
+		eq(name .. "：作前置时阻断", main(O({ b = native("b", front("S")) }), "b") .. " " .. tostring(logged("1070")), "blackhole true")
+		conf = gen(O({ b = native("b"), s = shunt({ default_node = "b", default_proxy_tag = "S" }) }), "s", DNS)
+		eq(name .. "：作默认节点的前置时阻断", trace(conf, main_tag(conf)) .. " " .. tostring(dns_blocked(conf)), "blackhole true")
+		conf = gen(O({ g = group_of({ "S", "x" }) }), "g")
+		eq(name .. "：从分组中剔除", members(conf, main_tag(conf)), "(x)")
+	end
+
+	-- 服务监听在路由器自己的端口上，不能接在其他节点之后：前置会去连接它自己的 127.0.0.1
+	conf = gen(T({ S = svc("y"), s = shunt({ default_node = "x", R1 = "S", R1_proxy_tag = "x", R2 = "S" }) }), "s", DNS)
+	eq("规则级前置后面是 Socks 服务时阻断", trace(conf, rule_tag(conf, "one.test")) .. " " .. tostring(logged("【one.test】")), "blackhole true")
+	eq("  没有前置时照常使用", trace(conf, rule_tag(conf, "two.test")), "?*")
+	conf = gen(T({ S = svc("y"), s = shunt({ default_node = "S", default_proxy_tag = "x" }) }), "s", DNS)
+	eq("默认级前置后面是 Socks 服务时阻断", trace(conf, main_tag(conf)) .. " " .. tostring(dns_blocked(conf)), "blackhole true")
+	eq("落地节点是 Socks 服务时阻断", main(T({ S = svc("y"), a = native("a", landing("S")) }), "a") .. " " .. tostring(logged("落地节点")), "blackhole true")
+
+	-- 服务可能由不支持 UDP over TCP 的程序运行
+	conf = gen(T({ S = svc("x"), s = shunt({ default_node = "S" }) }), "s")
+	for _, o in ipairs(conf.outbounds) do
+		if o.tag == main_tag(conf) then eq("使用 Socks 服务时不开启 UDP over TCP", o.udp_over_tcp, nil) end
+	end
+end
+
+-- 前置是启用自动切换的 Socks 服务：主节点的链路不完整时，后备可用就不算断开
+for _, c in ipairs({ "xray", "sing-box" }) do
+	core = c
+	local function T(list, extra) return with({ S = svc("c", { enable_autoswitch = "1", autoswitch_backup_node = list }), c = native("c", front("gone")), x = native("x"), z = native("z", front("gone")), b = native("b", front("S")) }, extra) end
+	eq("服务的主节点缺前置，后备可用", main(T({ "z", "x" }), "b"), "?*>b")
+	eq("  没有可用的后备", main(T({ "z" }), "b") .. " " .. tostring(logged("缺少前置节点")), "blackhole true")
+	eq("  后备绕回本节点", main(T({ "x", "b" }), "b") .. " " .. tostring(logged("循环")), "blackhole true")
+	eq("  没有启用自动切换", main(T({ "x" }, { S = svc("c", { autoswitch_backup_node = { "x" } }) }), "b"), "blackhole")
+	local batch = { enable_autoswitch = "1", backup_node_add_mode = "batch", backup_node_group = "one" }
+	eq("  后备按组批量添加", main(T(nil, { S = svc("c", batch), x = native("x", { group = "one" }) }), "b"), "?*>b")
+	eq("  这一组没有可用的节点", main(T(nil, { S = svc("c", batch), z = native("z", with(front("gone"), { group = "one" })) }), "b"), "blackhole")
+	eq("服务的主节点已删除，后备可用", main(T({ "x" }, { c = false }), "b"), "?*>b")
+end
+
+-- 几个分组共用成员和后备：编号互为前缀的节点不能弄混，落地节点、ShadowTLS 每个分组都要完整
+for _, c in ipairs({ "xray", "sing-box" }) do
+	core = c
+	local function T(extra) return with({ n1 = native("n1"), n10 = native("n10"), t = native("t"), R1 = rule("one.test"), R2 = rule("two.test") }, extra) end
+	local function both(sections)
+		local conf = gen(sections, "s")
+		return full(conf, rule_tag(conf, "one.test")) .. full(conf, rule_tag(conf, "two.test"))
+	end
+	local function G(list, extra) return group_of(list, with({ remarks = table.concat(list) }, extra)) end
+	eq("成员编号互为前缀", (both(T({ g = G({ "n10" }), h = G({ "n1" }), s = shunt({ R1 = "g", R2 = "h" }) })):gsub("~blackhole", "")), "(n10)(n1)")
+	if core == "xray" then
+		eq("后备编号互为前缀", both(T({ g = G({ "t" }, { fallback_node = "n10" }), h = G({ "t" }, { fallback_node = "n1" }), s = shunt({ R1 = "g", R2 = "h" }) })), "(t~n10)(t~n1)")
+		local function F(extra) return T(with({ g = G({ "t" }, { fallback_node = "n1" }), h = G({ "n10" }, { fallback_node = "n1" }), s = shunt({ R1 = "g", R2 = "h" }) }, extra)) end
+		eq("两个分组共用带落地节点的后备", both(F({ n1 = native("n1", landing("t")) })), "(t~n1>t)(n10~n1>t)")
+		eq("  后备带前置", both(F({ n1 = native("n1", front("t")) })), "(t~t>n1)(n10~t>n1)")
+		eq("  后备是外部类型", both(F({ n1 = hy2("n1") })) .. " " .. run_count(), "(t~n1*)(n10~n1*) 1")
+		eq("  后备被阻断", both(F({ n1 = native("n1", front("gone")) })), "(t~blackhole)(n10~blackhole)")
+		eq("  后备已不存在", both(F({ n1 = false })), "(t~blackhole)(n10~blackhole)")
+		eq("  后备是 Socks 服务", both(F({ n1 = svc("t") })), "(t~?*)(n10~?*)")
+	else
+		local conf = gen(T({ n1 = native("n1", landing("t")), t = native("t", STLS), g = G({ "n1", "n10" }), h = G({ "n10", "n1" }), s = shunt({ R1 = "g", R2 = "h" }) }), "s")
+		local list = {}
+		for _, domain in ipairs({ "one.test", "two.test" }) do
+			for _, o in ipairs(conf.outbounds) do
+				if o.tag == rule_tag(conf, domain) then for _, tag in ipairs(o.outbounds) do list[#list + 1] = dials(conf, tag) end end
+			end
+		end
+		eq("两个分组共用落地是 ShadowTLS 的成员", table.concat(list, " | "), "- < t < n1 | n10 | n10 | - < t < n1")
+	end
+end
+
+-- 分片和噪声只作用于真正对外连接的最前一跳
+for _, c in ipairs({ "xray", "sing-box" }) do
+	core = c
+	local SET = core == "xray" and { ["@global_xray[0]"] = { [".type"] = "global_xray", fragment = "1", noise = "1" }, n1 = { [".type"] = "xray_noise_packets", enabled = "1", type = "rand", packet = "10-20" } }
+		or { ["@global_singbox[0]"] = { [".type"] = "global_singbox", fragment = "1", record_fragment = "1" } }
+	local TLS = { tls = "1" }
+	-- 从最前一跳到出口，列出分片了的服务器
+	local function split(sections, node, extra)
+		local conf = gen(with(sections, SET), node, extra)
+		local list = {}
+		for _, o in ipairs(conf.outbounds) do
+			local mask = (o.streamSettings or {}).finalmask or {}
+			if (o.tls or {}).fragment or (o.tls or {}).record_fragment or H.encode(mask):find('"fragment"', 1, true) or H.encode(mask):find('"noise"', 1, true) then
+				list[#list + 1] = (o.server or o.settings.address):match("^%w+")
+			end
+		end
+		table.sort(list)
+		return table.concat(list, " ")
+	end
+	local function A(id, extra) return native(id, with({ tls = "1" }, extra)) end
+	eq("没有前置时照常分片", split({ a = A("a") }, "a"), "a")
+	eq("两层前置：只有最前一跳分片", split({ a = A("a"), b = A("b", front("a")), c = A("c", front("b")) }, "c"), "a")
+	eq("落地节点不分片", split({ a = A("a", landing("b")), b = A("b") }, "a"), "a")
+	eq("规则级前置", split({ a = A("a"), b = A("b"), R1 = rule("one.test"), s = shunt({ R1 = "b", R1_proxy_tag = "a" }) }, "s"), "a")
+	eq("分组的成员带前置", split({ a = A("a"), b = A("b", front("a")), g = group_of({ "a", "b" }) }, "g"), "a a")
+	eq("分组作前置", split({ a = A("a"), b = A("b", front("g")), g = group_of({ "a" }) }, "b"), "a")
+	eq("经转发口的进程不分片", split({ b = A("b") }, "b", { server_host = "127.0.0.1", server_port = "40001" }), "")
+	if core == "xray" then
+		local kcp = { transport = "mkcp" }
+		eq("噪声也只在最前一跳", split({ a = native("a", kcp), b = native("b", with(front("a"), kcp)) }, "b"), "a")
+	end
+end
+
+-- 一个节点的设置不完整时，只阻断这个节点，不能让整份配置都生成不了；它在链路中时整条链路断开
+for _, c in ipairs({ "xray", "sing-box" }) do
+	core = c
+	local cases = {
+		["TLS 证书没有内容"] = native("z", { tls = "1", tls_certificate = "1" }),
+		["没有填写出口网卡"] = { type = TYPE[core], protocol = "_iface", remarks = "z" },
+	}
+	if core == "xray" then
+		cases["Hysteria2 混淆没有密码"] = { type = "Xray", protocol = "hysteria2", address = host("z"), port = "443", remarks = "z", hysteria2_obfs_type = "gecko" }
+		cases["WireGuard 没有端口"] = { type = "Xray", protocol = "wireguard", address = host("z"), remarks = "z" }
+	end
+	for name, z in pairs(cases) do
+		local function T(extra) return with({ z = z, x = native("x"), R1 = rule("one.test"), R2 = rule("two.test") }, extra) end
+		local ok, err = pcall(function()
+			local conf = gen(T({ s = shunt({ default_node = "x", R1 = "z", R2 = "x" }) }), "s", DNS)
+			eq(name .. "：作规则目标时只阻断这条规则", trace(conf, rule_tag(conf, "one.test")) .. " " .. trace(conf, rule_tag(conf, "two.test")) .. " " .. trace(conf, main_tag(conf)), "blackhole x x")
+			eq("  日志写明节点", logged("节点【z】"), true)
+			conf = gen(T({ s = shunt({ default_node = "z", R1 = "x" }) }), "s", DNS)
+			eq("  作默认节点时 DNS 也不直连", trace(conf, main_tag(conf)) .. " " .. tostring(dns_blocked(conf)) .. " " .. trace(conf, rule_tag(conf, "one.test")), "blackhole true x")
+			eq("  作主节点时阻断", main(T(), "z"), "blackhole")
+			conf = gen(T({ g = group_of({ "z", "x" }) }), "g")
+			eq("  从分组中剔除", (full(conf, main_tag(conf)):gsub("~blackhole", "")), "(x)")
+			eq("  作前置时断开", main(T({ b = native("b", front("z")) }), "b"), "blackhole")
+			conf = gen(T({ s = shunt({ R1 = "x", R1_proxy_tag = "z" }) }), "s")
+			eq("  作规则级前置时断开", trace(conf, rule_tag(conf, "one.test")), "blackhole")
+			eq("  作落地节点时断开", main(T({ a = native("a", landing("z")) }), "a"), "blackhole")
+			if z.protocol ~= "_iface" then
+				eq("  带前置时断开", main(T({ z = with(api.clone(z), front("x")) }), "z"), "blackhole")
+			end
+		end)
+		eq(name .. "：生成配置不报错", ok or err, true)
+	end
+end
+
 -- 服务端选用一个节点作出口：节点已不存在，或它自己还要经过其他节点时阻断，不能直连或少经过一跳
 for _, c in ipairs({ "xray", "sing-box" }) do
 	core = c

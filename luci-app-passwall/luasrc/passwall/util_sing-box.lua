@@ -1,6 +1,7 @@
 module("luci.passwall.util_sing-box", package.seeall)
 local api = require "luci.passwall.api"
 local chain = require "luci.passwall.chain"
+local node_check = require "luci.passwall.node_check"
 local sys = api.sys
 local jsonc = api.jsonc
 local fs = api.fs
@@ -223,7 +224,7 @@ function gen_outbound(flag, node, tag, proxy_table)
 			detour = node.detour,
 		}
 
-		if api.datatypes.hostname(node.address) and node.domain_resolver and (node.domain_resolver_dns or node.domain_resolver_dns_https) then
+		if api.datatypes.hostname(node.address) and node.domain_resolver and node[node.domain_resolver == "https" and "domain_resolver_dns_https" or "domain_resolver_dns"] then
 			local dns_proto = node.domain_resolver
 			local server_address
 			local server_port
@@ -239,13 +240,9 @@ function gen_outbound(flag, node, tag, proxy_table)
 					end
 				end
 			else
-				server_address = node.domain_resolver_dns
-				server_port = 53
-				local split = api.split(server_address, ":")
-				if #split > 1 then
-					server_address = split[1]
-					server_port = tonumber(split[#split])
-				end
+				local server = api.parseURL(node.domain_resolver_dns) -- IP、IP:端口 或 [IPv6]:端口
+				server_address = server.hostname
+				server_port = server.port or 53
 			end
 			local dns_key = dns_proto .. "|" .. tostring(server_address) .. "|" .. tostring(server_port) .. "|" .. tostring(server_path or "")
 			if not GLOBAL.DNS_SERVER[dns_key] then
@@ -557,11 +554,12 @@ function gen_outbound(flag, node, tag, proxy_table)
 			if node.hysteria_hop then
 				node.hysteria_hop = string.gsub(node.hysteria_hop, "-", ":")
 				for range in node.hysteria_hop:gmatch("([^,]+)") do
+					range = range:gsub("%s", ""):gsub("^%d+$", "%0:%0") -- 核心只接受范围，单个端口也写成范围
 					if range:match("^%d+:%d+$") then
 						table.insert(server_ports, range)
 					end
 				end
-				result.server_port = nil
+				if next(server_ports) then result.server_port = nil end
 			end
 			protocol_table = {
 				server_ports = next(server_ports) and server_ports or nil,
@@ -614,11 +612,12 @@ function gen_outbound(flag, node, tag, proxy_table)
 			if node.hysteria2_hop then
 				node.hysteria2_hop = string.gsub(node.hysteria2_hop, "-", ":")
 				for range in node.hysteria2_hop:gmatch("([^,]+)") do
+					range = range:gsub("%s", ""):gsub("^%d+$", "%0:%0") -- 核心只接受范围，单个端口也写成范围
 					if range:match("^%d+:%d+$") then
 						table.insert(server_ports, range)
 					end
 				end
-				result.server_port = nil
+				if next(server_ports) then result.server_port = nil end
 			end
 			if node.hysteria2_realms then
 				server_ports = {}
@@ -1442,6 +1441,8 @@ function gen_config(var)
 				-- 经本地转发口连接：前置由调用方负责，证书仍按原服务器域名校验
 				if chain.is_relayed(node, server_host) then
 					node.chain_proxy = nil
+					-- 分片只作用于真正对外连接的最前一跳
+					singbox_settings.fragment, singbox_settings.record_fragment = nil, nil
 					-- 转发口只有一个端口，端口跳跃不适用
 					node.hysteria_hop = nil
 					node.hysteria2_hop = nil
@@ -1542,14 +1543,15 @@ function gen_config(var)
 				return nil
 			end
 			if section[".type"] == "socks" then
+				-- 服务可能由其他程序运行，不一定支持 UDP over TCP
 				return {
 					[".name"] = section[".name"],
+					[".type"] = "socks",
 					remarks = "socks[%s]" % section.port,
 					type = "sing-box",
 					protocol = "socks",
 					address = "127.0.0.1",
-					port = section.port,
-					uot = "1"
+					port = section.port
 				}
 			end
 			if section[".type"] == "nodes" then
@@ -1558,6 +1560,20 @@ function gen_config(var)
 			return nil
 		end
 
+		-- 节点缺少必需的设置时只阻断这个节点，不能让整份配置都生成不了。无法生成时返回空值
+		local function try_gen_outbound(flag, node, tag, proxy_table)
+			local name = node.remarks or node[".name"]
+			local ok, result = pcall(function()
+				local invalid = node_check.get_invalid(node, "sing-box")
+				if invalid then error(invalid, 0) end
+				return gen_outbound(flag, node, tag, proxy_table)
+			end)
+			if ok then return result end
+			api.log(2, api.i18n.translatef("Node [%s] is blocked: its settings are incomplete or invalid: %s", name, tostring(result)))
+			return nil
+		end
+
+		local member_tags = {} -- 分组成员的出站标签，几个分组共用同一个节点时只生成一次
 		function gen_urltest_outbound(_node)
 			local urltest_id = _node[".name"]
 			local urltest_tag = "urltest-" .. urltest_id
@@ -1583,17 +1599,10 @@ function gen_config(var)
 			local valid_node_tags = {}
 			for i = 1, #(ut_nodes or {}) do
 				local ut_node_id = ut_nodes[i]
-				local ut_node_tag = "ut-" .. ut_node_id
-				local outboundTag
-				for _, outbound in ipairs(outbounds) do
-					if string.sub(outbound.tag, 1, #ut_node_tag) == ut_node_tag then
-						outboundTag = outbound.tag
-						break
-					end
+				if member_tags[ut_node_id] == nil then
+					member_tags[ut_node_id] = gen_outbound_get_tag(flag, ut_node_id, "ut-" .. ut_node_id, { fragment = singbox_settings.fragment == "1" or nil, record_fragment = singbox_settings.record_fragment == "1" or nil }) or false
 				end
-				if not outboundTag then
-					outboundTag = gen_outbound_get_tag(flag, ut_node_id, ut_node_tag, { fragment = singbox_settings.fragment == "1" or nil, record_fragment = singbox_settings.record_fragment == "1" or nil })
-				end
+				local outboundTag = member_tags[ut_node_id]
 				-- URLTest 组内的成员标签必须唯一，复用已有出站时也需要去重。
 				if outboundTag and outboundTag ~= "block" and not valid_node_tags[outboundTag] then
 					valid_node_tags[outboundTag] = true
@@ -1610,7 +1619,7 @@ function gen_config(var)
 				outbounds = valid_nodes,
 				url = _node.urltest_url or "https://www.gstatic.com/generate_204",
 				interval = (api.format_go_time(_node.urltest_interval) ~= "0s") and api.format_go_time(_node.urltest_interval) or "3m",
-				tolerance = (_node.urltest_tolerance and tonumber(_node.urltest_tolerance) > 0) and tonumber(_node.urltest_tolerance) or 50,
+				tolerance = (tonumber(_node.urltest_tolerance) or 0) > 0 and tonumber(_node.urltest_tolerance) or 50,
 				idle_timeout = (api.format_go_time(_node.urltest_idle_timeout) ~= "0s") and api.format_go_time(_node.urltest_idle_timeout) or "30m",
 				interrupt_exist_connections = (_node.urltest_interrupt_exist_connections == "true" or _node.urltest_interrupt_exist_connections == "1") and true or false
 			}
@@ -1631,18 +1640,19 @@ function gen_config(var)
 			if api.has_landing(node) then
 				local to_node = get_node_by_id(node.to_node)
 				-- Landing Node not support use special node.
-				if not to_node or (to_node.protocol and to_node.protocol:find("^_")) then
-					api.log(2, api.i18n.translatef(to_node and "Node [%s] is blocked: its landing node [%s] is a group or network interface node." or "Node [%s] is blocked: its landing node [%s] no longer exists.",
-						node.remarks or node[".name"], to_node and to_node.remarks or node.to_node))
+				if not to_node or to_node[".type"] == "socks" or (to_node.protocol and to_node.protocol:find("^_")) then
+					api.log(2, api.i18n.translatef(not to_node and "Node [%s] is blocked: its landing node [%s] no longer exists." or to_node[".type"] == "socks" and "Node [%s] is blocked: its landing node [%s] is a Socks service."
+						or "Node [%s] is blocked: its landing node [%s] is a group or network interface node.", node.remarks or node[".name"], to_node and to_node.remarks or node.to_node))
 					return "block"
 				else
 					local chained_tag = outbound.tag .. " -> " .. to_node[".name"] .. (to_node.remarks and ":" .. to_node.remarks or "")
 					for _, o in ipairs(outbounds_table) do
 						if o.tag == chained_tag then return chained_tag, last_insert_outbound end
 					end
-					if api.is_hop_blocked(to_node, to_node.type ~= "sing-box") then return "block" end
+					local is_native = chain.is_native(to_node, "sing-box")
+					if api.is_hop_blocked(to_node, not is_native) then return "block" end
 					local to_outbound
-					if to_node.type ~= "sing-box" then
+					if not is_native then
 						local tag = to_node[".name"]
 						local new_port = api.get_new_port()
 						-- 几个节点可以共用同一个落地节点，各有自己的转发口
@@ -1668,23 +1678,23 @@ function gen_config(var)
 						end
 						to_node.address = "127.0.0.1"
 						to_node.port = new_port
-						to_outbound = gen_outbound(flag, to_node, tag, {
+						to_outbound = try_gen_outbound(flag, to_node, tag, {
 							tag = tag,
 						})
 					else
-						to_outbound = gen_outbound(flag, to_node)
+						to_outbound = try_gen_outbound(flag, to_node)
 					end
-					if to_outbound then
-						to_outbound.tag = outbound.tag .. " -> " .. to_outbound.tag
-						to_outbound["_landing"] = true
-						if to_node.type == "sing-box" then
-							local shadowtls_outbound = gen_shadowtls(to_node, to_outbound)
-							if shadowtls_outbound then table.insert(outbounds_table, shadowtls_outbound) end
-							set_detour(shadowtls_outbound or to_outbound, outbound.tag)
-						end
-						table.insert(outbounds_table, to_outbound)
-						default_outTag = to_outbound.tag
+					-- 没有落地节点的出站时不能只走到上一跳
+					if not to_outbound then return "block" end
+					to_outbound.tag = outbound.tag .. " -> " .. to_outbound.tag
+					to_outbound["_landing"] = true
+					if is_native then
+						local shadowtls_outbound = gen_shadowtls(to_node, to_outbound)
+						if shadowtls_outbound then table.insert(outbounds_table, shadowtls_outbound) end
+						set_detour(shadowtls_outbound or to_outbound, outbound.tag)
 					end
+					table.insert(outbounds_table, to_outbound)
+					default_outTag = to_outbound.tag
 				end
 			end
 			if node.chain_proxy == "3" and node.outbound_iface then
@@ -1730,7 +1740,7 @@ function gen_config(var)
 					if not exist then table.insert(outbounds, group_outbound) end
 					front_tag = group_outbound.tag
 				end
-			elseif front_node then
+			elseif front_node and front_node.protocol ~= "_shunt" then
 				front_tag = gen_outbound_get_tag(flag, front_id, front_id, {
 					fragment = proxy_table.fragment,
 					record_fragment = proxy_table.record_fragment,
@@ -1749,6 +1759,7 @@ function gen_config(var)
 			local node = get_node_by_id(node_id)
 			if not tag then tag = node[".name"] end
 			if node then
+				if node[".type"] == "socks" and api.is_socks_blocked(node[".name"], var["node"]) then return "block" end
 				local front_id, front_tag, relayed
 				-- 节点自身排在它的前置之前
 				local insert_index = #outbounds + 1
@@ -1763,8 +1774,8 @@ function gen_config(var)
 							node.remarks or node[".name"], api.get_chain_text(ids)))
 						return "block"
 					end
-					local is_native = node.type == "sing-box" or node.type == "Socks"
-					-- 另一核心的节点由自己的进程处理自身的前置；规则级前置只有这里知道，须经转发口接入
+					-- 另一核心的节点由自己的进程处理自身的前置；规则级前置只有这里知道，须由这里接入
+					local is_native = proxy_table.front_id and chain.is_native(node, "sing-box") or node.type == "sing-box" or node.type == "Socks"
 					if is_native or chain.is_external(node) or proxy_table.front_id then
 						if api.is_hop_blocked(node, not is_native) then return "block" end
 						front_tag = gen_front(front_id, proxy_table)
@@ -1792,34 +1803,42 @@ function gen_config(var)
 					outbound, exist = gen_urltest_outbound(node)
 					-- 没有成员时返回空值会改走默认出口甚至直连
 					if not outbound then
-						api.log(2, api.i18n.translatef("URLTest node [%s] is blocked: it has no available child nodes.", node.remarks or node_id))
+						api.log(2, api.i18n.translatef("URLTest node [%s] is blocked: it has no available child nodes.", node.remarks or node[".name"]))
 						return "block"
 					end
 					if exist and not node.chain_proxy then
 						return outbound.tag
 					end
 				elseif node.protocol == "_iface" then
-					if node.iface then
-						outbound = {
-							tag = tag,
-							type = "direct",
-							bind_interface = node.iface,
-							routing_mark = 255,
-						}
-						sys.call(string.format("mkdir -p %s && touch %s/%s", api.TMP_IFACE_PATH, api.TMP_IFACE_PATH, node.iface))
+					if (node.iface or "") == "" then
+						api.log(2, api.i18n.translatef("Node [%s] is blocked: no network interface is set.", node.remarks or node[".name"]))
+						return "block"
 					end
+					outbound = {
+						tag = tag,
+						type = "direct",
+						bind_interface = node.iface,
+						routing_mark = 255,
+					}
+					sys.call(string.format("mkdir -p %s && touch %s", api.TMP_IFACE_PATH, api.util.shellquote(api.TMP_IFACE_PATH .. "/" .. node.iface)))
+				elseif is_special and node.type == "sing-box" then
+					-- 分流节点等不能作为一个出站使用
+					api.log(2, api.i18n.translatef("Node [%s] is blocked: it has no available outbound.", node.remarks or node[".name"]))
+					return "block"
 				else
+					local flag_proxy_tag = "socks <- " .. node[".name"]
 					for _, _outbound in ipairs(outbounds) do
 						-- Avoid generating duplicate nested processes
 						-- 作为别人的落地节点生成的出站要经过那个节点，不能复用
-						if _outbound["_chain_front"] == front_tag and _outbound["_as_hop"] == proxy_table.as_hop and not _outbound["_landing"] and _outbound["_flag_proxy_tag"] and _outbound["_flag_proxy_tag"]:find("socks <- " .. node[".name"], 1, true) then
+						if _outbound["_flag_proxy_tag"] == flag_proxy_tag and _outbound["_chain_front"] == front_tag and _outbound["_as_hop"] == proxy_table.as_hop and not _outbound["_landing"] then
 							outbound = api.clone(_outbound)
 							outbound.tag = tag
 							break
 						end
 					end
 					if not outbound then
-						outbound = gen_outbound(flag, node, tag, relayed and { tag = front_tag } or proxy_table)
+						-- 分片只作用于真正对外连接的最前一跳
+						outbound = try_gen_outbound(flag, node, tag, front_tag and { tag = relayed and front_tag or nil } or proxy_table)
 					end
 				end
 				if outbound then
@@ -1846,6 +1865,8 @@ function gen_config(var)
 					end
 					return default_outbound_tag
 				end
+				-- 节点存在却没有出站：返回空值会改走默认出口
+				return "block"
 			end
 		end
 

@@ -3170,3 +3170,21 @@ msgstr "代理核心在 10 秒內未能監聽連接埠：%s。"
 
 msgid "Proxy core failed to start. Stopping the service."
 msgstr "代理核心啟動失敗，正在停止服務。"
+
+msgid "it has a preproxy node, but the target is a Socks service, which cannot be used after other nodes"
+msgstr "設定了前置代理節點，但目標是 Socks 服務，不能接在其他節點之後"
+
+msgid "Socks service [%s] is not enabled, so the traffic that uses it is blocked."
+msgstr "Socks 服務【%s】沒有啟用，已阻斷使用它的流量。"
+
+msgid "Node [%s] is blocked: its landing node [%s] is a Socks service."
+msgstr "節點【%s】的落地節點【%s】是 Socks 服務，已阻斷。"
+
+msgid "Node [%s] is blocked: no network interface is set."
+msgstr "節點【%s】沒有設定出口網路介面，已阻斷。"
+
+msgid "Node [%s] is blocked: its settings are incomplete or invalid: %s"
+msgstr "節點【%s】的設定不完整或無效，已阻斷：%s"
+
+msgid "VLESS and Trojan without TLS can only connect to private addresses"
+msgstr "沒有啟用 TLS 的 VLESS 和 Trojan 節點只能連線內部網路位址"
