@@ -253,6 +253,7 @@ end
 -- core："Xray" 或 "sing-box"。返回不合格的选项，没有问题时返回空值
 function get_invalid(node, core)
 	local protocol = node.protocol
+	if node.type == "Socks" then return is_empty(node.address) and "address" or not is_port(node.port) and "port" or nil end -- 由两种核心直接连接
 	if node.type ~= core then return nil end -- 由其他进程运行，不影响这份配置
 	if not PROTOCOL[core][protocol] then return "protocol" end
 

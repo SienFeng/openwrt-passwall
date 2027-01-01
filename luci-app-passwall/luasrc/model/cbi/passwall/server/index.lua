@@ -124,8 +124,8 @@ s_user.remove = function(self, section)
 	if o[".type"] == self.sectiontype then
 		-- 服务端没有用户时，有些协议会变成不需要密码。所以只在还有其他用户时移除，否则保留，这样的服务端不再启动，页面上写明原因
 		m:foreach("server", function(server)
-			local remaining, is_left, is_changed = {}, false, false
-			for _, id in ipairs(server.users or {}) do
+			local users, remaining, is_left, is_changed = server.users, {}, false, false
+			for _, id in ipairs(type(users) == "table" and users or { users }) do
 				if id == section then
 					is_changed = true
 				else

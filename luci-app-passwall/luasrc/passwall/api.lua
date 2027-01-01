@@ -2927,7 +2927,7 @@ function is_hop_blocked(node, relayed)
 	elseif relayed and type(extra.downloadSettings) == "table" then
 		reason = i18n.translate("XHTTP uses a separate address for downloads")
 	elseif relayed and not (node.address and chain.relay_port(node)) then
-		reason = i18n.translate("the server address or port is missing")
+		reason = i18n.translate("the server address or port is missing or invalid")
 	end
 	if not reason then return false end
 	log(2, i18n.translatef("Node [%s] cannot be used after other nodes and is blocked: %s", node.remarks or node[".name"], reason))

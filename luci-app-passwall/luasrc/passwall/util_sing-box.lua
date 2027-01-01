@@ -1824,8 +1824,8 @@ function gen_config(var)
 					proxy_table.as_hop = node.type == "Xray" and api.has_landing(node) or nil
 					node.chain_proxy = nil
 				end
-				-- 另一核心的节点由自己的进程接上落地节点、绑定出口网卡，这里不再重复
-				if not relayed and node.type == "Xray" then
+				-- 另一核心的节点由自己的进程接上落地节点、绑定出口网卡，这里不再重复；网卡节点不另起进程，仍由这里接上
+				if not relayed and node.type == "Xray" and node.protocol ~= "_iface" then
 					-- 负载均衡分组接在其他节点之前时，它的进程不能使用直连后备
 					if proxy_table.as_front and node.protocol == "_balancing" and select(2, api.follow_fallback(node)) then proxy_table.as_hop = true end
 					node.chain_proxy = nil

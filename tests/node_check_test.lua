@@ -32,6 +32,10 @@ end
 
 eq("由其他进程运行的节点不检查", node_check.get_invalid({ type = "Xray", protocol = "vmess" }, "sing-box"), nil)
 for _, core in ipairs({ "Xray", "sing-box" }) do
+	-- Socks 类型的节点由两种核心直接连接
+	for _, case in ipairs({ { "基准", {} }, { "没有地址", { address = NONE }, "address" }, { "没有端口", { port = NONE }, "port" }, { "端口过大", { port = "70000" }, "port" } }) do
+		eq(core .. " Socks 类型的节点 " .. case[1], node_check.get_invalid(merge({ type = "Socks", remarks = "n", address = "n.example.com", port = "1080" }, case[2]), core), case[3])
+	end
 	local raw = core == "Xray" and "raw" or nil
 	local vmess = { protocol = "vmess", uuid = UUID, transport = raw }
 	each(core, vmess, {

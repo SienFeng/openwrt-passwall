@@ -63,6 +63,8 @@ for _, t in ipairs({ "Xray", "sing-box", "Socks" }) do eq("非外部类型 " .. 
 eq("转发端口：普通", chain.relay_port({ port = "443" }), 443)
 eq("转发端口：端口跳跃", chain.relay_port({ hysteria2_hop = "20000:30000,40000" }), 20000)
 eq("转发端口：无端口", chain.relay_port({}), nil)
+eq("转发端口：超出范围", chain.relay_port({ port = "70000" }), nil)
+eq("转发端口：0", chain.relay_port({ port = "0" }), nil)
 
 -- 按组批量添加的负载均衡，后备节点也要参与循环检查
 local batch = { protocol = "_balancing", node_add_mode = "batch", fallback_node = "b" }

@@ -145,8 +145,8 @@ msgstr "Hysteria2 Realms 要自行连接 Realm 服务器，只有 Sing-Box 核�
 msgid "XHTTP uses a separate address for downloads"
 msgstr "XHTTP 的下行使用独立的地址"
 
-msgid "the server address or port is missing"
-msgstr "缺少服务器地址或端口"
+msgid "the server address or port is missing or invalid"
+msgstr "没有填写服务器地址或端口，或端口无效"
 
 msgid "Shunt rule [%s] is blocked: %s"
 msgstr "分流规则【%s】%s，已阻断"

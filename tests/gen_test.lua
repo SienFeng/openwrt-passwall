@@ -225,6 +225,20 @@ for _, c in ipairs({ "xray", "sing-box" }) do
 	eq("前置绑定出口网卡", main({ a = native("a", { chain_proxy = "3", outbound_iface = "eth1" }), b = native("b", front("a")) }, "b"), "a>b")
 	eq("前置自带落地时不带入落地", main({ a = native("a", { chain_proxy = "2", to_node = "x" }), x = native("x"), b = native("b", front("a")) }, "b"), "a>b")
 	eq("落地模式不变", main({ a = native("a", { chain_proxy = "2", to_node = "x" }), x = native("x") }, "a"), "a>x")
+	-- 网卡节点由当前核心直接使用，不另起进程，因此另一核心的也要在这里接上落地节点。"?" 是网卡
+	for _, type_name in ipairs({ "Xray", "sing-box" }) do
+		local sections = { i = { type = type_name, protocol = "_iface", iface = "eth1", remarks = "i", chain_proxy = "2", to_node = "x" }, x = native("x"), o = other("o"),
+			c = native("c", front("i")), R1 = rule("one.test"), R2 = rule("two.test"), s = shunt({ R1 = "i", R2 = "c" }) }
+		local conf = gen(sections, "s")
+		eq(type_name .. " 类型的网卡节点接上落地节点", trace(conf, rule_tag(conf, "one.test")), "?>x")
+		eq("  同时作前置时不带入", trace(conf, rule_tag(conf, "two.test")), "?>c")
+		sections.i.to_node = "o"
+		conf = gen(sections, "s")
+		eq("  落地节点属于另一核心", trace(conf, rule_tag(conf, "one.test")), "?>o*")
+		sections.i.to_node = "gone"
+		conf = gen(sections, "s")
+		eq("  落地节点缺失时阻断", trace(conf, rule_tag(conf, "one.test")), "blackhole")
+	end
 
 	-- 阻断
 	eq("前置缺失阻断", main({ b = native("b", front("gone")) }, "b"), "blackhole")
@@ -515,7 +529,7 @@ for _, c in ipairs({ "xray", "sing-box" }) do
 	bypass("Xray 的 Realms", xr, "Realms", core == "xray")
 	if core == "xray" then eq("Xray 的 Realms 单独使用不受影响", main({ xr = xr }, "xr"), "192.0.2.5") end
 	eq("不是 Hysteria2 的节点残留 Realms 选项", main({ a = native("a"), b = native("b", with(front("a"), { hysteria2_realms = "1" })) }, "b"), "a>b")
-	bypass("外部类型缺少端口", { type = "SS-Rust", address = host("r"), remarks = "r" }, "缺少服务器地址或端口")
+	bypass("外部类型缺少端口", { type = "SS-Rust", address = host("r"), remarks = "r" }, "没有填写服务器地址或端口，或端口无效")
 	-- xicmp 由核心直接收发，与核心、连接方式无关
 	eq("xicmp 节点单独使用不受影响", main({ k = xray("k", { finalmask = json(XICMP) }) }, "k"), core == "xray" and "k" or "k*")
 	bypass("xicmp", xray("k", { finalmask = json(XICMP) }), "xicmp", core == "xray")
@@ -1281,6 +1295,7 @@ for _, c in ipairs({ "xray", "sing-box" }) do
 	local cases = {
 		["TLS 证书没有内容"] = native("z", { tls = "1", tls_certificate = "1" }),
 		["没有填写出口网卡"] = { type = TYPE[core], protocol = "_iface", remarks = "z" },
+		["Socks 类型的节点端口超出范围"] = { type = "Socks", address = host("z"), port = "70000", remarks = "z" },
 	}
 	if core == "xray" then
 		cases["Hysteria2 混淆没有密码"] = { type = "Xray", protocol = "hysteria2", address = host("z"), port = "443", remarks = "z", hysteria2_obfs_type = "gecko" }
@@ -1306,6 +1321,17 @@ for _, c in ipairs({ "xray", "sing-box" }) do
 			end
 		end)
 		eq(name .. "：生成配置不报错", ok or err, true)
+	end
+	-- 经本地转发口连接的节点，端口会写进当前核心的入口；另一核心的 SOCKS5 节点由当前核心连接。端口超出范围时核心拒绝整份配置，也要只阻断这个节点
+	local relayed = {
+		["外部类型"] = with(hy2("z", front("x")), { port = "70000" }),
+		["另一核心的节点"] = other("z", { port = "70000" }),
+		["另一核心的 SOCKS5 节点"] = other("z", { protocol = "socks", port = "70000" }),
+	}
+	for name, z in pairs(relayed) do
+		local conf = gen({ z = z, x = native("x"), a = native("a", landing("z")), R1 = rule("one.test"), R2 = rule("two.test"), s = shunt({ default_node = "x", R1 = "z", R1_proxy_tag = "x", R2 = "a" }) }, "s")
+		eq(name .. "端口超出范围：带前置、作落地时阻断", trace(conf, rule_tag(conf, "one.test")) .. " " .. trace(conf, rule_tag(conf, "two.test")) .. " " .. trace(conf, main_tag(conf)), "blackhole blackhole x")
+		eq("  配置中没有这个端口", H.encode(conf):find("70000", 1, true), nil)
 	end
 end
 
@@ -1940,7 +1966,7 @@ do
 		H.load(with({ ["@global[0]"] = ENABLED, srv = with({ [".type"] = "server", enable = "1", remarks = "A", port = "8443" }, server), u1 = person }, others))
 		s_user:remove("u1")
 		local srv = api.uci_get_s("srv")
-		return tostring(type(srv.users) == "table" and table.concat(srv.users, ",") or srv.user) .. " " .. is_started(run_servers({ ["@global[0]"] = ENABLED, srv = srv, u2 = api.uci_get_s("u2") }))
+		return tostring(type(srv.users) == "table" and table.concat(srv.users, ",") or srv.users or srv.user) .. " " .. is_started(run_servers({ ["@global[0]"] = ENABLED, srv = srv, u2 = api.uci_get_s("u2") }))
 	end
 	for name, server in pairs({
 		["Socks"] = { type = "Socks", auth = "1" }, ["SS-Rust"] = { type = "SS-Rust", method = "aes-256-gcm" }, ["SSR"] = { type = "SSR", method = "aes-256-cfb", protocol = "origin" },
@@ -1952,6 +1978,7 @@ do
 		eq("删除唯一的用户：" .. name .. " 服务端", remove(with({ users = { "u1" } }, server)), "u1 不启动")
 		eq("  还有其他用户", remove(with({ users = { "u1", "u2" } }, server), { u2 = with({ uuid = UUID }, two) }), "u2 启动")
 		eq("  其余的用户早已不存在", remove(with({ users = { "u1", "gone" } }, server)), "u1,gone 不启动")
+		eq("  手工写成单个值", remove(with({ users = "u1" }, server)), "u1 不启动")
 	end
 	eq("删除用户：没有用到他的服务端", remove({ type = "Xray", protocol = "socks", users = { "u2" } }, { u2 = two }) .. "," .. remove({ type = "Xray", protocol = "socks" }), "u2 启动,nil 启动")
 end

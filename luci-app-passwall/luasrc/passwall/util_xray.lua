@@ -1563,8 +1563,8 @@ function gen_config(var)
 					end
 					node.chain_proxy = nil
 				end
-				-- 另一核心的节点由自己的进程接上落地节点、绑定出口网卡，这里不再重复
-				if not relayed and node.type == "sing-box" then node.chain_proxy = nil end
+				-- 另一核心的节点由自己的进程接上落地节点、绑定出口网卡，这里不再重复；网卡节点不另起进程，仍由这里接上
+				if not relayed and node.type == "sing-box" and node.protocol ~= "_iface" then node.chain_proxy = nil end
 				local outbound, has_add_outbound = find_proxy_outbound(node, front_tag, proxy_table.as_hop), nil
 				if outbound then
 					outbound = api.clone(outbound)

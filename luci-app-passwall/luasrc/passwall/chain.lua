@@ -28,10 +28,10 @@ function front_id(node)
 	return node.preproxy_node or ""
 end
 
--- 经上一跳连接时使用的服务器端口；端口跳跃的节点取第一个端口
+-- 经上一跳连接时使用的服务器端口；端口跳跃的节点取第一个端口。没有填写或超出范围时返回 nil：核心遇到这样的端口会拒绝整份配置
 function relay_port(node)
-	local port = node.port or node.hysteria2_hop or node.hysteria_hop
-	return port and tonumber(tostring(port):match("%d+")) or nil
+	local port = tonumber(tostring(node.port or node.hysteria2_hop or node.hysteria_hop):match("%d+"))
+	return port and port >= 1 and port <= 65535 and port or nil
 end
 
 -- 分流、负载均衡类节点的成员 id 列表。
