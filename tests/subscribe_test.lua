@@ -219,7 +219,7 @@ local RULES = { "default", "R1" }
 local function world(chain, extra)
 	local t = sub("t"); for k, v in pairs(chain or {}) do t[k] = v end
 	local w = { a = manual("a"), p = manual("p"), t = t, s = { type = "Xray", protocol = "_shunt", remarks = "s", default_node = "t", R1 = "t" }, R1 = { [".type"] = "shunt_rules", remarks = "r1", network = "tcp,udp", domain_list = "r1.test" },
-		["@global[0]"] = { [".type"] = "global", node = "t" }, K = { [".type"] = "socks", enabled = "1", node = "t", port = "1081", autoswitch_backup_node = { "t", "a" } }, C = { [".type"] = "acl_rule", node = "t" },
+		["@global[0]"] = { [".type"] = "global", socks_enabled = "1", node = "t" }, K = { [".type"] = "socks", enabled = "1", node = "t", port = "1081", autoswitch_backup_node = { "t", "a" } }, C = { [".type"] = "acl_rule", node = "t" },
 		H = { [".type"] = "haproxy_config", lbss = "t", haproxy_port = "1181" }, G = { type = "Xray", protocol = "_balancing", remarks = "G", balancing_node = { "t", "a" }, fallback_node = "t" },
 		U = { type = "sing-box", protocol = "_urltest", remarks = "U", urltest_node = { "t", "a" } }, m = manual("m", { chain_proxy = "1", preproxy_node = "t" }), n = manual("n", { chain_proxy = "2", to_node = "t" }), g = { [".type"] = "subscribe_list", remark = "g" } }
 	for k, v in pairs(extra or {}) do w[k] = v or nil end
@@ -238,6 +238,7 @@ local function state()
 	return ("主节点=%s Socks=%s/%s 访问控制=%s 默认=%s R1=%s 前置=%s 落地=%s | haproxy=%s 后备=%s 成员=%s %s 切换=%s"):format(at("@global[0]", "node"), at("K", "node"), api.uci_get_c("K", "enabled"), at("C", "node"), at("s", "default_node"),
 		at("s", "R1"), at("m", "preproxy_node"), at("n", "to_node"), at("H", "lbss"), at("G", "fallback_node"), at("G", "balancing_node"), at("U", "urltest_node"), at("K", "autoswitch_backup_node"))
 end
+local get_random_normal_node = api.get_random_normal_node
 api.get_random_normal_node = function() return { [".name"] = "a" } end
 local LOST = "主节点=(t) Socks=(t)/1 访问控制=(t) 默认=(t) R1=(t) 前置=(t) 落地=(t) | haproxy=已移除 后备=- 成员={a} {a} 切换={a}"
 local function same(id) return "主节点=X Socks=X/1 访问控制=X 默认=X R1=X 前置=X 落地=X | haproxy=X 后备=X 成员={X,a} {X,a} 切换={X,a}" end
@@ -394,6 +395,8 @@ do
 	for _, target in ipairs({ "s", "G", "K" }) do
 		world(nil, { C = { [".type"] = "acl_rule", node = target }, ["@global[0]"] = { [".type"] = "global", node = target } }); clear_all(); eq("清空所有节点，" .. target .. " 没有用到链式", heads(), "- -")
 	end
+	-- 页面打开后节点已经删除，又在这个页面上删除一次
+	world({ chain_proxy = "1", preproxy_node = "p" }); delete("t"); eq("删除带前置的节点", heads(), "(t) (t)"); delete("t"); eq("  重复删除时引用不变", heads(), "(t) (t)")
 	world(nil, { ["@global[0]"] = { [".type"] = "global", node = "s" } }); delete("s"); eq("删除没有用到链式的分流节点", label(api.uci_get_c("@global[0]", "node")), "-")
 	-- 分流节点和它间接用到的节点一起删除：不能因为分组和 Socks 服务的列表先改过，就当作没有用到
 	world({ chain_proxy = "1", preproxy_node = "p" }, { X = { type = "Xray", protocol = "_shunt", remarks = "X", default_node = "G", R1 = "K" }, G = { type = "Xray", protocol = "_balancing", remarks = "G", balancing_node = { "t", "a" } },
@@ -444,6 +447,16 @@ do
 	-- 服务所用的分流节点
 	hops({ K2 = { [".type"] = "socks", enabled = "1", node = "s", port = "1082" }, x = USES["节点前置"].x }); update("g", near("v", "1002"))
 	eq("服务使用分流节点", label(api.uci_get_c("s", "default_node")) .. " " .. label(api.uci_get_c("s", "R1")), "(t) (t)")
+	-- 页面打开后节点已经删除，又在这个页面上删除一次：保留的引用和记录不变
+	hops(USES["节点前置"]); delete("t"); local first_deletion = H.dump()
+	delete("t"); eq("重复删除同一个节点", H.encode(H.dump()), H.encode(first_deletion))
+	-- 换成别的节点时，不换成会因这次删除而断开的
+	local random, always_a = math.random, api.get_random_normal_node
+	math.random, api.get_random_normal_node = function(from) return from end, get_random_normal_node
+	for name, case in pairs({ ["还有其他节点"] = { { a = manual("a", { chain_proxy = "1", preproxy_node = "t" }) }, "p" }, ["没有其他节点"] = { { a = manual("a", { chain_proxy = "1", preproxy_node = "t" }), p = false, v = false }, "(t)" } }) do
+		hops(case[1]); delete("t"); eq("没有用在链路里的服务换节点，" .. name, label(api.uci_get_c("K2", "node")) .. " " .. api.uci_get_c("K2", "enabled"), case[2] .. (case[2] == "p" and " 1" or " 0"))
+	end
+	math.random, api.get_random_normal_node = random, always_a
 	-- 没有用在链路里的照官方行为
 	hops({}); update("g", near("v", "1002")); eq("没有用在链路里：更新", parts(), "v/{a,v} {a,v}/v")
 	hops({}); delete("t"); eq("没有用在链路里：界面删除", parts(), "a/{a} {a}/-")

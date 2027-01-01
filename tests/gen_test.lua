@@ -486,7 +486,7 @@ for _, c in ipairs({ "xray", "sing-box" }) do
 	eq("  使用默认目标的规则一同阻断", trace(conf, rule_tag(conf, "one.test") or main_tag(conf)), "blackhole")
 	eq("  其他规则不受影响", trace(conf, rule_tag(conf, "two.test")), "x>a")
 	eq("  DNS 不直连", dns_blocked(conf), true)
-	eq("  写日志", logged("【gone】已不存在，已阻断"), true)
+	eq("  写日志", logged("分流规则【默认】的目标节点已不存在，而其他规则用到链式代理，已阻断"), true)
 end
 
 -- 节点自带的设置会绕开上一跳：无论作规则目标、普通节点还是落地节点都要阻断，且不启动进程

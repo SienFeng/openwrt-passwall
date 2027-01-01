@@ -455,9 +455,13 @@ do
 	eq("预览分流节点", reasons(whole_page("global", nil, { pw_node = "s" })["@global[0]"].node, "@global[0]"), table.concat({ BAD, NO_FRONT, NO_IFACE, RULE }, "|"))
 	eq("  没有预览时", reasons(whole_page("global")["@global[0]"].node, "@global[0]"), "")
 
-	-- 主节点是 Socks 服务：没有启用时说明这一点；启用时看它使用的节点；会自动切换的不只使用一个节点，不作判断
+	-- 主节点是 Socks 服务：没有启用时说明这一点；启用时看它使用的节点；会自动切换的有一个后备节点能用就不算阻断
 	local function main_of(id) api.uci_set_c("@global[0]", "node", id); return reasons(whole_page("global")["@global[0]"].node, "@global[0]") end
-	eq("主节点是 Socks 服务", main_of("S1") .. "/" .. main_of("S2") .. "/" .. main_of("S3"), NO_MEMBER .. "//")
+	eq("主节点是 Socks 服务", main_of("S1") .. "/" .. main_of("S2") .. "/" .. main_of("S3"), NO_MEMBER .. "//" .. BAD)
+	api.uci_set_c("S3", "autoswitch_backup_node", { "gone", "c", "a" })
+	eq("  有能用的后备节点", main_of("S3"), "")
+	api.uci_set_c("S3", "autoswitch_backup_node", { "gone", "c" })
+	eq("  后备节点都不能用", main_of("S3"), BAD)
 	api.uci_set_c("S1", "enabled", "0")
 	eq("  已停用", main_of("S1"), "Socks service [1081] is not enabled, so the traffic that uses it is blocked.")
 
@@ -465,7 +469,7 @@ do
 	api.save_lost_node("@global[0]", "node", { [".name"] = "old", remarks = "Old" })
 	eq("主节点已删除", main_of("old") .. "/" .. main_of("other"), "Node [Old] is blocked: it no longer exists./")
 	api.uci_set_c("s", "default_node", "old")
-	eq("分流节点用到链式节点，默认节点已删除", reasons(shunt_page("s"), 7), "Node [old] is blocked: it no longer exists.")
+	eq("分流节点用到链式节点，默认节点已删除", reasons(shunt_page("s"), 7), "Shunt rule [Default] is blocked: the target node no longer exists, while other rules use proxy chains")
 	for _, option in ipairs({ "R2", "R3_proxy_tag", "R4_proxy_tag" }) do api.uci_del_c("s", option) end
 	eq("  没有用到链式节点时照官方行为处理", reasons(shunt_page("s"), 7), "")
 
@@ -583,9 +587,14 @@ end
 do
 	local file = assert(io.open("luci-app-passwall/luasrc/controller/passwall.lua"))
 	local code = file:read("*a"); file:close()
-	local from = assert(code:find("function chain_dependents()", 1, true))
+	local from = assert(code:find("local function get_selected_nodes()", 1, true))
 	code = code:sub(from, assert(code:find("\nfunction delete_select_nodes()", from, true)))
-	local function V(name, extra) return node("Xray", (function() local t = { protocol = "vmess", remarks = name }; for k, v in pairs(extra or {}) do t[k] = v end return t end)()) end
+	-- 设置要完整，否则节点原来就被阻断，不会列出
+	local function V(name, extra)
+		local t = { protocol = "vmess", remarks = name, address = name .. ".example.com", port = "443", uuid = "11111111-1111-4111-8111-111111111111", security = "auto", transport = "raw" }
+		for k, v in pairs(extra or {}) do t[k] = v end
+		return node("Xray", t)
+	end
 	local function F(name, id) return V(name, { chain_proxy = "1", preproxy_node = id }) end
 	local function L(name, id) return V(name, { chain_proxy = "2", to_node = id }) end
 	local function G(members, fallback, extra) local t = { type = "Xray", protocol = "_balancing", remarks = "组", balancing_node = members, fallback_node = fallback }; for k, v in pairs(extra or {}) do t[k] = v end return t end
@@ -616,6 +625,8 @@ do
 		"Shunt Rule [S]: r1,Shunt Rule [S]: r2,Shunt Rule [S]: r3,Shunt Rule [S]: r5,b,l", "规则级前置")
 	list(rules({ R1 = "c" }), "c", "Shunt Rule [S]: r1", "目标自己带前置，删除后保留引用并阻断")
 	list(rules({ R1 = "g", R1_proxy_tag = "a", R2 = "gone", R2_proxy_tag = "p" }, { g = G({ "p" }) }), "a", "b,l", "原来就被阻断的规则不算")
+	list(rules({ R1 = "c", default_node = "a" }), "a", "Shunt Rule [S]: Default,b,l", "默认节点没有链式设置，其他规则用到链式代理")
+	list(rules({ R1 = "p", default_node = "a" }), "a", "b,l", "默认节点，各条规则都没有用到链式代理")
 	-- 分组和 Socks 服务
 	list({ b = F("b", "a"), g = G({ "a", "b" }), h = G({ "b", "p" }), c = F("c", "g"), d = F("d", "h") }, "a", "b,c,组", "分组的成员全部不可用")
 	-- 成员都不可用时，生成配置会阻断整个分组，不使用后备
@@ -624,8 +635,13 @@ do
 	list({ g = G({ "p" }, "a"), c = F("c", "g") }, "a", "", "分组只失去后备节点")
 	list({ g = G({ "p" }, nil, { chain_proxy = "2", to_node = "a" }), c = F("c", "g") }, "a", "组", "分组自己的落地节点")
 	list({ g = G(nil), c = F("c", "g") }, "a", "", "原来就没有成员的分组不算")
+	list({ x = F("x", "gone"), g = G({ "a", "x" }), c = F("c", "g") }, "a", "c,组", "分组剩下的成员原来就不能用")
+	list({ x = F("x", "gone"), g = G({ "p", "x" }, "a"), c = F("c", "g") }, "a", "", "分组里能用的成员没有删除")
 	list({ b = F("b", "a"), K1 = socks("1081", { node = "b" }), K2 = socks("1082", { node = "a" }), K3 = socks("1083", { node = "b", enable_autoswitch = "1", autoswitch_backup_node = { "p" } }), K4 = socks("1084", { node = "b", enable_autoswitch = "1", autoswitch_backup_node = { "a" } }),
 		K5 = socks("1085", { node = "a" }), c = F("c", "K1"), d = F("d", "K2"), e = F("e", "K3"), f = F("f", "K4") }, "a", "Socks Config [1081],Socks Config [1082],Socks Config [1084],b,c,d,f", "Socks 服务，用作前置的不能换成别的节点")
+	list({ b = F("b", "a"), K1 = socks("1081", { node = "p" }) }, "a", "b", "Socks 服务没有用到被删的节点")
+	list({ b = F("b", "a"), K1 = socks("1081", { node = "p" }) }, "a,p", "Socks Config [1081],b", "Socks 服务没有可以换的节点")
+	list({ b = F("b", "a"), x = V("x"), K1 = socks("1081", { node = "p" }) }, "a,p", "b", "Socks 服务还有可以换的节点")
 	-- 其他用到节点的地方
 	list({ ["@global[0]"] = { [".type"] = "global", node = "b" }, b = F("b", "a"), A1 = { [".type"] = "acl_rule", enabled = "1", mode = "1", remarks = "电视", node = "b" }, A2 = { [".type"] = "acl_rule", enabled = "1", mode = "1", remarks = "手机", node = "b", use_global_config = "1" },
 		A3 = { [".type"] = "acl_rule", enabled = "1", mode = "0", remarks = "平板", node = "b" }, A4 = { [".type"] = "acl_rule", enabled = "1", remarks = "打印机", node = "b" },

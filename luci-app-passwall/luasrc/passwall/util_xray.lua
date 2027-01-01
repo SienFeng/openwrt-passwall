@@ -1670,7 +1670,7 @@ function gen_config(var)
 					local outbound_tag = gen_outbound_get_tag(flag, _node_id, rule_name, proxy_table)
 					-- 默认节点已不存在时核心用第一个出站，用到链式节点时它可能只是链路中的一跳
 					if not outbound_tag and rule_name == "default" and chain_used then
-						api.log(2, api.i18n.translatef("Node [%s] is blocked: it no longer exists.", _node_id))
+						api.log(2, api.i18n.translatef("Shunt rule [%s] is blocked: %s", api.i18n.translate("Default"), api.i18n.translate("the target node no longer exists, while other rules use proxy chains")))
 						return "blackhole"
 					end
 					return outbound_tag

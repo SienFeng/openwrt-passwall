@@ -2413,7 +2413,8 @@ function match_node_rule(name, rule)
 	return false
 end
 
--- 正在为页面查找阻断原因时使用，见 get_blocked_checker。其中的 sections 是预先读出的全部节点和 Socks 服务，不能修改
+-- 正在为页面查找阻断原因时使用，见 get_blocked_checker。sections：预先读出的全部节点和 Socks 服务，不能修改；
+-- reasons：已经查过的结果；saved：已经读出的其他设置
 local checking
 
 local function get_chain_section(id)
@@ -2424,23 +2425,42 @@ local function get_chain_section(id)
 	return (section[".type"] == "nodes" or section[".type"] == "socks") and section or nil
 end
 
--- 分流节点生效的规则名：换过规则组后，原来那组规则的设置仍会留在节点里
-local function get_shunt_rules(node)
-	local names = {}
-	uci_foreach_c("shunt_rules", function(e)
-		if e.group == node.shunt_group then names[#names + 1] = e[".name"] end
+-- 为页面查找时，同一项设置只读取一次
+local function read_once(key, read)
+	if not checking then return read() end
+	local saved = checking.saved
+	if saved[key] == nil then saved[key] = read() end
+	return saved[key]
+end
+
+local function get_all_rules()
+	return read_once("rules", function()
+		local rules = {}
+		uci_foreach_c("shunt_rules", function(e) rules[#rules + 1] = e end)
+		return rules
 	end)
+end
+
+-- 分流节点生效的规则名：换过规则组后，原来那组规则的设置仍会留在节点里。
+-- is_socks：由 Socks 服务使用，限定了透明代理入口的规则不起作用
+local function get_shunt_rules(node, is_socks)
+	local names = {}
+	for _, e in ipairs(get_all_rules()) do
+		local inbound = is_socks and e.inbound or ""
+		if e.group == node.shunt_group and (inbound == "" or inbound:find("socks")) then names[#names + 1] = e[".name"] end
+	end
 	return names
 end
 
--- 分流节点由 Socks 服务使用时生效的规则名：限定了透明代理入口的规则不起作用
-local function get_socks_rules(node)
-	local names = {}
-	for _, name in ipairs(get_shunt_rules(node)) do
-		local inbound = uci_get_c(name, "inbound") or ""
-		if inbound == "" or inbound:find("socks") then names[#names + 1] = name end
+local function get_socks_rules(node) return get_shunt_rules(node, true) end
+
+-- 规则显示的名称；option 是规则名或 default_node
+local function get_rule_remarks(option)
+	if option == "default_node" then return i18n.translate("Default") end
+	for _, e in ipairs(get_all_rules()) do
+		if e[".name"] == option then return e.remarks or option end
 	end
-	return names
+	return option
 end
 
 -- 分流规则生效的前置；target_option 是规则名或 default_node。目标是直连、黑洞等，或前置就是目标节点时不生效，返回 nil
@@ -2727,6 +2747,18 @@ function follow_fallback(node, stops)
 	end
 end
 
+-- Socks 服务可以切换到的后备节点：去掉正在使用的和重复的。ids：设置的列表，或按组批量添加的
+local function get_backup_nodes(section, ids)
+	local backup_nodes, seen = {}, {}
+	for _, id in ipairs(ids or {}) do
+		if id ~= section.node and not seen[id] then
+			seen[id] = true
+			backup_nodes[#backup_nodes + 1] = id
+		end
+	end
+	return backup_nodes
+end
+
 -- 分流、负载均衡类节点的成员，或 Socks 服务启用自动切换时的后备节点。
 -- get_batch(node_group, match_rule)：返回按组批量添加的节点
 -- get_rules(node)：返回分流节点生效的规则名。分流节点只能由主节点、访问控制和 Socks 服务使用，不提供时按 Socks 服务使用计算
@@ -2738,9 +2770,7 @@ local function get_alternatives(section, get_batch, get_rules)
 	if section.backup_node_add_mode == "batch" then
 		return get_batch(section.backup_node_group, section.backup_node_match_rule)
 	end
-	local ids = {}
-	for id in get_socks_backup_nodes(section[".name"]):gmatch("%S+") do ids[#ids + 1] = id end
-	return ids
+	return get_backup_nodes(section, section.autoswitch_backup_node)
 end
 
 -- 供 get_alternatives 使用：返回分组或 Socks 服务按组批量添加的节点
@@ -2762,7 +2792,7 @@ function get_hops()
 	local function add(id)
 		if id and id ~= "" and not hops[id] then hops[id], ids[#ids + 1] = true, id end
 	end
-	uci_foreach_c("nodes", function(s)
+	local function add_node(s)
 		if s.protocol == "_shunt" then
 			local options = get_shunt_rules(s)
 			options[#options + 1] = "default_node"
@@ -2771,7 +2801,14 @@ function get_hops()
 			add(chain.front_id(s))
 			if has_landing(s) and (s.protocol or ""):find("^_") then add(s[".name"]) end
 		end
-	end)
+	end
+	if checking then
+		for _, s in pairs(checking.sections) do
+			if s[".type"] == "nodes" then add_node(s) end
+		end
+	else
+		uci_foreach_c("nodes", add_node)
+	end
 	uci_foreach_c("subscribe_list", function(s)
 		if s.chain_proxy == "1" then add(s.preproxy_node) end
 	end)
@@ -2782,97 +2819,6 @@ function get_hops()
 		for _, next_id in ipairs(s and chain.next_ids(s, alternatives) or {}) do add(next_id) end
 	end
 	return hops
-end
-
--- 删除 selected（以 id 为键的集合）中的节点后，列出链路会因此缺少一跳而被阻断的设置，供删除前提示；原来就被阻断的不算。
--- 从被删的节点出发，沿前置、落地、分组成员和 Socks 服务反过来一轮轮查找，直到没有新的结果
-function get_blocked_by(selected)
-	local sections, ids, alternatives, names = {}, {}, {}, {}
-	for _, section_type in ipairs({ "nodes", "socks" }) do
-		uci_foreach_c(section_type, function(s)
-			local id = s[".name"]
-			sections[id], ids[#ids + 1] = s, id
-			if section_type == "socks" or s.protocol == "_balancing" or s.protocol == "_urltest" then
-				-- 成员都不可用时整个分组阻断，有后备节点也一样
-				s.fallback_node = nil
-				alternatives[id] = get_alternatives(s, get_batch_of(s))
-			end
-		end)
-	end
-
-	-- 不可用的节点。作前置时只用到它自己的前置，作目标时还用到它自己的落地
-	local as_hop, as_target = {}, {}
-	local function is_hop_lost(id) return selected[id] or as_hop[id] end
-	local function is_landing_lost(id) return sections[id] and has_landing(sections[id]) and selected[sections[id].to_node] end
-	-- owner_id：使用目标的 Socks 服务或分流节点。没有用到链式设置的目标被删除后不会阻断，照官方行为换成别的节点或不再设置；
-	-- owner_id 是链路中的一跳时例外
-	local hops, chained = get_hops(), {}
-	local function is_target_lost(id, owner_id)
-		if as_target[id] then return true end
-		if not selected[id] or not sections[id] then return false end
-		if hops[owner_id] then return true end
-		if chained[id] == nil then chained[id] = has_chain({ { node = id } }) end
-		return chained[id]
-	end
-	local function is_all_lost(id)
-		for _, member_id in ipairs(alternatives[id]) do
-			if not selected[member_id] and not as_target[member_id] then return false end
-		end
-		return #alternatives[id] > 0
-	end
-	local changed
-	local function mark(list, id, lost)
-		if lost and not list[id] then list[id], changed = true, true end
-	end
-	repeat
-		changed = false
-		for _, id in ipairs(ids) do
-			local s = sections[id]
-			if s[".type"] == "socks" then
-				local lost = is_target_lost(s.node, id) and (#alternatives[id] == 0 or is_all_lost(id))
-				mark(as_hop, id, lost)
-				mark(as_target, id, lost)
-			elseif not selected[id] and s.protocol ~= "_shunt" then
-				local front_id = chain.front_id(s)
-				local group = alternatives[id] ~= nil
-				mark(as_hop, id, group and is_all_lost(id) or front_id and is_hop_lost(front_id))
-				mark(as_target, id, group and is_all_lost(id) or not group and as_hop[id] or is_landing_lost(id))
-			end
-		end
-	until not changed
-
-	local function add(label, name) names[#names + 1] = i18n.translate(label) .. (name and ": " .. name or "") end
-	if is_target_lost(uci_get_c("@global[0]", "node")) then add("Proxy Node") end
-	uci_foreach_c("acl_rule", function(s)
-		if is_acl_active(s) and is_target_lost(s.node) then add("ACLs", s.remarks or s[".name"]) end
-	end)
-	uci_foreach_c("subscribe_list", function(s)
-		if s.chain_proxy == "1" and is_hop_lost(s.preproxy_node) or s.chain_proxy == "2" and selected[s.to_node] then add("Node Subscribe", s.remark) end
-	end)
-	uci_foreach_s("server", function(s)
-		if s.enable == "1" and selected[s.outbound_node] then add("Server", s.remarks or s[".name"]) end
-	end)
-	for _, id in ipairs(ids) do
-		local s = sections[id]
-		if s[".type"] == "socks" and s.enabled == "1" and as_target[id] then
-			names[#names + 1] = i18n.translate("Socks Config") .. " [" .. tostring(s.port) .. "]"
-		elseif s.protocol == "_shunt" and not selected[id] then
-			local options = get_shunt_rules(s)
-			options[#options + 1] = "default_node"
-			for _, option in ipairs(options) do
-				local target_id, front_id = s[option], get_rule_front(s, option)
-				-- 规则级前置替换目标自己的前置，目标被删除时也会阻断
-				local lost = not front_id and is_target_lost(target_id, id) or front_id and (is_hop_lost(front_id) or selected[target_id] or is_landing_lost(target_id))
-				if lost and not get_rule_blocked(s, option) then
-					names[#names + 1] = i18n.translate("Shunt Rule") .. " [" .. (s.remarks or id) .. "]: " .. (option == "default_node" and i18n.translate("Default") or uci_get_c(option, "remarks") or option)
-				end
-			end
-		end
-	end
-	for _, id in ipairs(ids) do
-		if sections[id][".type"] == "nodes" and as_target[id] then names[#names + 1] = sections[id].remarks or id end
-	end
-	return names
 end
 
 -- 这些设置（主节点、访问控制、Socks 服务等，节点写在 node 选项里）用到的节点里，是否有前置、落地，或已丢失的链式节点，
@@ -2952,7 +2898,8 @@ end
 -- Socks 服务由单独的进程运行。作目标或前置时，没有启用，或流量又会回到 node_id（当前进程使用的节点）而原地打转，都返回原因
 local function get_socks_blocked(id, node_id)
 	local s = get_chain_section(id)
-	if uci_get_c("@global[0]", "socks_enabled") ~= "1" or s.enabled ~= "1" then
+	local is_on = read_once("socks_enabled", function() return uci_get_c("@global[0]", "socks_enabled") or "0" end)
+	if is_on ~= "1" or s.enabled ~= "1" then
 		return i18n.translatef("Socks service [%s] is not enabled, so the traffic that uses it is blocked.", s.port or id)
 	end
 	local ids = chain.find_cycle(id, node_id, get_next_ids)
@@ -3202,13 +3149,38 @@ local function check_landing(node, core)
 	return check_settings(to_node, relayed)
 end
 
-local function find_reason(id, core, front_id, as_front, root)
+-- option 引用的节点或 Socks 服务整个不能用时的原因。分流节点的各条规则分别检查，不算在内
+local function check_reference(section, option)
+	local id = section[option]
+	local node = get_chain_section(id)
+	if node then return node.protocol ~= "_shunt" and check_node(id, nil, nil, nil, id) or nil end
+	local lost = get_lost_node(section, option)
+	return lost and i18n.translatef("Node [%s] is blocked: it no longer exists.", lost.remarks or id) or nil
+end
+
+-- Socks 服务由单独的进程运行，它的节点不能用时，流量到了服务那里才会断开。返回这时的原因；自动切换的服务有一个后备节点能用就不算
+local function check_service(section)
+	local id = section.node or ""
+	local reason = check_reference(section, "node")
+	-- 节点已不存在的服务不会启动
+	if not reason and id ~= "" and not get_chain_section(id) then reason = i18n.translatef("Node [%s] is blocked: it no longer exists.", id) end
+	if not reason then return nil end
+	for _, backup_id in ipairs(get_alternatives(section, get_batch_of(section))) do
+		if get_chain_section(backup_id) and not check_node(backup_id, nil, nil, nil, backup_id) then return nil end
+	end
+	return reason
+end
+
+local function find_reason(id, core, front_id, as_front, root, no_direct)
 	local node = get_chain_section(id)
 	if not node then return nil end -- 页面上的名称已经说明它不存在
 	if node[".type"] == "socks" then
 		-- 服务的流量不会绕回它自己时，结果与 root 无关
 		if next((chain.find_loops(id, get_next_ids(id), get_next_ids))) then checking.by_root = true end
-		return get_socks_blocked(id, root)
+		local reason = get_socks_blocked(id, root)
+		if reason then return reason end
+		reason = check_service(node)
+		return reason, reason ~= nil
 	end
 
 	local name, protocol, in_other = node.remarks or id, node.protocol or "", false
@@ -3242,10 +3214,11 @@ local function find_reason(id, core, front_id, as_front, root)
 		end
 		if not is_usable then
 			if not member_reason then return i18n.translatef(NO_MEMBER[protocol], name), in_other end
-			-- 成员都连接失败时改用后备；后面还要接其他节点时不使用直连后备
+			-- 成员都连接失败时改用后备；后面还要接其他节点时不使用直连后备，包括后备自己的
 			local fallback = node.fallback_node or ""
-			if fallback == "_direct" then is_usable = not as_front and not has_landing(node) end
-			if get_chain_section(fallback) then is_usable = not check_node(fallback, core, nil, nil, root) end
+			no_direct = no_direct or as_front or has_landing(node)
+			if fallback == "_direct" then is_usable = not no_direct end
+			if get_chain_section(fallback) then is_usable = not check_node(fallback, core, nil, nil, root, no_direct) end
 			if not is_usable then later = member_reason end
 		end
 	elseif protocol == "_iface" then
@@ -3272,17 +3245,17 @@ local function find_reason(id, core, front_id, as_front, root)
 end
 
 -- 返回节点 id 会被阻断的原因。第二个返回值表示只有另起的进程才会发现，当前核心仍会使用这个节点。
--- core：使用它的核心，直接使用时为空；front_id：规则级前置；as_front：后面还要接其他节点；root：当前进程使用的节点
-function check_node(id, core, front_id, as_front, root)
+-- core：使用它的核心，直接使用时为空；front_id：规则级前置；as_front：后面还要接其他节点；root：当前进程使用的节点；no_direct：不能使用直连后备
+function check_node(id, core, front_id, as_front, root, no_direct)
 	local reasons = checking.reasons
-	local key = table.concat({ id, core or "", front_id or "", as_front and "1" or "" }, "|")
+	local key = table.concat({ id, core or "", front_id or "", as_front and "1" or "", no_direct and "1" or "" }, "|")
 	local result = reasons[key] or reasons[key .. "|" .. root]
 	if not result then
 		-- 分组的成员都不可用才会检查后备，后备又指回它时同样不可用
 		reasons[key] = { "" }
 		local by_root = checking.by_root
 		checking.by_root = false
-		local reason, nested = find_reason(id, core, front_id, as_front, root)
+		local reason, nested = find_reason(id, core, front_id, as_front, root, no_direct)
 		result = { reason, nested, checking.by_root }
 		reasons[key] = nil
 		reasons[checking.by_root and key .. "|" .. root or key] = result
@@ -3295,14 +3268,14 @@ end
 -- 分流规则的流量会被阻断的原因。option：规则名或 default_node
 local function check_rule(node, option)
 	local id, reason = node[option], get_rule_blocked(node, option)
+	-- 默认节点已不存在，又没有用到链式节点时照官方行为处理
+	if not reason and option == "default_node" and id and not id:find("^_") and not get_chain_section(id) and has_chain({ { node = node[".name"] } }) then
+		reason = i18n.translate("the target node no longer exists, while other rules use proxy chains")
+	end
 	if reason then
-		return i18n.translatef("Shunt rule [%s] is blocked: %s", option == "default_node" and i18n.translate("Default") or uci_get_c(option, "remarks") or option, reason)
+		return i18n.translatef("Shunt rule [%s] is blocked: %s", get_rule_remarks(option), reason)
 	end
 	if not id or id:find("^_") then return nil end
-	if option == "default_node" and not get_chain_section(id) then
-		-- 没有用到链式节点时照官方行为处理
-		return has_chain({ { node = node[".name"] } }) and i18n.translatef("Node [%s] is blocked: it no longer exists.", id) or nil
-	end
 	return (check_node(id, node.type, get_rule_front(node, option), nil, node[".name"]))
 end
 
@@ -3317,13 +3290,13 @@ local function list_reasons(section, option)
 		for _, name in ipairs(options) do add(check_rule(section, name)) end
 	elseif option then
 		local node = get_chain_section(section[option])
-		if node then return list_reasons(node) end
-		local lost = get_lost_node(section, option)
-		if lost then add(i18n.translatef("Node [%s] is blocked: it no longer exists.", lost.remarks or section[option])) end
+		add(check_reference(section, option))
+		-- 分流节点，以及使用分流节点的 Socks 服务，列出各条规则的原因
+		if not reasons[1] and node and (node.protocol == "_shunt" or node[".type"] == "socks") then return list_reasons(node) end
 	elseif section[".type"] == "socks" then
 		add(get_socks_blocked(section[".name"]))
 		-- 会自动切换的服务不只使用选定的节点
-		if not reasons[1] and section.enable_autoswitch ~= "1" then return list_reasons(section, "node") end
+		if not reasons[1] and (section.enable_autoswitch ~= "1" or check_service(section)) then return list_reasons(section, "node") end
 	else
 		add((check_node(section[".name"], nil, nil, nil, section[".name"])))
 	end
@@ -3338,7 +3311,7 @@ function get_blocked_checker(nodes)
 	local state
 	return function(section, option)
 		if not state then
-			state = { sections = {}, reasons = {} }
+			state = { sections = {}, reasons = {}, saved = {} }
 			local function add(s) state.sections[s[".name"]] = s end
 			if nodes then for _, s in ipairs(nodes) do add(s) end else uci_foreach_c("nodes", add) end
 			uci_foreach_c("socks", add)
@@ -3349,6 +3322,121 @@ function get_blocked_checker(nodes)
 		-- 这里只是提示，出错时显示错误，不能让整个页面打不开
 		return ok and result or { tostring(result) }
 	end
+end
+
+-- 在界面上删除 selected（以 id 为键的集合）中的节点会带来的结果，要在改动之前调用。返回：
+-- 1. 会因此被阻断的设置，供删除前提示，原来就被阻断的不算。分别检查删除前后，与页面显示的阻断原因用同一套判断；
+-- 2. is_kept(section, option)：引用被删节点的设置是否保留。清掉会让流量直连或链路悄悄变短，保留则由生成配置时阻断；
+-- 3. 删除后不能使用的节点 id 列表，Socks 服务的节点被删除时不换成这些
+function get_blocked_by(selected)
+	local before, after, ids, referrers = {}, {}, {}, {}
+	for _, section_type in ipairs({ "nodes", "socks", "global", "acl_rule" }) do
+		uci_foreach_c(section_type, function(s)
+			referrers[#referrers + 1] = s
+			if section_type == "nodes" or section_type == "socks" then before[s[".name"]], ids[#ids + 1] = s, s[".name"] end
+		end)
+	end
+	local saved = {}
+	local state_before, state_after = { sections = before, reasons = {}, saved = saved }, { sections = after, reasons = {}, saved = saved }
+	checking = state_before
+
+	-- 没有用到链式代理的节点被删除后，照官方行为清掉引用或换成别的节点；引用者是链路中的一跳时例外
+	local hops, chained = get_hops(), {}
+	for _, s in ipairs(referrers) do
+		for option, id in pairs(s) do
+			if selected[id] and chained[id] == nil and option ~= ".name" then chained[id] = has_chain({ { node = id } }) end
+		end
+	end
+	local function is_kept(section, option)
+		return option == "preproxy_node" or option == "to_node" or option:find("_proxy_tag$") ~= nil or get_rule_front(section, option) ~= nil
+			or chained[section[option]] or hops[section[".name"]] or false
+	end
+
+	-- 删除后的设置。节点的各个选项都可能引用别的节点，例如分流规则；其他设置只有 node。
+	-- 列表和后备里已不存在的节点本来就会跳过，不必移除
+	local function remove(s)
+		local rest
+		for option, id in pairs(s) do
+			if selected[id] and before[id] and (option == "node" or s[".type"] == "nodes" and option ~= ".name" and option ~= "fallback_node") then
+				rest = rest or clone(s)
+				if is_kept(s, option) then
+					save_lost_node(nil, option, before[id], function(_, key, value) rest[key] = value end)
+				elseif s[".type"] ~= "nodes" then
+					rest[option] = nil
+				end
+			end
+		end
+		return rest or s
+	end
+	for _, id in ipairs(ids) do
+		if not selected[id] then after[id] = remove(before[id]) end
+	end
+
+	-- 删除前能用、删除后不能用。find(section, option)：返回不能用的原因
+	local function is_lost(find, section, option)
+		checking = state_after
+		local reason = find(after[section[".name"]] or remove(section), option)
+		checking = state_before
+		return reason ~= nil and find(section, option) == nil
+	end
+	local function check_self(section) return (check_node(section[".name"], nil, nil, nil, section[".name"])) end
+
+	local unusable, replacement = {}, nil
+	checking = state_after
+	for _, id in ipairs(ids) do
+		if selected[id] or before[id][".type"] == "nodes" and before[id].protocol ~= "_shunt" and check_self(after[id]) then unusable[#unusable + 1] = id end
+	end
+	checking = state_before
+	-- 没有保留引用的 Socks 服务会换成另一个节点，没有可以使用的就关闭
+	for _, id in ipairs(ids) do
+		local s = after[id]
+		if s and s[".type"] == "socks" and selected[before[id].node] and not s.node then
+			replacement = replacement or get_random_normal_node(unusable) or {}
+			s.node = replacement[".name"]
+			if not s.node then s.enabled = "0" end
+		end
+	end
+
+	local names = {}
+	local function add(label, name) names[#names + 1] = i18n.translate(label) .. (name and ": " .. name or "") end
+	for _, s in ipairs(referrers) do
+		if s[".type"] == "global" and is_lost(check_reference, s, "node") then add("Proxy Node") end
+	end
+	for _, s in ipairs(referrers) do
+		if s[".type"] == "acl_rule" and is_acl_active(s) and is_lost(check_reference, s, "node") then add("ACLs", s.remarks or s[".name"]) end
+	end
+	uci_foreach_c("subscribe_list", function(s)
+		-- 以后订阅到的节点会带上这些设置，用一个这样的节点检查
+		local id = s[".name"]
+		before[id] = { [".name"] = id, [".type"] = "nodes", type = "Xray", protocol = "socks", address = "192.0.2.1", port = "1080", chain_proxy = s.chain_proxy, preproxy_node = s.preproxy_node, to_node = s.to_node }
+		after[id] = remove(before[id])
+		if is_lost(check_self, before[id]) then add("Node Subscribe", s.remark) end
+	end)
+	uci_foreach_s("server", function(s)
+		if s.enable == "1" and selected[s.outbound_node] and not get_server_blocked(s) then add("Server", s.remarks or s[".name"]) end
+	end)
+	for _, id in ipairs(ids) do
+		local s = before[id]
+		if s[".type"] == "socks" and s.enabled == "1" then
+			if is_lost(function(section) return get_socks_blocked(id) or check_service(section) end, s) then
+				names[#names + 1] = i18n.translate("Socks Config") .. " [" .. tostring(s.port) .. "]"
+			end
+		elseif s.protocol == "_shunt" and not selected[id] then
+			local options = get_shunt_rules(s)
+			options[#options + 1] = "default_node"
+			for _, option in ipairs(options) do
+				if is_lost(check_rule, s, option) then
+					names[#names + 1] = i18n.translate("Shunt Rule") .. " [" .. (s.remarks or id) .. "]: " .. get_rule_remarks(option)
+				end
+			end
+		end
+	end
+	for _, id in ipairs(ids) do
+		local s = before[id]
+		if s[".type"] == "nodes" and s.protocol ~= "_shunt" and not selected[id] and is_lost(check_self, s) then names[#names + 1] = s.remarks or id end
+	end
+	checking = nil
+	return names, is_kept, unusable
 end
 
 function get_socks_backup_nodes(id)
@@ -3364,14 +3452,7 @@ function get_socks_backup_nodes(id)
 	else
 		nodes = socks.autoswitch_backup_node
 	end
-	local backup_nodes, seen = {}, {}
-	for _, v in ipairs(nodes or {}) do
-		if v ~= socks.node and not seen[v] then
-			seen[v] = true
-			table.insert(backup_nodes, v)
-		end
-	end
-	return table.concat(backup_nodes, " ")
+	return table.concat(get_backup_nodes(socks, nodes), " ")
 end
 
 function get_core(field, candidates)

@@ -3422,3 +3422,6 @@ msgstr "【%s】原節點是鏈路中的一跳，沒有找到同一個節點，�
 
 msgid "Subscription: [%s] Its settings were changed during the download, so it was not updated this time. Please update it again."
 msgstr "訂閱：【%s】的設定在下載期間改過，這次沒有更新，請重新訂閱。"
+
+msgid "the target node no longer exists, while other rules use proxy chains"
+msgstr "的目標節點已不存在，而其他規則用到鏈式代理"

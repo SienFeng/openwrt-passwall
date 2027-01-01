@@ -684,23 +684,27 @@ function clear_all_nodes()
 	uci_save(true, true)
 end
 
+-- 请求中要删除的节点，以 id 为键。页面打开后已经被删除的不算，否则会清掉为它们保留的引用，流量会直连
+local function get_selected_nodes()
+	local ids, selected = {}, {}
+	for id in (http.formvalue("ids") or ""):gmatch("[^,]+") do
+		ids[id] = true
+	end
+	uci_foreach("nodes", function(t)
+		selected[t[".name"]] = ids[t[".name"]]
+	end)
+	return selected
+end
+
 -- 列出删除指定节点后会被阻断的设置，供删除前提示
 function chain_dependents()
-	local selected = {}
-	for id in (http.formvalue("ids") or ""):gmatch("[^,]+") do
-		selected[id] = true
-	end
-	http_write_json(api.get_blocked_by(selected))
+	http_write_json((api.get_blocked_by(get_selected_nodes())))
 end
 
 function delete_select_nodes()
 	if not luci.dispatcher.test_post_security() then return end
-	local ids = http.formvalue("ids") or ""
 	local redirect = http.formvalue("redirect")
-	local selected = {}
-	for id in ids:gmatch("[^,]+") do
-		selected[id] = true
-	end
+	local selected = get_selected_nodes()
 	if not next(selected) then
 		if redirect == "1" then
 			http.redirect(api.url("node_list"))
@@ -723,23 +727,14 @@ function delete_select_nodes()
 		end
 	end
 
-	-- 以下要在改动之前取得：各组的备注，链路中的各跳，以及被引用的节点里哪些用到链式代理（包括经分流、分组和 Socks 服务间接用到）
-	local group_names, hops, chained = api.get_group_names(), api.get_hops(), {}
-	for _, section_type in ipairs({ "global", "socks", "acl_rule", "nodes" }) do
-		uci_foreach(section_type, function(t)
-			for option, id in pairs(t) do
-				if selected[id] and chained[id] == nil and option ~= ".name" then chained[id] = api.has_chain({ { node = id } }) end
-			end
-		end)
-	end
+	-- 以下要在改动之前取得
+	local group_names = api.get_group_names()
+	local _, is_kept, unusable = api.get_blocked_by(selected)
 
-	-- 链路上的引用保留：清掉会让流量直连或链路悄悄变短，保留则由生成配置时阻断并提示；
-	-- 另外记下被删的节点，重新订阅后可以找回。返回是否需要保留
+	-- 链路上的引用保留，由生成配置时阻断并提示；另外记下被删的节点，重新订阅后可以找回。返回是否保留
 	local function keep_reference(t, option)
-		local id = t[option]
-		if option ~= "preproxy_node" and option ~= "to_node" and not option:find("_proxy_tag$")
-			and not api.get_rule_front(t, option) and not chained[id] and not hops[t[".name"]] then return false end
-		api.save_lost_node(t[".name"], option, uci_get(id) or {}, nil, group_names)
+		if not is_kept(t, option) then return false end
+		api.save_lost_node(t[".name"], option, uci_get(t[option]), nil, group_names)
 		return true
 	end
 
@@ -776,7 +771,7 @@ function delete_select_nodes()
 		remove_selected_from_list(t, "autoswitch_backup_node")
 		if selected[t.node] and not keep_reference(t, "node") then
 			if replacement_node == nil then
-				local node = api.get_random_normal_node(nodes_to_delete)
+				local node = api.get_random_normal_node(unusable)
 				replacement_node = node and node[".name"] or false
 			end
 			if replacement_node then
