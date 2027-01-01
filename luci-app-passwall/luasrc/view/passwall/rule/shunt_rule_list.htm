@@ -391,7 +391,8 @@ table td, .table .td {
 
 			function addTabDOM(li, content) {
 				let tab_ul_html = '<ul class="cbi-tabmenu">';
-				let tab_content_html = '<<%=section_tag%> class="cbi-section-shunt_rule cbi-section-shunt_rule-tabbed" id="cbi-<%=appname%>-shunt_rules">';
+				// 旧版 LuCI 输出 fieldset，部分主题在深色模式下仍给它白底，这里不设背景，跟随外层。
+				let tab_content_html = '<<%=section_tag%> class="cbi-section-shunt_rule cbi-section-shunt_rule-tabbed" id="cbi-<%=appname%>-shunt_rules" style="background: transparent;">';
 				if (li) {
 					tab_ul_html += li;
 				}
