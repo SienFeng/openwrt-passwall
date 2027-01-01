@@ -1967,8 +1967,9 @@ local function curl(url, file, ua, mode)
 	if not url or url == "" then return 22, 404 end
 	local curl_args = {
 		"-fskL",
-		"--retry 3",
+		"--retry 3 --retry-max-time 300",
 		"--connect-timeout 3",
+		"--max-time 300",
 		"-H 'Accept: */*'",
 		"-H 'Accept-Encoding: identity'",
 		"--dump-header -",

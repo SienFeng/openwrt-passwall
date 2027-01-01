@@ -965,6 +965,9 @@ do
 	local R = start({ "start", "A", "manual" }, { feed = { ["https://a.example.com/sub?a=1&b=$(echo x)`id`\"'$HOME"] = links(vmess("戊")) } })
 	local agent; for i, v in ipairs(R.curl[1]) do if v == "--user-agent" then agent = R.curl[1][i + 1] end end
 	eq("地址和用户代理按原样传递", names() .. " " .. tostring(agent), "丙,戊 a\"; echo x; \"$(id) 'b'")
+	-- 服务器接受连接后一直不回应时也要能结束，否则更新锁不释放，之后的订阅和规则更新都无法进行
+	local args = table.concat(R.curl[1], " ")
+	eq("下载限时", tostring(args:match("%-%-max%-time (%d+)")) .. " " .. tostring(args:match("%-%-retry%-max%-time (%d+)")), "300 300")
 
 	-- 本地文件只读取，不修改
 	local text = links(vmess("戊")) .. "\n\n  \n"
