@@ -807,12 +807,12 @@ do
 	local function check_lua(path, code)
 		code = ("\n" .. code):gsub("%-%-%[%[.-%]%]", ""):gsub("\n%s*%-%-[^\n]*", "\n"):gsub('\\"', "\1")
 		for pos in code:gmatch("%f[%w_]translatef?%s*()%(") do
-			-- 只看第一个参数；用 .. 拼出来的文字在下面单独检查
+			-- 只看第一个参数，跳过条件里的键名和比较的值；用 .. 拼出来的文字在下面单独检查
 			local argument, from = code:match("^%b()", pos), 1
 			for first, _, text, last in argument:gmatch("()([\"'])(.-)%2()") do
 				local before = argument:sub(from, first - 1)
 				if before:find(",", 1, true) then break end
-				if not before:find("%.%.%s*$") and not before:find("==%s*$") and not argument:find("^%s*%.%.", last) then check_text(path, text) end
+				if not before:find("%.%.%s*$") and not before:find("==%s*$") and not before:find("%[$") and not argument:find("^%s*%.%.", last) then check_text(path, text) end
 				from = last
 			end
 		end
