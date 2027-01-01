@@ -68,6 +68,8 @@ jobs:
     if: needs.test.outputs.publish == 'true'
     runs-on: ubuntu-26.04
     strategy:
+      # 下载编译工具偶尔会失败，不连带取消其他系统，只需重跑失败的那个
+      fail-fast: false
       matrix:
         include:
           - { arch: x86_64-21.02.7, ver: "22.03-" }
