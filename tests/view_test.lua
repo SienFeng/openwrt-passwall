@@ -212,7 +212,7 @@ for path in files:lines() do
 	end
 end
 files:close()
-eq("检查到全部模板", count > 40, true)
+eq("检查到全部模板", count >= 40, true)
 
 -- luci.util 里的转义函数在新版 LuCI 中每次调用都会写一条警告，要用 api.pcdata 或模板自带的 pcdata
 files = io.popen("find " .. VIEW .. "../.. " .. VIEW .. "../../../root -type f '(' -name '*.lua' -o -name '*.htm' ')'")

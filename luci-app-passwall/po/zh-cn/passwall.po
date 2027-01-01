@@ -22,12 +22,6 @@ msgstr "共 %d 项"
 msgid "Deleted node"
 msgstr "已删除的节点"
 
-msgid "Current version"
-msgstr "当前版本"
-
-msgid "New version available"
-msgstr "有新版本"
-
 msgid "Update now"
 msgstr "立即更新"
 
@@ -49,12 +43,6 @@ msgstr "暂无可回退的版本"
 msgid "Update Xray first. Required version:"
 msgstr "请先更新 Xray，至少需要"
 
-msgid "Installed:"
-msgstr "当前"
-
-msgid "Go to App Update"
-msgstr "去更新 Xray"
-
 msgid "NetPilot will restart and the network may drop briefly. The current configuration is backed up first."
 msgstr "安装时 NetPilot 会重启，网络可能短暂中断。安装前会自动备份当前配置。"
 
@@ -72,9 +60,6 @@ msgstr "备份失败，未安装任何内容。"
 
 msgid "No result after 5 minutes. Refresh the page to check the version."
 msgstr "5 分钟内没有结果，请刷新页面查看版本。"
-
-msgid "Checking..."
-msgstr "正在检查…"
 
 msgid "Latest release is older than the installed version"
 msgstr "当前版本比最新发布的版本新"

@@ -56,7 +56,7 @@ apk add --allow-untrusted ./*.apk
 
 ### 更新
 
-点击页面顶部的版本号，可以检查更新或回退版本。更新前会自动备份配置，保存在 `/etc/passwall/backup`，保留最近 3 份。Xray、sing-box 等组件在“组件更新”页面更新。
+在“组件更新”页面的“NetPilot 版本”一行点击“检查更新”，可以更新、查看更新日志或回退版本。更新前会自动备份配置，保存在 `/etc/passwall/backup`，保留最近 3 份。Xray、sing-box 等组件也在这个页面更新。
 
 ### 换回官方版
 

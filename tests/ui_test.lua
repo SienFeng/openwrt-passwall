@@ -954,7 +954,7 @@ do
 end
 
 -- 更新面板和节点列表要兼容 Safari 15、Chrome 80：没有的接口只能可选调用，否则更新会一直停在“安装中”
-for _, name in ipairs({ "global/version", "app_update/app_version", "node_list/node_list" }) do
+for _, name in ipairs({ "app_update/app_version", "node_list/node_list" }) do
 	local file = assert(io.open("luci-app-passwall/luasrc/view/passwall/" .. name .. ".htm"))
 	local text = file:read("*a")
 	file:close()

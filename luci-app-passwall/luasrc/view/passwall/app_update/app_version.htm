@@ -27,14 +27,15 @@ local com = self.com
 	var installingNotice = '<%:Do not refresh or switch pages during installation.%>';
 	var updateFailedText = '<%:Update failed%>';
 	var unknownErrorText = '<%:Unknown error%>';
-	var componentUpdates = 0, luciUpdating = false;
+	var componentUpdates = 0, luciUpdating = false, luciChecking = false;
+	var luciTarget = null;	// 等待确认的安装：{ btn, release, force }
 
 	function syncUpdateButtons() {
 		var buttons = document.querySelectorAll('#app_version input[data-update-app]');
 		for (var i = 0; i < buttons.length; i++) {
 			var btn = buttons[i];
 			btn.disabled = !!btn.updateDisabled || luciUpdating ||
-				(btn.getAttribute('data-update-app') === appname && componentUpdates > 0);
+				(btn.getAttribute('data-update-app') === appname && (componentUpdates > 0 || luciChecking));
 		}
 	}
 
@@ -81,7 +82,7 @@ local com = self.com
 
 	function onRequestError(btn, errorMessage, checking) {
 		setButtonDisabled(btn, false);
-		btn.value = retryText;
+		btn.value = btn.getAttribute('data-label') || retryText;
 
 		var app = btn.getAttribute('data-update-app');
 		var detailId = app === appname ? appname + '-check_btn' : '_' + app + '-check_btn';
@@ -95,12 +96,87 @@ local com = self.com
 	function onBtnClick(btn, app) {
 		if (appInfoList[app] === undefined) {
 			checkUpdate(btn, app);
+		} else if (app === appname) {
+			askInstall(btn, appInfoList[app].releases[0], false);
 		} else {
 			doUpdate(btn, app);
 		}
 	}
 
+	// 更新、强制更新和回退 NetPilot 都要先确认
+	function askInstall(btn, release, force, rollback) {
+		luciTarget = { btn: btn, release: release, force: force };
+		document.getElementById('luci-confirm-text').textContent = release.version + ': ' +
+			'<%:NetPilot will restart and the network may drop briefly. The current configuration is backed up first.%>' +
+			' <%:Unsaved changes on this page will be lost.%>' +
+			(rollback ? ' <%:The current configuration is kept, but older versions may not support newer settings.%>' : '');
+		document.getElementById('luci-confirm').hidden = false;
+		document.getElementById('luci-confirm-yes').focus();
+	}
+
+	function closeConfirm() {
+		var target = luciTarget;
+		luciTarget = null;
+		document.getElementById('luci-confirm').hidden = true;
+		return target;
+	}
+
+	function confirmInstall() {
+		if (luciUpdating || luciChecking || componentUpdates > 0) return;
+		var target = closeConfirm();
+		if (target) doUpdate(target.btn, appname, target);
+	}
+
+	function cancelInstall() {
+		var target = closeConfirm();
+		if (target) target.btn.focus();
+	}
+
+	// 更新日志和可以回退的版本。没有检查结果时收起
+	function showReleases(info) {
+		var box = document.getElementById('luci-releases');
+		box.hidden = !info;
+		if (!info) return;
+		var latest = info.releases[0];
+		document.getElementById('luci-notes-box').hidden = !latest.notes;
+		document.getElementById('luci-notes').textContent = latest.notes || '';
+
+		var list = document.getElementById('luci-rollback');
+		list.textContent = '';
+		info.releases.filter(function (release) {
+			return release.version !== info.local_version && !(info.has_update && release === latest);
+		}).slice(0, 5).forEach(function (release) {
+			var li = document.createElement('li'), text = document.createElement('span');
+			var note = document.createElement('small'), btn = document.createElement('input');
+			var label = release.newer ? '<%:Update now%>' : '<%:Roll back%>';
+			text.textContent = release.version;
+			note.textContent = release.need_xray ? '<%:Update Xray first. Required version:%> ' + release.need_xray : (release.date || '').slice(0, 10);
+			text.appendChild(note);
+			btn.type = 'button';
+			btn.className = 'btn cbi-button';
+			btn.value = label;
+			btn.setAttribute('data-label', label);
+			btn.setAttribute('data-update-app', appname);
+			btn.setAttribute('aria-label', label + ' ' + release.version);
+			btn.updateDisabled = !!release.need_xray;
+			btn.onclick = function () { askInstall(btn, release, false, !release.newer); };
+			li.appendChild(text);
+			li.appendChild(btn);
+			list.appendChild(li);
+		});
+		if (!list.firstChild) {
+			var empty = document.createElement('li');
+			empty.textContent = '<%:No other versions to roll back to%>';
+			list.appendChild(empty);
+		}
+		syncUpdateButtons();
+	}
+
 	function checkUpdate(btn, app) {
+		if (app === appname) {
+			luciChecking = true;
+			closeConfirm();
+		}
 		setButtonDisabled(btn, true);
 		btn.value = inProgressText;
 
@@ -113,12 +189,14 @@ local com = self.com
 		XHR.get('<%=api.url("check_")%>' + app, {
 			arch: ''
 		}, function (x, json) {
+			if (app === appname) luciChecking = false;
 			removePageNotice();
 			if (!json || json.code) {
 				appInfoList[app] = undefined;
-				onRequestError(btn, json && json.error, true);
+				onRequestError(btn, json ? json.error : x && x.status === 403 ? '<%:Login has expired. Refresh the page and log in again.%>' : undefined, true);
 			} else {
 				appInfoList[app] = json;
+				if (app === appname) showReleases(json);
 				if (json.need_xray) {
 					// 最新版本要求更新的 Xray，更新和强制更新都不可用
 					appInfoList[app] = undefined;
@@ -148,6 +226,9 @@ local com = self.com
 				} else {
 					setButtonDisabled(btn, true);
 					btn.value = noUpdateText;
+					if (app === appname && json.local_version !== json.remote_version) {
+						ckeckDetailElm.textContent = '<%:Latest release is older than the installed version%>';
+					}
 					var forceBtn = document.getElementById('_' + app + '-force_btn');
 					if (forceBtn) {
 						forceBtn.style.display = "inline";
@@ -157,10 +238,11 @@ local com = self.com
 		}, 300);
 	}
 
-	function doUpdate(btn, app) {
+	// target 只用于 NetPilot，见 askInstall
+	function doUpdate(btn, app, target) {
 		if (luciUpdating || (app === appname && componentUpdates > 0)) return;
 		var appInfo = appInfoList[app];
-		var assets = appInfo && (app === appname ? appInfo.packages : [appInfo.data]);
+		var assets = app === appname ? target.release.packages : appInfo && [appInfo.data];
 		if (!assets || !assets.length) {
 			onRequestError(btn, updateFailedText);
 			return;
@@ -236,7 +318,7 @@ local com = self.com
 					removePageNotice(app);
 					onRequestError(btn, json && (json.error || updateFailedText));
 				} else if (app === appname) {
-					installLuci(btn, appUpdateUrl, downloadId, assets.map(function (asset) { return { package_name: asset.package_name }; }));
+					installLuci(btn, appUpdateUrl, downloadId, target);
 				} else if (json.zip) {
 					btn.value = decompressioningText;
 					pwPost(appUpdateUrl, {
@@ -273,12 +355,12 @@ local com = self.com
 			}
 		});
 	}
-	function installLuci(btn, url, id, packages) {
+	function installLuci(btn, url, id, target) {
 		btn.value = installingText;
 		var detail = document.getElementById(appname + '-check_btn-detail');
 		detail.textContent = installingNotice;
 		// Read the tiny result file even if rpcd restart invalidates the session.
-		var pending = false, finished = false;
+		var pending = false, finished = false, end = Date.now() + 5 * 60 * 1000;
 		function finishInstall(code) {
 			if (finished) return;
 			finished = true;
@@ -287,17 +369,18 @@ local com = self.com
 			if (code) {
 				// 重试前须重新检查：安装过程可能已更换版本并清除校验值
 				appInfoList[appname] = undefined;
+				showReleases(null);
 				var checkBtn = document.getElementById(appname + '-check_btn');
-				if (btn !== checkBtn) {
-					// “强制更新”没有检查步骤，收起后由重新检查的结果决定是否再显示
-					setButtonDisabled(btn, false);
-					btn.value = forceUpdateText;
-					btn.style.display = 'none';
-				}
+				if (btn !== checkBtn) setButtonDisabled(btn, false);
+				// “强制更新”没有检查步骤，收起后由重新检查的结果决定是否再显示
+				var forceBtn = document.getElementById('_' + appname + '-force_btn');
+				forceBtn.value = forceUpdateText;
+				forceBtn.style.display = 'none';
 				onRequestError(checkBtn, code === 2 ? '<%:Backup failed, nothing was installed.%>' :
 					code === 3 ? '<%:NetPilot was updated, but the language package was not installed. Run a force update on the App Update page.%>' :
 					code === 4 ? '<%:The version has not changed. The package manager did not confirm a reinstallation.%>' :
 					code === 5 ? '<%:Another update is in progress. Please try again later.%>' :
+					code === -2 ? '<%:No result after 5 minutes. Refresh the page to check the version.%>' :
 					code === 1 ? '<%:Update failed. See the runtime logs for the reason.%>' :
 					updateFailedText, true);
 				// 不是失败，不提示重试
@@ -308,6 +391,7 @@ local com = self.com
 			}
 		}
 		var timer = setInterval(function() {
+			if (Date.now() > end) { finishInstall(-2); return; }
 			if (pending) return;
 			pending = true;
 			var xhr = new XMLHttpRequest();
@@ -340,8 +424,8 @@ local com = self.com
 			}
 		};
 		request.send('token=' + encodeURIComponent(tokenStr) + '&task=install&id=' + encodeURIComponent(id) +
-			'&force=' + (appInfoList[appname].has_update ? '0' : '1') + '&version=' + encodeURIComponent(appInfoList[appname].remote_version) +
-			'&packages=' + encodeURIComponent(JSON.stringify(packages)));
+			'&force=' + (target.force ? '1' : '0') + '&version=' + encodeURIComponent(target.release.version) +
+			'&packages=' + encodeURIComponent(JSON.stringify(target.release.packages.map(function (item) { return { package_name: item.package_name }; }))));
 	}
 
 //]]>
@@ -355,6 +439,10 @@ local com = self.com
 		margin-bottom: 0;
 		padding-top: .25rem;
 		padding-bottom: .25rem;
+	}
+	/* 展开后内容较高，标题仍与按钮对齐 */
+	#app_version > #luci-version {
+		align-items: flex-start;
 	}
 	#app_version > .cbi-value > .cbi-value-title {
 		padding-top: 0;
@@ -378,9 +466,47 @@ local com = self.com
 		min-width: 0;
 		overflow-wrap: anywhere;
 	}
+	#app_version [hidden] {
+		display: none !important;
+	}
+	#luci-confirm,
+	#luci-releases {
+		max-width: 32rem;
+		margin-top: .5rem;
+	}
+	#luci-confirm p {
+		margin: 0 0 .5rem;
+		padding: 0;
+	}
+	#luci-releases summary {
+		padding: .4rem 0;
+		cursor: pointer;
+	}
+	#luci-notes {
+		max-height: 12rem;
+		overflow: auto;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	#luci-rollback {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+	#luci-rollback li {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: .5rem;
+		padding: .25rem 0;
+	}
+	#luci-rollback small {
+		display: block;
+		opacity: .8;
+	}
 </style>
 
-<div class="cbi-value">
+<div class="cbi-value" id="luci-version">
 	<label class="cbi-value-title">NetPilot <%:Version%>
 		<span class="app-version-sub"><span class="com_version" key="<%=api.appname%>"><%=translate("Null")%></span></span>
 	</label>
@@ -389,8 +515,27 @@ local com = self.com
 			<input class="btn cbi-button cbi-button-apply" type="button" id="<%=api.appname%>-check_btn" data-update-app="<%=api.appname%>"
 				onclick="onBtnClick(this, appname);" value="<%:Check update%>" />
 			<input class="btn cbi-button cbi-button-apply" type="button" id="_<%=api.appname%>-force_btn" data-update-app="<%=api.appname%>"
-				onclick="doUpdate(this, appname);" value="<%:Force update%>" style="display:none" />
-			<span id="<%=api.appname%>-check_btn-detail"></span>
+				onclick="askInstall(this, appInfoList[appname].releases[0], true);" value="<%:Force update%>" style="display:none" />
+			<span id="<%=api.appname%>-check_btn-detail" role="status"></span>
+		</div>
+		<div id="luci-confirm" role="group" aria-labelledby="luci-confirm-text" hidden>
+			<p id="luci-confirm-text"></p>
+			<div class="app-update-actions">
+				<input class="btn cbi-button cbi-button-apply" type="button" id="luci-confirm-yes" data-update-app="<%=api.appname%>"
+					onclick="confirmInstall();" value="<%:Confirm install%>" />
+				<input class="btn cbi-button" type="button" onclick="cancelInstall();" value="<%:Cancel%>" />
+			</div>
+		</div>
+		<div id="luci-releases" hidden>
+			<details id="luci-notes-box">
+				<summary><%:Release notes%></summary>
+				<div id="luci-notes" tabindex="0"></div>
+			</details>
+			<details>
+				<summary><%:Version rollback%></summary>
+				<ul id="luci-rollback"></ul>
+			</details>
+			<a href="https://github.com/SienFeng/openwrt-passwall/releases" target="_blank" rel="noopener noreferrer"><%:View releases%></a>
 		</div>
 	</div>
 </div>

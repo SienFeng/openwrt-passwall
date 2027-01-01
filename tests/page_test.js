@@ -272,5 +272,103 @@ function shunt_page(rows, no_front_ids) {
 	}
 }
 
+// 组件更新页：NetPilot 的更新、强制更新和回退都要先确认，提交的是所选的版本；与组件更新不能同时进行
+function update_page(info) {
+	const elements = {}, gets = [], posts = [], installs = [], timers = [];
+	function element(id, app) {
+		const attributes = app ? { "data-update-app": app } : {};
+		const item = { id, value: "", textContent: "", style: {}, children: [], hidden: false, disabled: false, focus() {},
+			get firstChild() { return this.children[0]; }, appendChild(child) { this.children.push(child); },
+			getAttribute: name => attributes[name] ?? null, setAttribute: (name, value) => { attributes[name] = value; } };
+		if (id) elements[id] = item;
+		return item;
+	}
+	const app = "passwall", check = element(app + "-check_btn", app), force = element("_" + app + "-force_btn", app);
+	const yes = element("luci-confirm-yes", app), xray = element("_xray-check_btn", "xray");
+	for (const id of [app + "-check_btn-detail", "_xray-check_btn-detail", "luci-confirm", "luci-confirm-text", "luci-releases", "luci-notes-box", "luci-notes"]) element(id);
+	const list = element("luci-rollback");
+	Object.defineProperty(list, "textContent", { set() { this.children = []; } });
+	const rollback = () => list.children.map(li => li.children[1]).filter(Boolean);
+	const clock = { now: 1000 };
+	class XMLHttpRequest {
+		open(method, url) { this.method = method; this.url = url; }
+		setRequestHeader() {}
+		send(body) { if (this.method === "POST") installs.push(Object.fromEntries(new URLSearchParams(body))); else this.onerror(); }
+	}
+	const env = { window: { setTimeout() {}, location: { reload() {} } }, XMLHttpRequest, encodeURIComponent, Date: { now: () => clock.now }, isFinite,
+		setInterval: callback => timers.push(callback), clearInterval: id => { timers[id - 1] = null; },
+		XHR: { get: (url, params, callback) => gets.push({ url, callback }) }, pwPost: (url, params, callback) => posts.push({ url, params, callback }),
+		document: { getElementById: id => elements[id] || null, createElement: () => element(), querySelectorAll: () => [check, force, yes, xray, ...rollback()] } };
+	vm.createContext(env);
+	const text = fs.readFileSync(VIEW + "app_update/app_version.htm", "utf8");
+	vm.runInContext(text.slice(text.indexOf("//<![CDATA["), text.indexOf("//]]>")).replace(/<%=api\.appname%>/g, app)
+		.replace(/<%=api\.url\("(\w+)"\)%>/g, "/$1").replace(/<%:(.*?)%>/g, "$1").replace(/<%=.*?%>/g, ""), env);
+	env.onBtnClick(check, app);
+	gets.shift().callback({ status: 200 }, info);
+	return { env, check, force, yes, xray, rollback, elements, gets, posts, installs, clock, tick: () => timers.forEach(callback => callback && callback()) };
+}
+{
+	const release = (version, newer, need_xray) => ({ version, newer, need_xray, notes: "说明 " + version, date: "2027-01-01T00:00:00Z",
+		packages: ["luci-app-passwall", "luci-i18n-passwall-zh-cn"].map(name => ({ package_name: name, size: 1024, browser_download_url: `https://example.com/${version}/${name}` })) });
+	const info = (local, ...releases) => ({ code: 0, local_version: local, remote_version: releases[0].version, has_update: releases[0].newer, need_xray: releases[0].need_xray, packages: releases[0].packages, releases });
+	// 依次完成两个安装包的下载，返回提交的安装请求
+	const finish = page => {
+		const urls = [];
+		while (page.posts.length) { const post = page.posts.shift(); urls.push(post.params.url); post.callback({}, { code: 0 }); }
+		const { version, force, packages } = page.installs[0] || {};
+		return [version, force, packages && JSON.parse(packages).map(item => item.package_name).join(), urls.every(url => url.includes("/" + version + "/"))];
+	};
+	const names = "luci-app-passwall,luci-i18n-passwall-zh-cn";
+
+	let page = update_page(info("2", release("3", true), release("2", false), release("1", false)));
+	eq("有新版本时列出更新日志和可以回退的版本", [page.elements["luci-notes"].textContent, page.rollback().map(btn => btn.getAttribute("aria-label"))], ["说明 3", ["Roll back 1"]]);
+	page.env.onBtnClick(page.check, "passwall");
+	eq("确认前不下载", [page.posts.length, page.elements["luci-confirm"].hidden], [0, false]);
+	page.env.cancelInstall();
+	page.env.confirmInstall();
+	eq("取消后不下载", [page.posts.length, page.elements["luci-confirm"].hidden], [0, true]);
+	page.env.onBtnClick(page.check, "passwall");
+	page.env.confirmInstall();
+	eq("更新到最新版本", finish(page), ["3", "0", names, true]);
+
+	page = update_page(info("2", release("3", true), release("2", false), release("1", false)));
+	page.rollback()[0].onclick();
+	page.env.confirmInstall();
+	eq("安装期间其他更新都停用", [page.check, page.xray, page.rollback()[0]].map(btn => btn.disabled), [true, true, true]);
+	eq("回退提交的是所选的旧版本", finish(page), ["1", "0", names, true]);
+	page.clock.now += 5 * 60 * 1000 + 1;
+	page.tick();
+	eq("一直没有结果时结束等待，要重新检查", [page.elements["passwall-check_btn-detail"].textContent, page.check.value, page.check.disabled, page.elements["luci-releases"].hidden],
+		["No result after 5 minutes. Refresh the page to check the version.", "Retry", false, true]);
+
+	page = update_page(info("3", release("3", false), release("1", false)));
+	eq("已是最新版本时可以强制更新", [page.check.disabled, page.force.style.display], [true, "inline"]);
+	page.env.askInstall(page.force, page.env.appInfoList.passwall.releases[0], true);
+	page.env.confirmInstall();
+	eq("强制更新重装同一版本", finish(page), ["3", "1", names, true]);
+
+	page = update_page(info("3", release("3", false), release("1", false)));
+	page.rollback()[0].onclick();
+	page.env.confirmInstall();
+	finish(page);
+	page.clock.now += 5 * 60 * 1000 + 1;
+	page.tick();
+	eq("回退失败后收起强制更新", page.force.style.display, "none");
+
+	page = update_page(info("2", release("4", true, "27.1.1"), release("3", true), release("1", false)));
+	eq("最新版本要求更新 Xray 时，其他版本仍可选择", [page.check.value, page.rollback().map(btn => btn.value + btn.disabled)], ["Retry", ["Update nowfalse", "Roll backfalse"]]);
+	page.rollback()[1].onclick();
+	page.env.confirmInstall();
+	eq("  并且可以安装", finish(page), ["1", "0", names, true]);
+
+	page = update_page(info("2", release("3", true), release("1", false)));
+	page.rollback()[0].onclick();
+	page.env.checkUpdate(page.xray, "xray");
+	page.gets.shift().callback({}, { code: 0, has_update: true, data: { browser_download_url: "https://example.com/xray", size: 1 } });
+	page.env.doUpdate(page.xray, "xray");
+	page.env.confirmInstall();
+	eq("组件更新期间不能更新或回退 NetPilot", [page.check.disabled, page.yes.disabled, page.rollback()[0].disabled, page.posts.map(post => post.url)], [true, true, true, ["/update_xray"]]);
+}
+
 console.log(`page_test: ${total} 项，失败 ${failed}`);
 process.exit(failed ? 1 : 0);
