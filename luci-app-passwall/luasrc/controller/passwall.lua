@@ -1290,7 +1290,7 @@ function subscribe_manual()
 	local section = http.formvalue("section")
 	local current_url = http.formvalue("url") or ""
 	if not is_name(section) or current_url == "" then
-		http_write_json({ success = false, msg = "Missing section or URL, skip." })
+		http_write_json({ success = false, msg = i18n.translate("Missing section or URL, skip.") })
 		return
 	end
 	local uci_url = api.sh_uci_get(c_config, section, "url")
@@ -1314,7 +1314,7 @@ function subscribe_manual_all()
 	-- 地址里可能有逗号，所以用 JSON 数组传递，与 sections 一一对应
 	local url_list = jsonParse(http.formvalue("urls") or "")
 	if #section_list == 0 or type(url_list) ~= "table" or #url_list ~= #section_list then
-		http_write_json({ success = false, msg = "Missing section or URL, skip." })
+		http_write_json({ success = false, msg = i18n.translate("Missing section or URL, skip.") })
 		return
 	end
 	-- 检查是否存在未保存配置

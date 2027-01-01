@@ -256,11 +256,11 @@ end
 if has_singbox then
 	s = m:section(NamedSection, "@global_singbox[0]", "global_singbox", "Sing-Box " .. translate("Settings"))
 
-	o = s:option(Flag, "record_fragment", "TLS Record " .. translate("Fragment"),
+	o = s:option(Flag, "record_fragment", translate("TLS Record Fragment"),
 		translate("Split handshake data into multiple TLS records for better censorship evasion. Low overhead. Recommended to enable first."))
 	o.default = 0
 
-	o = s:option(Flag, "fragment", "TLS TCP " .. translate("Fragment"),
+	o = s:option(Flag, "fragment", translate("TLS TCP Fragment"),
 		translate("Split handshake into multiple TCP segments. Enhances obfuscation. May increase delay. Use only if needed."))
 	o.default = 0
 end

@@ -501,7 +501,7 @@ o.default = 0
 o:depends({ fallback = true })
 ]]--
 
-o = s:option(DynamicList, "fallback_list", "Fallback", translate("format: dest,path,xver"))
+o = s:option(DynamicList, "fallback_list", translate("Fallback"), translate("format: dest,path,xver"))
 o:depends({ fallback = true })
 
 -- Not supported at present

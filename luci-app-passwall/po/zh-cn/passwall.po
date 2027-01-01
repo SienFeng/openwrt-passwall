@@ -77,7 +77,7 @@ msgid "Checking..."
 msgstr "正在检查…"
 
 msgid "Latest release is older than the installed version"
-msgstr "当前版本比最新发布更新"
+msgstr "当前版本比最新发布的版本新"
 
 msgid "Cancel"
 msgstr "取消"
@@ -440,7 +440,7 @@ msgid "Notify the DNS server when the DNS query is notified, the location of the
 msgstr "用于 DNS 查询时通知 DNS 服务器，客户端所在的地理位置（不能是私有 IP 地址）。"
 
 msgid "This feature requires the DNS server to support the Edns Client Subnet (RFC7871)."
-msgstr "此功能需要 DNS 服务器支持 EDNS Client Subnet（RFC7871）。"
+msgstr "此功能需要 DNS 服务器支持 EDNS 客户端子网（RFC7871）。"
 
 msgid "ChinaDNS-NG (recommended)"
 msgstr "ChinaDNS-NG (推荐)"
@@ -873,7 +873,7 @@ msgid "Import Finished"
 msgstr "导入完成："
 
 msgid "Not a supported scheme:"
-msgstr "不支持这种样式的："
+msgstr "不支持的协议："
 
 msgid "Invalid Share URL Format"
 msgstr "无效的分享URL信息"
@@ -2269,7 +2269,7 @@ msgid "Use the GeoIP/Geosite query function to verify if the entered Geo rules a
 msgstr "利用 GeoIP/Geosite 查询功能，可以验证输入的 Geo 规则是否正确。"
 
 msgid "Private Key Passphrase"
-msgstr "私钥指纹"
+msgstr "私钥密码"
 
 msgid "Host Key"
 msgstr "主机密钥"
@@ -2758,7 +2758,7 @@ msgid "[%s] was successfully added to the routing table of interface [%s]!"
 msgstr "[%s]添加到接口[%s]路由表成功！"
 
 msgid "Adding [%s] to the [%s] routing table failed! The reason is that the [%s] gateway cannot be found."
-msgstr "[%s]添加到接口[%s]路由表失功！原因是找不到[%s]网关。"
+msgstr "[%s]添加到接口[%s]路由表失败！原因是找不到[%s]网关。"
 
 msgid "Global nodes are not enabled, skip [%s]."
 msgstr "全局节点未启用，跳过【%s】"
@@ -3137,3 +3137,180 @@ msgstr "代理核心在 10 秒内未能监听端口：%s。"
 
 msgid "Proxy core failed to start. Stopping the service."
 msgstr "代理核心启动失败，正在停止服务。"
+
+msgid "%s (not available)"
+msgstr "%s（不可用）"
+
+msgid "%s (not enabled)"
+msgstr "%s（未启用）"
+
+msgid "Show in the main menu"
+msgstr "在主菜单中显示"
+
+msgid "The target is a group, a network interface or a Socks service, which cannot be used after other nodes, so this rule is blocked. Select another target or close the preproxy."
+msgstr "目标是分组、网卡节点或 Socks 服务，不能接在其他节点之后，所以这条规则已阻断。请换一个目标，或关闭前置代理。"
+
+msgid "Operation failed"
+msgstr "操作失败"
+
+msgid "Missing section or URL, skip."
+msgstr "缺少订阅或订阅网址。"
+
+msgid "Failed to delete."
+msgstr "删除失败。"
+
+msgid "Save failed!"
+msgstr "保存失败！"
+
+msgid "Network Error"
+msgstr "网络错误"
+
+msgid "No table!"
+msgstr "找不到列表！"
+
+msgid "No nodes!"
+msgstr "没有节点！"
+
+msgid "No shunt_rules!"
+msgstr "没有分流规则！"
+
+msgid "Using..."
+msgstr "使用中"
+
+msgid "Invalid download task."
+msgstr "下载任务无效。"
+
+msgid "Log File"
+msgstr "日志文件"
+
+msgid "View Log"
+msgstr "查看日志"
+
+msgid "Rule"
+msgstr "规则"
+
+msgid "User"
+msgstr "用户"
+
+msgid "Version"
+msgstr "版本"
+
+msgid "port"
+msgstr "端口"
+
+msgid "or more"
+msgstr "及以上"
+
+msgid "or less"
+msgstr "及以下"
+
+msgid "DoH request address"
+msgstr "DoH 请求地址"
+
+msgid "EDNS Client Subnet"
+msgstr "EDNS 客户端子网"
+
+msgid "Client BBR Flow Control"
+msgstr "客户端 BBR 流量控制"
+
+msgid "Public key"
+msgstr "公钥"
+
+msgid "Short Id"
+msgstr "Short ID"
+
+msgid "Spider X"
+msgstr "爬虫初始路径（SpiderX）"
+
+msgid "Dest"
+msgstr "目标地址（dest）"
+
+msgid "serverNames"
+msgstr "可用域名（serverNames）"
+
+msgid "alpn"
+msgstr "ALPN"
+
+msgid "flow"
+msgstr "流控（flow）"
+
+msgid "Alter ID"
+msgstr "额外 ID（Alter ID）"
+
+msgid "HTTP Host"
+msgstr "HTTP 主机名"
+
+msgid "HTTP Path"
+msgstr "HTTP 路径"
+
+msgid "WebSocket Host"
+msgstr "WebSocket 主机名"
+
+msgid "WebSocket Path"
+msgstr "WebSocket 路径"
+
+msgid "HTTPUpgrade Host"
+msgstr "HTTPUpgrade 主机名"
+
+msgid "HTTPUpgrade Path"
+msgstr "HTTPUpgrade 路径"
+
+msgid "HttpUpgrade Host"
+msgstr "HTTPUpgrade 主机名"
+
+msgid "HttpUpgrade Path"
+msgstr "HTTPUpgrade 路径"
+
+msgid "XHTTP Host"
+msgstr "XHTTP 主机名"
+
+msgid "XHTTP Path"
+msgstr "XHTTP 路径"
+
+msgid "XHTTP Extra"
+msgstr "XHTTP 附加参数"
+
+msgid "maxUploadSize"
+msgstr "单次上传上限（maxUploadSize）"
+
+msgid "maxConcurrentUploads"
+msgstr "同时上传数上限（maxConcurrentUploads）"
+
+msgid "KCP MTU"
+msgstr "KCP MTU"
+
+msgid "KCP Seed"
+msgstr "KCP 混淆密码（seed）"
+
+msgid "Realms"
+msgstr "Realms"
+
+msgid "Realm URL"
+msgstr "Realm URL"
+
+msgid "Realm STUN"
+msgstr "Realm STUN 服务器"
+
+msgid "Reserved"
+msgstr "保留字段（reserved）"
+
+msgid "STRING"
+msgstr "字符串"
+
+msgid "native"
+msgstr "原生（native）"
+
+msgid "TLS Record Fragment"
+msgstr "TLS 记录分片"
+
+msgid "TLS TCP Fragment"
+msgstr "TLS TCP 分片"
+
+msgid "acceptProxyProtocol"
+msgstr "接收 PROXY protocol"
+
+msgid "Fallback"
+msgstr "回落"
+
+msgid "format: dest,path,xver"
+msgstr "格式：dest,path,xver"

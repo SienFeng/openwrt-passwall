@@ -1667,7 +1667,7 @@ table td, .table .td {
 			//clear expire data
 			if (localStorage && localStorage.length > 0) {
 				const now = Date.now();
-				for (let i = 0; i < localStorage.length; i++) {
+				for (let i = localStorage.length - 1; i >= 0; i--) {
 					let key = localStorage.key(i);
 					if (key && (key.startsWith("icmp") || key.startsWith("tcping"))) {
 						let value_str = localStorage.getItem(key);
@@ -1727,7 +1727,7 @@ table td, .table .td {
 				el.addEventListener("change", () => {
 					el.blur();
 					show_node_info = el.checked ? "1" : "0";
-					onChange("auto_detection_time", auto_detection_time, true);
+					onChange("show_node_info", show_node_info, true);
 				});
 			});
 

@@ -714,7 +714,7 @@ o.validate = function(self, value)
 	value = api.trim(value):gsub("\r\n", "\n"):gsub("^[ \t]*\n", ""):gsub("\n[ \t]*$", ""):gsub("\n[ \t]*\n", "\n")
 	local v = o_validate(self, value)
 	if v then return v end
-	return nil, "XHTTP Extra " .. translate("Must be JSON text!")
+	return nil, translate("XHTTP Extra") .. " " .. translate("Must be JSON text!")
 end
 o.cfgvalue = function(self, section, value)
 	local raw = m:get(section, "xhttp_extra")

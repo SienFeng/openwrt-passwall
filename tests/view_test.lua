@@ -152,10 +152,17 @@ for _, js_luci in ipairs({ false, true }) do
 	html = render("node_list/node_list.htm", { self = { map = map } })
 	escaped("节点列表", html)
 	eq("节点列表有设为规则节点的按钮", html:find('value="' .. pcdata(EVIL) .. '"', 1, true) ~= nil, true)
+	eq("节点列表切换是否显示地址时，保存的是这个选项", html:match('show_node_info = el%.checked.-onChange%("([%w_]+)"'), "show_node_info")
 	escaped("分流规则列表", render("rule/shunt_rule_list.htm", { self = { map = map } }))
 end
 escaped("负载均衡状态", render("haproxy/status.htm", { self = { map = map } }))
 eq("页面脚本的数据里没有标签", api.to_js({ EVIL }):find("<", 1, true), nil)
+-- 换选分流节点的脚本只拿到节点编号：备注和删除记录里的引号、反斜杠会让整段脚本出错
+html = render("include/node_change.htm", { self = { map = map,
+	verify_option = { section = { section = "g" }, cbid = function() return "cbid.passwall.g.node" end },
+	shunt_list = { { id = "s", remark = EVIL, o = { remarks = EVIL, R1_lost = '{"remarks":"a \\"b\\" \\u12"}' } } } } })
+eq("换选分流节点的脚本只有节点编号", html:match("const shuntIds = (.-);"), '{"s":true}')
+eq("换选分流节点的脚本没有删除记录", html:find("_lost", 1, true), nil)
 
 -- [[ 逐个检查全部模板 ]]
 -- 可以原样写进网页的内容：由程序生成的编号、组件名和数量。其余的都要用 pcdata 或 api.to_js 转义

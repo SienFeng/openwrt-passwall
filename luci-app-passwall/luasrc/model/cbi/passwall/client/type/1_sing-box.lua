@@ -288,7 +288,7 @@ o:depends({ protocol = "socks" })
 o:depends({ protocol = "shadowsocks" })
 o:depends({ protocol = "naive" })
 
-o = s:option(Value, "alter_id", "Alter ID")
+o = s:option(Value, "alter_id", translate("Alter ID"))
 o.datatype = "uinteger"
 o.default = "0"
 o:depends({ protocol = "vmess" })

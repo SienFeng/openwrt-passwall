@@ -77,7 +77,7 @@ msgid "Checking..."
 msgstr "正在檢查…"
 
 msgid "Latest release is older than the installed version"
-msgstr "目前版本比最新發布更新"
+msgstr "目前版本比最新發布的版本新"
 
 msgid "Cancel"
 msgstr "取消"
@@ -440,7 +440,7 @@ msgid "Notify the DNS server when the DNS query is notified, the location of the
 msgstr "用於 DNS 查詢時通知 DNS 伺服器用戶端所在的地理位置（不能是私有 IP 位址）。"
 
 msgid "This feature requires the DNS server to support the Edns Client Subnet (RFC7871)."
-msgstr "此功能需要 DNS 伺服器支援 EDNS Client Subnet（RFC7871）。"
+msgstr "此功能需要 DNS 伺服器支援 EDNS 用戶端子網路（RFC7871）。"
 
 msgid "ChinaDNS-NG (recommended)"
 msgstr "ChinaDNS-NG（推薦）"
@@ -880,7 +880,7 @@ msgid "Import Finished"
 msgstr "匯入完成："
 
 msgid "Not a supported scheme:"
-msgstr "不支援這種格式："
+msgstr "不支援的協定："
 
 msgid "Invalid Share URL Format"
 msgstr "分享 URL 格式無效"
@@ -3170,3 +3170,180 @@ msgstr "代理核心在 10 秒內未能監聽連接埠：%s。"
 
 msgid "Proxy core failed to start. Stopping the service."
 msgstr "代理核心啟動失敗，正在停止服務。"
+
+msgid "%s (not available)"
+msgstr "%s（無法使用）"
+
+msgid "%s (not enabled)"
+msgstr "%s（未啟用）"
+
+msgid "Show in the main menu"
+msgstr "在主選單中顯示"
+
+msgid "The target is a group, a network interface or a Socks service, which cannot be used after other nodes, so this rule is blocked. Select another target or close the preproxy."
+msgstr "目標是分組、網路介面節點或 Socks 服務，不能接在其他節點之後，所以這條規則已阻斷。請換一個目標，或關閉前置代理。"
+
+msgid "Operation failed"
+msgstr "操作失敗"
+
+msgid "Missing section or URL, skip."
+msgstr "缺少訂閱或訂閱網址。"
+
+msgid "Failed to delete."
+msgstr "刪除失敗。"
+
+msgid "Save failed!"
+msgstr "儲存失敗！"
+
+msgid "Network Error"
+msgstr "網路錯誤"
+
+msgid "No table!"
+msgstr "找不到清單！"
+
+msgid "No nodes!"
+msgstr "沒有節點！"
+
+msgid "No shunt_rules!"
+msgstr "沒有分流規則！"
+
+msgid "Using..."
+msgstr "使用中"
+
+msgid "Invalid download task."
+msgstr "下載任務無效。"
+
+msgid "Log File"
+msgstr "記錄檔"
+
+msgid "View Log"
+msgstr "檢視記錄"
+
+msgid "Rule"
+msgstr "規則"
+
+msgid "User"
+msgstr "使用者"
+
+msgid "Version"
+msgstr "版本"
+
+msgid "port"
+msgstr "連接埠"
+
+msgid "or more"
+msgstr "及以上"
+
+msgid "or less"
+msgstr "及以下"
+
+msgid "DoH request address"
+msgstr "DoH 請求位址"
+
+msgid "EDNS Client Subnet"
+msgstr "EDNS 用戶端子網路"
+
+msgid "Client BBR Flow Control"
+msgstr "用戶端 BBR 流量控制"
+
+msgid "Public key"
+msgstr "公鑰"
+
+msgid "Short Id"
+msgstr "Short ID"
+
+msgid "Spider X"
+msgstr "爬蟲初始路徑（SpiderX）"
+
+msgid "Dest"
+msgstr "目標位址（dest）"
+
+msgid "serverNames"
+msgstr "可用網域（serverNames）"
+
+msgid "alpn"
+msgstr "ALPN"
+
+msgid "flow"
+msgstr "流量控制（flow）"
+
+msgid "Alter ID"
+msgstr "額外 ID（Alter ID）"
+
+msgid "HTTP Host"
+msgstr "HTTP 主機名稱"
+
+msgid "HTTP Path"
+msgstr "HTTP 路徑"
+
+msgid "WebSocket Host"
+msgstr "WebSocket 主機名稱"
+
+msgid "WebSocket Path"
+msgstr "WebSocket 路徑"
+
+msgid "HTTPUpgrade Host"
+msgstr "HTTPUpgrade 主機名稱"
+
+msgid "HTTPUpgrade Path"
+msgstr "HTTPUpgrade 路徑"
+
+msgid "HttpUpgrade Host"
+msgstr "HTTPUpgrade 主機名稱"
+
+msgid "HttpUpgrade Path"
+msgstr "HTTPUpgrade 路徑"
+
+msgid "XHTTP Host"
+msgstr "XHTTP 主機名稱"
+
+msgid "XHTTP Path"
+msgstr "XHTTP 路徑"
+
+msgid "XHTTP Extra"
+msgstr "XHTTP 附加參數"
+
+msgid "maxUploadSize"
+msgstr "單次上傳上限（maxUploadSize）"
+
+msgid "maxConcurrentUploads"
+msgstr "同時上傳數上限（maxConcurrentUploads）"
+
+msgid "KCP MTU"
+msgstr "KCP MTU"
+
+msgid "KCP Seed"
+msgstr "KCP 混淆密碼（seed）"
+
+msgid "Realms"
+msgstr "Realms"
+
+msgid "Realm URL"
+msgstr "Realm URL"
+
+msgid "Realm STUN"
+msgstr "Realm STUN 伺服器"
+
+msgid "Reserved"
+msgstr "保留欄位（reserved）"
+
+msgid "STRING"
+msgstr "字串"
+
+msgid "native"
+msgstr "原生（native）"
+
+msgid "TLS Record Fragment"
+msgstr "TLS 記錄分片"
+
+msgid "TLS TCP Fragment"
+msgstr "TLS TCP 分片"
+
+msgid "acceptProxyProtocol"
+msgstr "接收 PROXY protocol"
+
+msgid "Fallback"
+msgstr "回落"
+
+msgid "format: dest,path,xver"
+msgstr "格式：dest,path,xver"

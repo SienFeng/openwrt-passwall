@@ -788,5 +788,55 @@ do
 	eq("  检查到的原因数量", count, 11)
 end
 
+-- 界面文字都有译文
+do
+	-- LuCI 自带词库已翻译的文字，以及各语言写法相同的名称
+	local known = {}
+	for text in ([[
+		-- Please choose --|-- custom --|Collecting data...|DNS|Delete|Disable|Edit|Enable|MTU|Network|OK|Port|Save|Save & Apply|Source|Status|Username|none
+		ALPN|BASE64|BBR|BBRv2|CUBIC|Clang.CN|Clang.CN.IPv6|ECH|GeoIP|HTTP|HTTPS|Hysteria2|ID|IP|IP CIDR|IPSet|MAC|ML-DSA-65|New Reno|QUIC|QUIC TLS ALPN|REALITY
+		Shadowsocks|Shadowsocks Rust|ShadowsocksR|Socks|TCP Brutal|TLS|Trojan|UDP|URLTest|VLESS|Vmess|WireGuard|uTLS
+	]]):gmatch("[^|\n\t]+") do known[text] = true end
+	local bad, count = {}, 0
+	local function check_text(path, text)
+		text = text:gsub("\1", '"'):gsub("\\n", "\n"):gsub("\\(.)", "%1"):gsub("%s+", " "):match("^ ?(.-) ?$")
+		count = count + 1
+		-- 规则来源写成“作者/仓库”，不用翻译
+		if text:find("%a") and not known[text] and not translated["zh-cn"][text] and not text:find("^[%w_.-]+/[%w_./-]+$") then bad[#bad + 1] = path .. "：" .. text end
+	end
+	local function check_lua(path, code)
+		code = ("\n" .. code):gsub("%-%-%[%[.-%]%]", ""):gsub("\n%s*%-%-[^\n]*", "\n"):gsub('\\"', "\1")
+		for pos in code:gmatch("%f[%w_]translatef?%s*()%(") do
+			-- 只看第一个参数；用 .. 拼出来的文字在下面单独检查
+			local argument, from = code:match("^%b()", pos), 1
+			for first, _, text, last in argument:gmatch("()([\"'])(.-)%2()") do
+				local before = argument:sub(from, first - 1)
+				if before:find(",", 1, true) then break end
+				if not before:find("%.%.%s*$") and not before:find("==%s*$") and not argument:find("^%s*%.%.", last) then check_text(path, text) end
+				from = last
+			end
+		end
+	end
+	local list = io.popen("find luci-app-passwall/luasrc luci-app-passwall/root -type f '(' -name '*.lua' -o -name '*.htm' ')'")
+	for path in list:lines() do
+		local file = assert(io.open(path))
+		local text = file:read("*a")
+		file:close()
+		if path:find("%.lua$") then
+			check_lua(path, text)
+		else
+			for code in text:gmatch("<%%%-?(.-)%-?%%>") do
+				if code:sub(1, 1) == ":" then check_text(path, code:sub(2)) elseif code:sub(1, 1) ~= "#" then check_lua(path, code) end
+			end
+		end
+	end
+	list:close()
+	for _, action in ipairs({ "stop", "start", "restart" }) do
+		for _, text in ipairs({ " automatically mode", " Time", " Interval(Hour)" }) do check_text("other.lua", action .. text) end
+	end
+	eq("界面文字的译文", table.concat(bad, "\n"), "")
+	eq("  检查到的文字数量", count > 1500, true)
+end
+
 print(("ui_test: %d 项，失败 %d"):format(total, failed))
 os.exit(failed == 0 and 0 or 1)
