@@ -93,7 +93,7 @@ printf '#!/bin/sh\n! ( : >&9 ) 2>/dev/null || echo lua >> "%s/inherited"\n[ ! -e
 # 备份按秒命名，每次安装给出不同的时间，结果不依赖运行快慢
 printf '#!/bin/sh\necho x >> "%s/ticks"\nprintf "203001010000%%02d\\n" "$(wc -l < "%s/ticks")"\n' "$T" "$T" > "$T/bin/date"
 # 结果文件由脚本延时删除，测试只看写入的内容
-printf '#!/bin/sh\ncase "$*" in "-f %s/status") ;; *) exec /bin/rm "$@" ;; esac\n' "$T" > "$T/bin/rm"
+printf '#!/bin/sh\ncase "$*" in "-f %s/status" | "-f %s/status2") ;; *) exec /bin/rm "$@" ;; esac\n' "$T" "$T" > "$T/bin/rm"
 chmod +x "$T/bin/"*
 sed "s#^ROOT=.*#ROOT=\"$T\"#; s#/tmp/luci-indexcache#$T/tmp/luci-indexcache#g; s#\"/tmp/etc/#\"$T/tmp/etc/#g" "$SRC" > "$T/run.sh"
 # 用法：run <包管理器> [安装包版本] [是否强制]。已装 101，页面选定的版本始终是安装包应有的版本；languages 是一起下载的语言包
