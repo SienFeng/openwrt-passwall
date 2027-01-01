@@ -1124,6 +1124,14 @@ need_shunt_rules() {
 	return 1
 }
 
+# 单独的 DNS 进程分配的假地址，运行节点的进程不认识。页面不允许这样保存（Socks 服务除外），从节点列表切换主节点时会留下原来的设置
+can_use_fakedns() {
+	[ "$(config_n_get @global[0] remote_fakedns 0)" = "1" ] || return 1
+	[ "$(config_get_type "$NODE")" = "socks" ] && return 0
+	log_i18n 2 "Node must be '%s' type to use FakeDNS." "$1"
+	return 1
+}
+
 start_dns() {
 	log_i18n 0 "DNS resolution:"
 
@@ -1212,8 +1220,7 @@ start_dns() {
 			_args="${_args} direct_dns_query_strategy=${DIRECT_DNS_QUERY_STRATEGY}"
 			_args="${_args} remote_dns_query_strategy=${REMOTE_DNS_QUERY_STRATEGY}"
 			DNSMASQ_FILTER_PROXY_IPV6=0
-			local remote_fakedns=$(config_n_get @global[0] remote_fakedns 0)
-			[ "${remote_fakedns}" = "1" ] && {
+			can_use_fakedns "Sing-Box" && {
 				REMOTE_FAKEDNS=1
 				_args="${_args} remote_fakedns=1"
 				USE_FAKEDNS=1
@@ -1254,8 +1261,7 @@ start_dns() {
 			_args="${_args} direct_dns_query_strategy=${DIRECT_DNS_QUERY_STRATEGY}"
 			_args="${_args} remote_dns_query_strategy=${REMOTE_DNS_QUERY_STRATEGY}"
 			DNSMASQ_FILTER_PROXY_IPV6=0
-			local remote_fakedns=$(config_n_get @global[0] remote_fakedns 0)
-			[ "${remote_fakedns}" = "1" ] && {
+			can_use_fakedns "Xray" && {
 				REMOTE_FAKEDNS=1
 				_args="${_args} remote_fakedns=1"
 				USE_FAKEDNS=1

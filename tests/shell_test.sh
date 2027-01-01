@@ -94,7 +94,19 @@ for n in xray:x:fx sing-box:b:fs; do
 	check "全局的 FakeDNS 选项：$DNS_MODE 节点" "1 写日志" "$(fake ${n%:*})"
 	check "  分流节点" "0end" "$(fake ${n#*:})end"
 done
+# 主节点由别的程序运行时，DNS 由单独的进程负责，它分配的假地址运行节点的进程不认识。页面不允许这样保存，从节点列表切换主节点时会留下原来的设置
+{ fn app.sh can_use_fakedns; fn app.sh start_dns; } > "$T/dns.sh"
+separate() (
+	. "$T/dns.sh"; uci() { :; }; : > "$T/out"
+	NODE=$1 DNS_MODE=$2 NO_PLUGIN_DNS= DNS_SHUNT=none DNS_REDIRECT=1 NEXT_DNS_LISTEN_PORT=15353 REMOTE_DNS=192.0.2.53#53 APP_PATH=$T
+	start_dns > /dev/null 2>&1
+	echo "$(grep -c "^$DNS_MODE .*dns_listen_port=15353" "$T/out") $(grep -c "^$DNS_MODE .*remote_fakedns=1" "$T/out") $(grep -c "^LOG .*type to use FakeDNS" "$T/out")"
+)
+for n in w x h; do check "单独的 DNS 进程不用 FakeDNS：$n" "1 0 1" "$(separate $n sing-box)"; done
+check "  Xray" "1 0 1" "$(separate b xray)"
+check "  Socks 服务照旧" "1 1 0" "$(separate svc xray)"
 global_remote_fakedns=
+check "  没有开启时不提示" "1 0 0" "$(separate x sing-box)"
 # Socks 服务的节点丢失：不启动，日志说明原因
 CONFIG=passwall SOCKS_ENABLED=1 APP_PATH=$T svc_enabled=1 svc_node=lost svc_node_lost=$global_node_lost
 uci() {
