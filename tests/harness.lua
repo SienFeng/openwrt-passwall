@@ -53,16 +53,21 @@ function cursor:foreach(_, stype, fn)
 	table.sort(ids)
 	for _, id in ipairs(ids) do if fn(deep(db[id])) == false then return end end
 end
+-- 与真实的 uci 一样返回是否成功：删除不存在的选项时返回 false，把它当作 foreach 回调的返回值会让遍历提前结束
 function cursor:set(_, id, opt, v)
 	if v then
-		if db[id] then db[id][opt] = deep(v) end
+		if not db[id] then return false end
+		db[id][opt] = deep(v)
 	else
 		db[id] = { [".name"] = id, [".type"] = opt }
 	end
+	return true
 end
 cursor.set_list = cursor.set
 function cursor:delete(_, id, opt)
-	if not opt then db[id] = nil elseif db[id] then db[id][opt] = nil end
+	if not db[id] or opt and db[id][opt] == nil then return false end
+	if opt then db[id][opt] = nil else db[id] = nil end
+	return true
 end
 function cursor:section(_, stype, id, values)
 	db[id] = deep(values)

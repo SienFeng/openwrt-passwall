@@ -177,6 +177,8 @@ local renamed, holders = {}, {}
 local server_changed = false
 -- 删除节点之前各组的备注，用来判断重新订阅到的是不是同一个节点
 local group_names = api.get_group_names()
+-- 链路中的各跳。其中的 Socks 服务、分流和分组所用的节点也在链路上，只能换成能确定是同一个的节点
+local hops = api.get_hops()
 
 -- 获取各项动态配置的当前服务器，可以用 get 和 set， get必须要获取到节点表
 local CONFIG = {}
@@ -187,8 +189,9 @@ do
 		return record and record.add_mode == "2" and record or nil
 	end
 
-	-- keep：前置节点、落地节点、设了前置的目标节点，以及原来带有链式设置、已经丢失的节点。
-	-- 找不到替代时保留引用，由生成配置时阻断，避免流量直连、链路悄悄变短或换成别的节点
+	-- keep：前置节点、落地节点、设了前置的目标节点、链路中的 Socks 服务和分流所用的节点，以及原来带有链式设置、已经丢失的节点。
+	-- 找不到替代时保留引用，由生成配置时阻断，避免流量直连、链路悄悄变短或换成别的节点。
+	-- is_hop：链路中的分组的成员、后备，以及 Socks 服务自动切换的后备，找不到时移除
 	local function save_lost_node(config, id, option, set)
 		api.save_lost_node(id, option, config.currentNode, set or uci_set, group_names)
 		log(1, api.i18n.translatef("[%s] The original node no longer exists. The setting is kept and chains using it are blocked. It is restored automatically once a subscription contains the original node again, or you can select another node.", config.remarks))
@@ -239,7 +242,7 @@ do
 				id = id,
 				remarks = api.i18n.translatef("Socks node list [%s]", i),
 				currentNode = node_id and uci_get(node_id) or lost_node,
-				keep = lost_node ~= nil,
+				keep = lost_node ~= nil or hops[id],
 				lost = function(o)
 					save_lost_node(o, id, option)
 				end,
@@ -263,6 +266,7 @@ do
 						if currentNode[".type"] == "nodes" then
 							currentNodes[#currentNodes + 1] = {
 								log = true,
+								is_hop = hops[id],
 								remarks = flag .. "[" .. k .. "]",
 								currentNode = currentNode,
 								set = function(o, server)
@@ -417,7 +421,7 @@ do
 							log = false,
 							currentNode = section,
 							remarks = api.i18n.translatef("Shunt [%s] node", e.remarks),
-							keep = e[".name"]:find("_proxy_tag$") ~= nil or has_front ~= nil or lost_node ~= nil,
+							keep = e[".name"]:find("_proxy_tag$") ~= nil or has_front ~= nil or lost_node ~= nil or hops[node_id],
 							-- 作前置时只用到它自己的前置；目标设了规则级前置时只用到它自己的落地
 							chain_check = is_front and api.chain.front_id or has_front and api.has_landing or api.is_chained,
 							lost = function(o)
@@ -440,6 +444,7 @@ do
 				for k, b_node_id in pairs(node.balancing_node) do
 					currentNodes[#currentNodes + 1] = {
 						log = true,
+						is_hop = hops[node_id],
 						node = b_node_id,
 						currentNode = (function()
 							local section = uci_get(b_node_id) or {}
@@ -477,6 +482,7 @@ do
 					CONFIG[#CONFIG + 1] = {
 						log = true,
 						id = node_id,
+						is_hop = hops[node_id],
 						remarks = api.i18n.translatef("Xray Load Balancing node [%s] backup node", node_id),
 						currentNode = section,
 						set = function(o, server)
@@ -497,6 +503,7 @@ do
 				for k, u_node_id in pairs(node.urltest_node) do
 					currentNodes[#currentNodes + 1] = {
 						log = true,
+						is_hop = hops[node_id],
 						node = u_node_id,
 						currentNode = (function()
 							local section = uci_get(u_node_id) or {}
@@ -2211,7 +2218,7 @@ local function select_node(nodes, config, parentConfig)
 		if parentConfig and not parentConfig.usedNodes then parentConfig.usedNodes = {} end
 		local usedNodes = parentConfig and parentConfig.usedNodes or config.usedNodes
 		local all_nodes, check = nodes, need_chain(config)
-		local strict = config.keep or check
+		local strict = config.keep or config.is_hop or check
 		local old_id = config.currentNode[".name"]
 		local current_id = not (strict and unsure[old_id]) and renamed[old_id] or old_id or config.currentNode.Socks
 		-- 已用于替换其他旧节点的候选节点，不再参与本列表的匹配。
@@ -2276,8 +2283,9 @@ local function select_node(nodes, config, parentConfig)
 				server = best[".name"]
 			end
 		end
-		if check and not server and not config.lost then
-			log(log_level, api.i18n.translatef("[%s] The original node used chained proxies and no node with the same settings was found. Removed.", config.remarks))
+		if not server and not config.lost and (check or config.is_hop) then
+			log(log_level, check and api.i18n.translatef("[%s] The original node used chained proxies and no node with the same settings was found. Removed.", config.remarks)
+				or api.i18n.translatef("[%s] The original node is part of a proxy chain and the same node was not found. Removed.", config.remarks))
 			if config.delete and not usedNodes then config.delete(config) end
 		elseif not parentConfig and not usedNodes then
 			if not server and strict then

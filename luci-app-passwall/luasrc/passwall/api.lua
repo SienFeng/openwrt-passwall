@@ -2366,6 +2366,7 @@ local LOST_KEYS = { ".name", ".type", "add_mode", "type", "remarks", "address", 
 function get_lost_record(node, group_names)
 	local record = { digest = node.digest, names = node.names, twins = node.twins }
 	for _, key in ipairs(LOST_KEYS) do record[key] = node[key] end
+	if node[".type"] == "socks" and not node.is_record then record.remarks = i18n.translate("Socks Config") .. " [" .. tostring(node.port) .. "]" end
 	if node.type and not node.is_record then record.digest = get_node_digest(node) end
 	local group = node.type and group_names and group_names[(node.group or ""):lower()]
 	if group then
@@ -2395,6 +2396,19 @@ function save_lost_node(id, option, node, set, group_names)
 	(set or uci_set_c)(id, option .. "_lost", jsonc.stringify(get_lost_record(node, group_names)))
 end
 
+-- 节点在页面上删除之前调用，记下服务端选用的出口节点。服务端在另一个配置文件里，有改动时在这里保存。is_deleted(id)：节点是否要删除
+function save_lost_outbounds(is_deleted, group_names)
+	local changed = false
+	uci_foreach_s("server", function(s)
+		local node = is_deleted(s.outbound_node) and get_chain_section(s.outbound_node)
+		if node then
+			save_lost_node(s[".name"], "outbound_node", node, uci_set_s, group_names)
+			changed = true
+		end
+	end)
+	if changed then uci_save_s(true) end
+end
+
 -- 返回 option 引用的已删除节点的记录；引用后来改过时，旧记录不再适用
 function get_lost_node(section, option)
 	local record = section[option .. "_lost"] and jsonc.parse(section[option .. "_lost"])
@@ -2406,6 +2420,13 @@ end
 -- 订阅组改名时，节点的分组、按组批量添加的设置和已删除节点的记录跟着改名
 function rename_group(map, old, new)
 	old = old:lower()
+	-- 记录属于这个组时，返回改名后的记录
+	local function rename_record(value)
+		local record = value and jsonc.parse(value)
+		if type(record) ~= "table" or (record.group or ""):lower() ~= old then return nil end
+		record.group = new
+		return jsonc.stringify(record)
+	end
 	for _, section_type in ipairs({ "global", "socks", "acl_rule", "subscribe_list", "nodes" }) do
 		map:foreach(section_type, function(s)
 			local id = s[".name"]
@@ -2416,15 +2437,17 @@ function rename_group(map, old, new)
 					for g in value:gmatch("%S+") do groups[#groups + 1] = UrlDecode(g):lower() == old and UrlEncode(new) or g end
 					map:set(id, option, table.concat(groups, " "))
 				elseif option:find("_lost$") then
-					local record = jsonc.parse(value)
-					if record and (record.group or ""):lower() == old then
-						record.group = new
-						map:set(id, option, jsonc.stringify(record))
-					end
+					local record = rename_record(value)
+					if record then map:set(id, option, record) end
 				end
 			end
 		end)
 	end
+	-- 服务端的记录在另一个配置文件里，有改动时随本页一起保存
+	local records = {}
+	uci_foreach_s("server", function(s) records[s[".name"]] = rename_record(s.outbound_node_lost) end)
+	if next(records) then map:chain(s_config) end
+	for id, record in pairs(records) do map.uci:set(s_config, id, "outbound_node_lost", record) end
 end
 
 -- 引用的节点已不存在时在选项里补上它：页面才能如实显示，保存其他设置时也不会被清掉或拒绝保存。补上时返回它的 id
@@ -2501,6 +2524,35 @@ local function get_alternatives(section, get_batch)
 	return ids
 end
 
+-- 链路中的各跳：用作前置、落地的，接有落地节点的分组，以及流量经过它们时会用到的。返回以 id 为键的集合。
+-- 其中的 Socks 服务和分组所用的节点不见时，不能照平时换成别的节点，否则链路会经过用户没有选择的节点
+function get_hops()
+	local hops, ids = {}, {}
+	local function add(id)
+		if id and id ~= "" and not hops[id] then hops[id], ids[#ids + 1] = true, id end
+	end
+	uci_foreach_c("nodes", function(s)
+		if s.protocol == "_shunt" then
+			local options = get_shunt_rules(s)
+			options[#options + 1] = "default_node"
+			for _, option in ipairs(options) do add(get_rule_front(s, option)) end
+		else
+			add(chain.front_id(s))
+			if has_landing(s) and (s.protocol or ""):find("^_") then add(s[".name"]) end
+		end
+	end)
+	uci_foreach_c("subscribe_list", function(s)
+		if s.chain_proxy == "1" then add(s.preproxy_node) end
+	end)
+	-- 按组批量添加的都是普通节点，不必查找
+	local function alternatives(section) return get_alternatives(section, function() return {} end) end
+	for _, id in ipairs(ids) do
+		local s = get_chain_section(id)
+		for _, next_id in ipairs(s and chain.next_ids(s, alternatives) or {}) do add(next_id) end
+	end
+	return hops
+end
+
 -- 删除 selected（以 id 为键的集合）中的节点后，列出链路会因此缺少一跳而被阻断的设置，供删除前提示；原来就被阻断的不算。
 -- 从被删的节点出发，沿前置、落地、分组成员和 Socks 服务反过来一轮轮查找，直到没有新的结果
 function get_blocked_by(selected)
@@ -2521,8 +2573,16 @@ function get_blocked_by(selected)
 	local as_hop, as_target = {}, {}
 	local function is_hop_lost(id) return selected[id] or as_hop[id] end
 	local function is_landing_lost(id) return sections[id] and has_landing(sections[id]) and selected[sections[id].to_node] end
-	-- 没有链式设置的目标被删除后不会阻断，照官方行为换成别的节点或不再设置
-	local function is_target_lost(id) return as_target[id] or selected[id] and sections[id] and is_chained(sections[id]) end
+	-- owner_id：使用目标的 Socks 服务或分流节点。没有用到链式设置的目标被删除后不会阻断，照官方行为换成别的节点或不再设置；
+	-- owner_id 是链路中的一跳时例外
+	local hops, chained = get_hops(), {}
+	local function is_target_lost(id, owner_id)
+		if as_target[id] then return true end
+		if not selected[id] or not sections[id] then return false end
+		if hops[owner_id] then return true end
+		if chained[id] == nil then chained[id] = is_chain_used({ node = id }) end
+		return chained[id]
+	end
 	-- 直连后备只在分组单独使用时有效
 	local function is_all_lost(id, is_hop)
 		local lost = false
@@ -2543,7 +2603,7 @@ function get_blocked_by(selected)
 		for _, id in ipairs(ids) do
 			local s = sections[id]
 			if s[".type"] == "socks" then
-				local lost = is_target_lost(s.node) and (#alternatives[id] == 0 or is_all_lost(id))
+				local lost = is_target_lost(s.node, id) and (#alternatives[id] == 0 or is_all_lost(id))
 				mark(as_hop, id, lost)
 				mark(as_target, id, lost)
 			elseif not selected[id] and s.protocol ~= "_shunt" then
@@ -2576,7 +2636,7 @@ function get_blocked_by(selected)
 			for _, option in ipairs(options) do
 				local target_id, front_id = s[option], get_rule_front(s, option)
 				-- 规则级前置替换目标自己的前置，目标被删除时也会阻断
-				local lost = not front_id and is_target_lost(target_id) or front_id and (is_hop_lost(front_id) or selected[target_id] or is_landing_lost(target_id))
+				local lost = not front_id and is_target_lost(target_id, id) or front_id and (is_hop_lost(front_id) or selected[target_id] or is_landing_lost(target_id))
 				if lost and not get_rule_blocked(s, option) then
 					names[#names + 1] = i18n.translate("Shunt Rule") .. " [" .. (s.remarks or id) .. "]: " .. (option == "default_node" and i18n.translate("Default") or uci_get_c(option, "remarks") or option)
 				end
@@ -2590,8 +2650,9 @@ function get_blocked_by(selected)
 end
 
 -- 透明代理（主节点和启用的访问控制）用到的节点里，是否有前置、落地，或已丢失的链式节点。
--- 用到时，重启期间和启动失败时都要阻断原来走代理的流量，不能直连
-function is_chain_used()
+-- 用到时，重启期间和启动失败时都要阻断原来走代理的流量，不能直连。
+-- only：只看这一处设置（主节点、访问控制或 Socks 服务），不论是否启用
+function is_chain_used(only)
 	local ids, seen, lost = {}, {}, false
 	local function add(id)
 		if id and id ~= "" and not seen[id] then seen[id], ids[#ids + 1] = true, id end
@@ -2606,11 +2667,15 @@ function is_chain_used()
 		end)
 	end
 
-	if uci_get_c("@global[0]", "enabled") == "1" then use(uci_get_c("@global[0]")) end
-	if uci_get_c("@global[0]", "acl_enable") == "1" then
-		uci_foreach_c("acl_rule", function(s)
-			if s.enabled == "1" and s.use_global_config ~= "1" then use(s) end
-		end)
+	if only then
+		use(only)
+	else
+		if uci_get_c("@global[0]", "enabled") == "1" then use(uci_get_c("@global[0]")) end
+		if uci_get_c("@global[0]", "acl_enable") == "1" then
+			uci_foreach_c("acl_rule", function(s)
+				if s.enabled == "1" and s.use_global_config ~= "1" then use(s) end
+			end)
+		end
 	end
 	for _, id in ipairs(ids) do
 		local s = get_chain_section(id)

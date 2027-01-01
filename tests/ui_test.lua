@@ -343,7 +343,7 @@ do
 	list({ g = G({ "p" }, nil, { chain_proxy = "2", to_node = "a" }), c = F("c", "g") }, "a", "组", "分组自己的落地节点")
 	list({ g = G(nil), c = F("c", "g") }, "a", "", "原来就没有成员的分组不算")
 	list({ b = F("b", "a"), K1 = socks("1081", { node = "b" }), K2 = socks("1082", { node = "a" }), K3 = socks("1083", { node = "b", enable_autoswitch = "1", autoswitch_backup_node = { "p" } }), K4 = socks("1084", { node = "b", enable_autoswitch = "1", autoswitch_backup_node = { "a" } }),
-		c = F("c", "K1"), d = F("d", "K2"), e = F("e", "K3"), f = F("f", "K4") }, "a", "Socks Config [1081],Socks Config [1084],b,c,f", "Socks 服务")
+		K5 = socks("1085", { node = "a" }), c = F("c", "K1"), d = F("d", "K2"), e = F("e", "K3"), f = F("f", "K4") }, "a", "Socks Config [1081],Socks Config [1082],Socks Config [1084],b,c,d,f", "Socks 服务，用作前置的不能换成别的节点")
 	-- 其他用到节点的地方
 	list({ ["@global[0]"] = { [".type"] = "global", node = "b" }, b = F("b", "a"), A1 = { [".type"] = "acl_rule", enabled = "1", remarks = "电视", node = "b" }, A2 = { [".type"] = "acl_rule", enabled = "1", remarks = "手机", node = "b", use_global_config = "1" },
 		g1 = { [".type"] = "subscribe_list", remark = "机场1", chain_proxy = "1", preproxy_node = "b" }, g2 = { [".type"] = "subscribe_list", remark = "机场2", chain_proxy = "2", to_node = "a" }, g3 = { [".type"] = "subscribe_list", remark = "机场3", preproxy_node = "a" },

@@ -97,7 +97,7 @@ local function part(text, from, to) local a = assert(text:find(from, 1, true)); 
 local script = part(src, "local nodes_table = {}", "-- 取机场信息") .. part(src, "local function save_server()", "-- 账户信息只在实际变化时写回")
 	.. part(src, "local function match_nodes", "\nlocal function parse_link") .. "\nreturn truncate_nodes, update_node, save_server"
 f = assert(io.open("luci-app-passwall/luasrc/controller/passwall.lua"))
-local controller = part(f:read("*a"), "function delete_select_nodes()", "\nfunction get_node()")
+local controller = part(f:read("*a"), "function clear_all_nodes()", "\nfunction get_node()")
 f:close()
 local function run(code, extra)
 	H.logs = {}
@@ -115,7 +115,12 @@ local function update(remark, ...)
 	update_node(0)
 	save_server()
 end
-local function delete(ids) run(controller .. "\ndelete_select_nodes()", { http = { formvalue = function(k) return k == "ids" and ids or nil end } }) end
+-- 执行控制器里真实的接口；get：不是带有 token 的 POST 请求
+local function request(call, ids, get)
+	run(controller .. "\n" .. call, { http = { formvalue = function(k) return k == "ids" and ids or nil end }, luci = { dispatcher = { test_post_security = function() return not get end } } })
+end
+local function delete(ids, get) request("delete_select_nodes()", ids, get) end
+local function clear_all(get) request("clear_all_nodes()", nil, get) end
 
 local function manual(name, extra)
 	local n = { type = "Xray", protocol = "vmess", uuid = "11111111-1111-1111-1111-111111111111", security = "auto", transport = "raw", remarks = name, address = name .. ".example.com", port = "443" }
@@ -354,6 +359,95 @@ do
 	start(); server("只剩另一核心的节点", function() update("g", manual("t", { type = "sing-box", group = "g", add_mode = "2" })) end, "(t) 阻断")
 	start("a"); server("手动添加的节点", function() update("g", sub("t")) end, "a", "不变")
 	start("_socks"); server("自定义出口", function() update("g", sub("t")) end, "(_socks)", "不变")
+end
+
+-- 清空所有节点、批量删除节点只接受带有 token 的 POST 请求
+for name, call in pairs({ ["清空所有节点"] = function() clear_all(true) end, ["批量删除"] = function() delete("t,a", true) end }) do
+	world(); local before = H.encode(H.dump()); call(); eq(name .. "：拒绝其他请求", H.encode(H.dump()), before)
+end
+
+-- 清空所有节点：经过前置或落地的主节点和访问控制保留引用并阻断，包括经分流、分组和 Socks 服务间接用到的；其他的照官方行为清除
+do
+	local GROUP = { [".type"] = "subscribe_list", remark = "g", chain_proxy = "1", preproxy_node = "p" }
+	local X = { type = "Xray", protocol = "_shunt", remarks = "X", default_node = "a", R1 = "a", R1_proxy_tag = "p" }
+	local function heads() return label(api.uci_get_c("@global[0]", "node")) .. " " .. label(api.uci_get_c("C", "node")) end
+	for name, chain in pairs({ ["前置"] = { chain_proxy = "1", preproxy_node = "p" }, ["落地"] = { chain_proxy = "2", to_node = "p" } }) do
+		world(chain, { B = { [".type"] = "acl_rule", enabled = "1" } }); clear_all()
+		eq("清空所有节点，原来有" .. name, heads(), "(t) (t)")
+		eq("  记下名称", (api.get_lost_node(api.uci_get_c("C"), "node") or {}).remarks .. (api.get_lost_node(api.uci_get_c("@global[0]"), "node") or {}).remarks, "tt")
+		eq("  开关关闭，节点、Socks 服务和负载均衡都已清空", tostring(api.uci_get_c("@global[0]", "enabled")) .. tostring(api.uci_get_c("K")) .. tostring(api.uci_get_c("H")) .. tostring(api.uci_get_c("a")) .. tostring(api.uci_get_c("s")), "0nilnilnilnil")
+		clear_all(); eq("  再清空一次仍然保留", heads() .. (api.get_lost_node(api.uci_get_c("C"), "node") or {}).remarks, "(t) (t)t")
+		update("g", sub("t")); eq("  重新订阅后没有原来的" .. name .. "，继续阻断", heads(), "(t) (t)")
+	end
+	world(nil, { g = GROUP }); update("g", sub("t")); local id = api.uci_get_c("C", "node"); clear_all(); eq("清空所有节点，订阅组设了前置", heads(), ("(%s) (%s)"):format(id, id))
+	update("g", sub("t")); eq("  重新订阅后找回，前置已删除", heads(), "t<(p) t<(p)")
+	world(); clear_all(); eq("清空所有节点，没有链式设置", heads(), "- -")
+	for name, case in pairs({ ["分流节点"] = { "X", { X = X } }, ["负载均衡节点"] = { "G", { t = manual("t", { chain_proxy = "1", preproxy_node = "p" }) } }, ["Socks 服务"] = { "K", { t = manual("t", { chain_proxy = "1", preproxy_node = "p" }) } } }) do
+		local target, extra = case[1], case[2]
+		extra.C = { [".type"] = "acl_rule", enabled = "1", node = target }; extra["@global[0]"] = { [".type"] = "global", node = target }
+		world(nil, extra); clear_all(); eq("清空所有节点，经" .. name .. "用到链式", heads(), ("(%s) (%s)"):format(target, target))
+		if target ~= "K" then
+			world(nil, extra); eq("  删除前提示", table.concat(api.get_blocked_by({ [target] = true }), ","):match("^[^,]*,[^,]*"), "代理节点,访问控制: C")
+			delete(target); eq("  界面删除" .. name, heads(), ("(%s) (%s)"):format(target, target))
+		end
+	end
+	for _, target in ipairs({ "s", "G", "K" }) do
+		world(nil, { C = { [".type"] = "acl_rule", node = target }, ["@global[0]"] = { [".type"] = "global", node = target } }); clear_all(); eq("清空所有节点，" .. target .. " 没有用到链式", heads(), "- -")
+	end
+	world(nil, { ["@global[0]"] = { [".type"] = "global", node = "s" } }); delete("s"); eq("删除没有用到链式的分流节点", label(api.uci_get_c("@global[0]", "node")), "-")
+	-- 分流节点和它间接用到的节点一起删除：不能因为分组和 Socks 服务的列表先改过，就当作没有用到
+	world({ chain_proxy = "1", preproxy_node = "p" }, { X = { type = "Xray", protocol = "_shunt", remarks = "X", default_node = "G", R1 = "K" }, G = { type = "Xray", protocol = "_balancing", remarks = "G", balancing_node = { "t", "a" } },
+		K = { [".type"] = "socks", enabled = "1", node = "a", port = "1081", enable_autoswitch = "1", autoswitch_backup_node = { "t" } }, ["@global[0]"] = { [".type"] = "global", node = "X" }, C = { [".type"] = "acl_rule", node = "X" } })
+	for _, target in ipairs({ "G", "K" }) do
+		api.uci_set_c("X", "default_node", target); local saved = H.dump(); delete("X,t"); eq("删除分流节点和它经 " .. target .. " 用到的节点", heads(), "(X) (X)"); H.load(saved)
+	end
+end
+
+-- 服务端的出口节点：界面删除和清空所有节点时也要记下，订阅组改名后仍能找回
+for name, lose in pairs({ ["界面删除"] = function() delete("t") end, ["清空所有节点"] = function() clear_all() end, ["清空订阅"] = function() clear("g") end }) do
+	local saved, chained; api.uci_save_s = function() saved = true end
+	world(nil, { V = { [".type"] = "server", type = "Xray", remarks = "V", outbound_node = "t" }, W = { [".type"] = "server", type = "Xray", remarks = "W" } }); lose()
+	eq("服务端的出口节点" .. name, label(api.uci_get_c("V", "outbound_node")) .. (api.get_lost_node(api.uci_get_c("V"), "outbound_node") or {}).remarks .. tostring(saved) .. tostring(api.uci_get_c("W", "outbound_node_lost")), "(t)ttruenil")
+	api.rename_group({ uci = api.uci, chain = function(_, config) chained = config end, foreach = function(_, t, fn) api.uci_foreach_c(t, fn) end, set = function(_, ...) return api.uci_set_c(...) end }, "G", "h")
+	eq("  改名时一起保存服务端的配置", chained, "passwall_server")
+	api.uci_set_c("g", "remark", "h"); update("h", manual("t", { group = "h", add_mode = "2" })); eq("  订阅组改名后找回", label(api.uci_get_c("V", "outbound_node")), "t")
+end
+
+-- Socks 服务或分组作链路的一跳时，它用到的节点也是链路的一部分：只跟随能确定的节点，找不到时服务保留引用并阻断，分组移除这个成员，都不换成别的
+do
+	local function near(name, port) return manual(name, { group = "g", add_mode = "2", address = "same.example.com", port = port }) end
+	local X = { type = "Xray", protocol = "_shunt", remarks = "X", default_node = "a", default_proxy_tag = "K2", R1 = "a", R1_proxy_tag = "G2" }
+	local function hops(extra)
+		local t = { m = false, n = false, t = near("t", "1001"), v = near("v", "1002"), K2 = { [".type"] = "socks", enabled = "1", node = "t", port = "1082", autoswitch_backup_node = { "a", "t" } }, G2 = { type = "Xray", protocol = "_balancing", remarks = "G2", balancing_node = { "a", "t" }, fallback_node = "t" } }
+		for k, v in pairs(extra) do t[k] = v end
+		world(nil, t)
+	end
+	local function parts() return ("%s/%s %s/%s"):format(label(api.uci_get_c("K2", "node")), label(api.uci_get_c("K2", "autoswitch_backup_node")), label(api.uci_get_c("G2", "balancing_node")), label(api.uci_get_c("G2", "fallback_node"))) end
+	local USES = { ["节点前置"] = { x = manual("x", { chain_proxy = "1", preproxy_node = "K2" }), y = manual("y", { chain_proxy = "1", preproxy_node = "G2" }) }, ["规则级前置"] = { X = X },
+		["订阅组前置"] = { g = { [".type"] = "subscribe_list", remark = "g", chain_proxy = "1", preproxy_node = "K2" }, y = manual("y", { chain_proxy = "1", preproxy_node = "G2" }) },
+		["经另一个分组"] = { G3 = { type = "Xray", protocol = "_balancing", remarks = "G3", balancing_node = { "K2", "a" }, fallback_node = "G2" }, y = manual("y", { chain_proxy = "1", preproxy_node = "G3" }) } }
+	for use, extra in pairs(USES) do
+		hops(extra); delete("t"); eq(use .. "：界面删除服务的节点", parts(), "(t)/{a} {a}/-")
+		eq("  重新订阅后恢复", (function() update("g", near("v", "1002"), near("t", "1001")); return label(api.uci_get_c("K2", "node")):sub(1, 1) end)(), "t")
+		hops(extra); clear("g"); eq(use .. "：清空订阅", parts(), "(t)/{a} {a}/-")
+		if use ~= "订阅组前置" then
+			hops(extra); update("g", near("v", "1002"), near("w", "1003")); eq(use .. "：更新后没有这个节点", parts(), "(t)/{a} {a}/-")
+			eq("  写日志", has_log("【Socks 节点列表 [2]】原节点已不存在") and has_log("是链路中的一跳"), true)
+			update("g", near("v", "1002"), near("t", "1009")); eq("  之后又有原节点", label(api.uci_get_c("K2", "node")), "t")
+			hops(extra); update("g", near("v", "1002"), near("t", "1009")); eq(use .. "：换了端口仍跟随", parts(), "t/{a,t} {a,t}/t")
+		end
+		hops(extra); eq(use .. "：删除前提示", table.concat(api.get_blocked_by({ t = true }), ","):find("Socks 配置 [1082]", 1, true) ~= nil, true)
+	end
+	-- 后面接有落地节点的分组
+	hops({ G2 = { type = "Xray", protocol = "_balancing", remarks = "G2", balancing_node = { "a", "t" }, fallback_node = "t", chain_proxy = "2", to_node = "p" } })
+	update("g", near("v", "1002")); eq("接有落地节点的分组", label(api.uci_get_c("G2", "balancing_node")) .. "/" .. label(api.uci_get_c("G2", "fallback_node")), "{a}/-")
+	-- 服务所用的分流节点
+	hops({ K2 = { [".type"] = "socks", enabled = "1", node = "s", port = "1082" }, x = USES["节点前置"].x }); update("g", near("v", "1002"))
+	eq("服务使用分流节点", label(api.uci_get_c("s", "default_node")) .. " " .. label(api.uci_get_c("s", "R1")), "(t) (t)")
+	-- 没有用在链路里的照官方行为
+	hops({}); update("g", near("v", "1002")); eq("没有用在链路里：更新", parts(), "v/{a,v} {a,v}/v")
+	hops({}); delete("t"); eq("没有用在链路里：界面删除", parts(), "a/{a} {a}/-")
+	hops({}); eq("  删除前没有提示", table.concat(api.get_blocked_by({ t = true }), ","), "")
 end
 
 -- 订阅组设置的前置或落地节点失效：保留引用写给节点，由生成配置时阻断

@@ -3182,3 +3182,6 @@ msgstr "訂閱 [%s] 不存在，已略過。"
 
 msgid "The changes have been undone."
 msgstr "本次的變更已全部復原。"
+
+msgid "[%s] The original node is part of a proxy chain and the same node was not found. Removed."
+msgstr "【%s】原節點是鏈路中的一跳，沒有找到同一個節點，已移除。"
