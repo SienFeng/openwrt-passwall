@@ -180,9 +180,9 @@ function H.gen(core, node, extra)
 	return last, json
 end
 
-function H.run(name, var)
+function H.run(name, var, func)
 	last = nil
-	require("luci.passwall." .. name).gen_config(var)
+	require("luci.passwall." .. name)[func or "gen_config"](var)
 	return last
 end
 

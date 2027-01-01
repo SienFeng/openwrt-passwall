@@ -1854,6 +1854,27 @@ eq("Hysteria2 服务端沿用旧版本的密码", hy2_auth({ hysteria2_auth_pass
 eq("  选择了用户时不再使用", hy2_auth({ hysteria2_auth_password = "old", users = { "u1" } }), H.encode({ type = "userpass", userpass = { me = person.password } }))
 eq("  都没有时不变", hy2_auth({}), '"没有"')
 
+-- 把 Socks 节点转成本地的 Socks、HTTP 入口。只装了 Xray 时，Socks 节点的 Socks 服务和 SSR、NaiveProxy 的 HTTP 端口都靠它。
+-- 已移除的写法核心会拒绝，导出后由真实核心检查
+for _, c in ipairs({ "xray", "sing-box" }) do
+	for name, user in pairs({ ["有用户名"] = "u", ["没有用户名"] = "" }) do
+		H.load({})
+		local conf = H.run("util_" .. c, { local_socks_address = "127.0.0.1", local_socks_port = "1070", local_http_address = "127.0.0.1", local_http_port = "1071",
+			server_proto = "socks", server_address = host("a"), server_port = "1080", server_username = user, server_password = user }, "gen_proto_config")
+		if dump_dir then
+			dumped = dumped + 1
+			local f = assert(io.open(("%s/%s-%02d.json"):format(dump_dir, c, dumped), "w"))
+			f:write(H.encode(conf))
+			f:close()
+		end
+		local out = conf.outbounds[1]
+		local server = out.settings or out
+		eq(c .. " 协议转换，" .. name .. "：两个入口", #conf.inbounds, 2)
+		eq("  连接上游", ("%s:%s"):format(server.address or server.server or "没有", server.port or server.server_port or "没有"), host("a") .. ":1080")
+		eq("  带上用户名", server.user or server.username or "", user)
+	end
+end
+
 -- SS 插件由核心执行一个脚本来启动。插件名可能来自订阅，只能作为命令名，不能带入其他命令
 do
 	local dir = os.tmpname()
