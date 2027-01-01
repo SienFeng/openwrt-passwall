@@ -107,15 +107,21 @@ const CASES = [
 	["VMess 用 - 和 _ 代替 + 和 /", "vmess://" + vmess({ ps: "a>>>???" }).slice(8).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""), { remarks: "a>>>???", xray_uuid: "uuid" }],
 	["Hysteria2 用户名和密码", "hysteria2://user:pass@example.com:443?obfs=salamander&obfs-password=a=b#h1", { singbox_protocol: "hysteria2", singbox_hysteria2_auth_password: "user:pass", singbox_hysteria2_obfs_password: "a=b" }],
 	["AnyTLS 密码要解码", "anytls://p%40ss%3D@example.com:443#a1", { singbox_protocol: "anytls", singbox_password: "p@ss=" }],
+	["VMess 另一种格式，没有伪装", `vmess://${base64(`auto:${ID}@example.com:443`)}?remarks=abc&obfs=none&tls=1&peer=s.example.com`, { xray_transport: "raw", xray_tcp_guise: "none", xray_tls: true, xray_tls_serverName: "s.example.com" }],
 	["TUIC 密码里有冒号", `tuic://${ID}:p%3Aw@example.com:443?pinSHA256=AB#u1`, { singbox_uuid: ID, singbox_password: "p:w", singbox_tls_pinSHA256: "AB" }],
+	["TUIC 带 ECH", `tuic://${ID}:pw@example.com:443?sni=s.example.com&ech=AEX%2BDQBB%3D%3D#u2`, { singbox_ech: true, singbox_ech_config: "AEX+DQBB==" }],
+	["SS HTTPUpgrade（Xray）", `ss://${base64("aes-256-gcm:pw")}@example.com:443?type=httpupgrade&host=h.example.com&path=%2Fa&security=tls#s4`,
+		{ type: "Xray", xray_transport: "httpupgrade", xray_httpupgrade_host: "h.example.com", xray_httpupgrade_path: "/a", xray_tls: true }, { types: { ss_type: "xray" }, missing: ["xray_plugin"] }],
+	["SS HTTPUpgrade（sing-box）", `ss://${base64("aes-256-gcm:pw")}@example.com:443?type=httpupgrade&host=h.example.com&path=%2Fa#s5`,
+		{ type: "sing-box", singbox_transport: "httpupgrade", singbox_httpupgrade_host: "h.example.com", singbox_httpupgrade_path: "/a" }, { types: { ss_type: "sing-box" }, missing: ["singbox_plugin"] }],
 	["WireGuard 地址列表", "wireguard://QUJD%3D@example.com:51820?publickey=UFVC=&address=10.0.0.2/32,2001:db8::2/128#w1", { singbox_wireguard_secret_key: "QUJD=", singbox_wireguard_public_key: "UFVC=", singbox_wireguard_local_address: "10.0.0.2/32,2001:db8::2/128" }]
 ];
-for (const [name, link, want] of CASES) {
-	const page = load(link), names = Object.keys(want);
+for (const [name, link, want, options] of CASES) {
+	const page = load(link, options), names = Object.keys(want);
 	eq(name, [page.status.innerHTML.includes("Import Finished"), ...page.values(...names)], [true, ...Object.values(want)]);
 	eq(name + "：不能把 undefined 写进页面", Object.values(page.controls).filter(item => /undefined|null/.test(String(item.value))).map(item => item.name), []);
 	// 导出后再导入，这些设置不变
-	const again = load(run(page, "buildUrl", null, "passwall", "node1") || "");
+	const again = load(run(page, "buildUrl", null, "passwall", "node1") || "", options);
 	eq(name + "：导出后再导入", again.values(...names), page.values(...names));
 }
 
