@@ -2340,7 +2340,7 @@ function get_node_digest(node)
 end
 
 local function get_name_digest(name)
-	return ("%04x"):format(checksum(name or "") % 65536)
+	return ("%06x"):format(checksum(name or "") % 16777216)
 end
 
 local function get_place(node)
@@ -2360,40 +2360,64 @@ function get_group_names()
 	return groups
 end
 
+local function get_group(node, group_names)
+	return node.type and group_names and group_names[(node.group or ""):lower()]
+end
+
 -- 已删除节点的记录；node 本身是记录时，补上各组后来的变化。group_names 见 get_group_names。
--- digest：账户等的校验值；names：同组用过的备注；twins：同组有重名的节点，为 node 时连类型、地址和端口都相同
+-- digest：账户等的校验值；names：同组用过的备注，见 add_names；twins：同组有重名的节点，为 node 时连类型、地址和端口都相同
 local LOST_KEYS = { ".name", ".type", "add_mode", "type", "remarks", "address", "port", "group", "chain_proxy", "preproxy_node", "to_node", "chain_proxy_sub" }
 function get_lost_record(node, group_names)
 	local record = { digest = node.digest, names = node.names, twins = node.twins }
 	for _, key in ipairs(LOST_KEYS) do record[key] = node[key] end
 	if node[".type"] == "socks" and not node.is_record then record.remarks = i18n.translate("Socks Config") .. " [" .. tostring(node.port) .. "]" end
 	if node.type and not node.is_record then record.digest = get_node_digest(node) end
-	local group = node.type and group_names and group_names[(node.group or ""):lower()]
-	if group then
-		if (group.count[get_place(node)] or 0) > 1 then
-			record.twins = "node"
-		elseif (group.count[node.remarks or ""] or 0) > 1 then
-			record.twins = record.twins or "name"
-		end
-		local names, known = { record.names }, record.names or ""
-		for _, digest in ipairs(group.digests) do
-			if not known:find(digest, 1, true) then names[#names + 1] = digest end
-		end
-		record.names = table.concat(names, ",")
+	local group = get_group(node, group_names)
+	if group and (group.count[get_place(node)] or 0) > 1 then
+		record.twins = "node"
+	elseif group and (group.count[node.remarks or ""] or 0) > 1 then
+		record.twins = record.twins or "name"
 	end
 	return record
 end
 
--- 记录里的节点被删除前后，同组是否有过备注为 name 的节点
-function is_known_name(record, name)
-	return (record.names or ""):find(get_name_digest(name), 1, true) ~= nil
+-- 记录里的 names 是各个备注的校验值，直接相连。一起删除的节点 names 相同，只拆分一次
+local split = {}
+local function split_names(names)
+	if split.names ~= names then
+		split = { names = names, digests = {} }
+		for digest in names:gmatch("%x%x%x%x%x%x") do split.digests[digest] = true end
+	end
+	return split.digests
+end
+
+-- 加上同组现有的备注。每处引用都有一份记录，有的机场又每次更新都换备注，不能无限增长：
+-- 超过上限后只记 "*"，备注换过的节点不再视为同一个，备注没有变的照样能找回
+local MAX_NAMES = 512
+local function add_names(names, group)
+	if names == "*" then return names end
+	local list, known = { names }, split_names(names or "")
+	for _, digest in ipairs(group.digests) do
+		if not known[digest] then list[#list + 1] = digest end
+	end
+	names = table.concat(list)
+	return #names > MAX_NAMES * 6 and "*" or names
+end
+
+-- 同组是否有过备注为 name 的节点；node 是现有的节点，或已删除节点的记录
+function is_known_name(node, name, group_names)
+	local group = get_group(node, group_names)
+	if node.names == "*" or group and group.count[name] then return true end
+	return split_names(node.names or "")[get_name_digest(name)] ~= nil
 end
 
 -- 前置节点、落地节点，以及链路上的目标节点（设了规则级前置，或自己带有前置、落地）被删除时，引用要保留：
 -- 清掉会让流量直连或链路变短，保留则由生成配置时阻断。
 -- 订阅节点每次更新都会换编号，因此另外记下原节点，重新订阅后按记录找回
 function save_lost_node(id, option, node, set, group_names)
-	(set or uci_set_c)(id, option .. "_lost", jsonc.stringify(get_lost_record(node, group_names)))
+	local record, group = get_lost_record(node, group_names), get_group(node, group_names)
+	if group then record.names = add_names(record.names, group) end
+	(set or uci_set_c)(id, option .. "_lost", jsonc.stringify(record))
 end
 
 -- 节点在页面上删除之前调用，记下服务端选用的出口节点。服务端在另一个配置文件里，有改动时在这里保存。is_deleted(id)：节点是否要删除

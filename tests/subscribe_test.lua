@@ -636,6 +636,35 @@ do
 		update("g", N(name, "1")); eq("旧版本的记录：" .. name, heads(), all_heads(want))
 	end
 
+	-- 节点很多、地址都相同、备注全部改过：每一处引用都要跟上，不能因为备注的校验值碰巧相同而漏掉
+	do
+		local function links(suffix)
+			local list = {}
+			for i = 1, 800 do list[i] = N("节点" .. i .. suffix, "1", "k" .. i) end
+			return unpack(list)
+		end
+		world(nil, { u = { type = "sing-box", protocol = "_urltest", remarks = "u", node_add_mode = "manual" }, g = { [".type"] = "subscribe_list", remark = "g", chain_proxy = "1", preproxy_node = "p" } })
+		update("g", links(""))
+		local members = {}
+		api.uci_foreach_c("nodes", function(n) if n.group == "g" then members[#members + 1] = n[".name"] end end)
+		api.uci_set_c("u", "urltest_node", members); update("g", links(" v2"))
+		local count, list = 0, api.uci_get_c("u", "urltest_node")
+		for _, id in ipairs(list) do if api.uci_get_c(id, "remarks"):match("%d+") == api.uci_get_c(id, "uuid"):match("%d+") then count = count + 1 end end
+		eq("八百个节点全部改名", #members .. " " .. #list .. " " .. count, "800 800 800")
+	end
+	-- 每次更新备注都变：记录不会越来越长，备注相同的仍能找回，备注换过的不再确定
+	load({ N("目标", "1") })
+	local longest = 0
+	for i = 1, 60 do
+		local list = {}
+		for n = 1, 80 do list[n] = N(("节点%d 第%d次"):format(n, i), tostring(n + 1)) end
+		update("g", unpack(list))
+		longest = math.max(longest, #api.uci_get_c("m", "preproxy_node_lost"))
+	end
+	eq("记录的长度", longest < 3500, true)
+	update("g", N("新名", "1")); eq("  备注换过", heads(), all_heads("丢失"))
+	update("g", N("目标", "1")); eq("  备注相同", heads(), all_heads("目标@same:1/k"))
+
 	-- 订阅组设了前置时，各处引用都这样处理
 	local chain = { [".type"] = "subscribe_list", remark = "g", chain_proxy = "1", preproxy_node = "p" }
 	world(nil, { t = N("t", "1"), v = N("v", "2"), g = chain }); update("g", N("t", "1"), N("v", "2")); eq("订阅组设了前置", state(), all("t<p"))

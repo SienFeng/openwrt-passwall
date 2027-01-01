@@ -2180,9 +2180,10 @@ end
 local sorted
 local function sort_nodes(nodes)
 	if not sorted or sorted.nodes ~= nodes then
-		sorted = { nodes = nodes, names = {}, places = {} }
+		sorted = { nodes = nodes, names = {}, places = {}, place = {}, digests = {} }
 		for _, node in ipairs(nodes) do
 			local name, place = get_name_key(node), get_place_key(node)
+			sorted.place[node] = place
 			sorted.names[name], sorted.places[place] = sorted.names[name] or {}, sorted.places[place] or {}
 			table.insert(sorted.names[name], node)
 			table.insert(sorted.places[place], node)
@@ -2197,20 +2198,24 @@ end
 local function find_same_node(nodes, current, is_usable)
 	local old, list = api.get_lost_record(current, group_names), sort_nodes(nodes)
 	local place, found, sure = get_place_key(old), {}, false
+	local function is_same(node)
+		list.digests[node] = list.digests[node] or api.get_node_digest(node)
+		return list.digests[node] == old.digest
+	end
 	local same_name = list.names[get_name_key(old)]
 	if same_name then
 		sure = #same_name == 1 and not old.twins
 		for _, node in ipairs(same_name) do
-			if sure or get_place_key(node) == place then found[#found + 1] = node end
+			if sure or list.place[node] == place then found[#found + 1] = node end
 		end
 		sure = sure or #found == 1 and old.twins ~= "node"
 	else
 		for _, node in ipairs(list.places[place] or {}) do
-			if not api.is_known_name(old, node.remarks) then found[#found + 1] = node end
+			if is_same(node) and not api.is_known_name(old, node.remarks, group_names) then found[#found + 1] = node end
 		end
 	end
 	for _, node in ipairs(found) do
-		if (sure or api.get_node_digest(node) == old.digest) and is_usable(node) then return node end
+		if (sure or is_same(node)) and is_usable(node) then return node end
 	end
 end
 
