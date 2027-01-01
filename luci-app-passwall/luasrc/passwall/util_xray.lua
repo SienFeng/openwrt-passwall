@@ -1714,7 +1714,7 @@ function gen_config(var)
 				if bin then
 					local geo_file = (api.uci_get_c("@global_rules[0]", "v2ray_location_asset") or "/usr/share/v2ray/"):match("^(.*)/") .. "/geosite.dat"
 					local gfw_rule
-					if sys.call('"' .. bin .. '" -type geosite -input "' .. geo_file .. '" 2>/dev/null | grep -q "^GFW$"') == 0 then
+					if sys.call(api.util.shellquote(bin) .. " -type geosite -input " .. api.util.shellquote(geo_file) .. ' 2>/dev/null | grep -q "^GFW$"') == 0 then
 						gfw_rule = "geosite:gfw"
 					elseif api.compare_versions(api.get_app_version("geoview"), ">=", "0.2.8") then
 						local output = api.CACHE_PATH .. "/geodata/gfwlist.dat"

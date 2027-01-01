@@ -13,16 +13,18 @@ local function valid_number(value, maximum)
 	return n and n >= 1 and n <= maximum and n % 1 == 0
 end
 
+-- 地址会写进 HAProxy 的配置，也会传给 shell；HAProxy 不支持带接口名的 IPv6 地址，写进去会无法启动
+local function valid_address(address, ipv6)
+	if ipv6 then return address:match("^[%x:.]+$") and api.datatypes.ip6addr(address) end
+	return address:match("^[%w_.-]+$")
+end
+
 local function parse_endpoint(value)
 	-- 兼容旧配置中的 host#port，parseURL 默认将 # 视为 URL 片段。
 	value = value:gsub("#(%d+)$", ":%1")
 	local endpoint = api.parseURL(value)
 	if not endpoint or endpoint.host ~= value or not endpoint.port then return end
-	if value:sub(1, 1) == "[" then
-		if not api.datatypes.ip6addr(endpoint.hostname) then return end
-	elseif not endpoint.hostname:match("^[%w_.-]+$") then
-		return
-	end
+	if not valid_address(endpoint.hostname, value:sub(1, 1) == "[") then return end
 	return endpoint.hostname, endpoint.port
 end
 
@@ -125,8 +127,13 @@ api.uci_foreach_c("haproxy_config", function(t)
 		t.lbweight = string.format("%d", t.lbweight)
 		local server_node = api.uci_get_c(lbss)
 		local hop = (health_check_type == "script_logic") and server_node and (server_node.hysteria_hop or server_node.hysteria2_hop) or nil
-		hop = hop and hop:gsub(":", "-") or nil
+		hop = hop and hop:gsub(":", "-"):gsub("%s", "") or nil
 		if server_node and server_node.address and (server_node.port or hop) then
+			local host = server_node.address:gsub("^%[(.*)%]$", "%1")
+			if not valid_address(host, host:find(":", 1, true)) or not (server_node.port or hop):match("^[%d,-]+$") then
+				log(1, api.i18n.translate("Discard one obviously invalid node."))
+				return
+			end
 			server_remark = server_node.address .. ":" .. (server_node.port or hop)
 			server_address = server_node.address
 			server_port = server_node.port or hop
@@ -233,7 +240,8 @@ listen %s
 
 	local count_M, count_B = 1, 1
 	for i, o in ipairs(listens[port]) do
-		local remark = (o.server_remark or ""):gsub("[%[%]]", "")
+		-- HAProxy 的名称只能用这些字符，端口跳跃有多段时带有逗号
+		local remark = (o.server_remark or ""):gsub("[%[%]]", ""):gsub("[^%w_.:-]", "_")
 		-- 防止重名导致无法运行
 		if tostring(o.backup) ~= "1" then
 			remark = "M" .. count_M .. "-" .. remark
@@ -268,7 +276,7 @@ listen %s
 		write_config("	" .. api.trim(server_conf) .. "\n")
 
 		if o.export and o.export ~= "0" then
-			sys.call(string.format(". /usr/share/%s/utils.sh ; add_ip2route %s %s", appname, o.origin_address, o.export))
+			sys.call(string.format(". /usr/share/%s/utils.sh ; add_ip2route %s %s", appname, api.util.shellquote(o.origin_address), api.util.shellquote(o.export)))
 		end
 
 		log(2, api.i18n.translatef("Node: %s:%s, Weight: %s", o.origin_address, o.origin_port, o.lbweight))

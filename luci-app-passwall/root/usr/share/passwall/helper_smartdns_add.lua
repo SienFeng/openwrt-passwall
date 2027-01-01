@@ -109,8 +109,10 @@ local function get_geosite(list_arg, out_path)
 	if not list_arg or list_arg == "" then return 1, "Site list cannot be empty" end
 	if not out_path or out_path == "" then return 1, "Output path cannot be empty" end
 	local bin = api.finded_com("geoview")
-	local cmd = string.format("%q -type geosite -append=true -input %q -list %q -output %q -lowmem=true",
-		bin, geosite_path, list_arg, out_path)
+	-- 列表名称来自用户的规则，不能用 %q：双引号内的 $() 仍会执行
+	local quote = api.util.shellquote
+	local cmd = string.format("%s -type geosite -append=true -input %s -list %s -output %s -lowmem=true",
+		quote(bin), quote(geosite_path), quote(list_arg), quote(out_path))
 	return api.exec_call(cmd)
 end
 

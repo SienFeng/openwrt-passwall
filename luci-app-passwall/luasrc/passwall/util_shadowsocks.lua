@@ -152,11 +152,12 @@ if arg[1] then
 			if plugin_bin == "shadow-tls" then
 				f:write("export MONOIO_FORCE_LEGACY_DRIVER=1\n")
 			end
-			f:write(plugin_bin .. " $@ &\n")
-			f:write("echo $! > " .. plugin_sh:gsub("%.sh$", ".pid") .. "\n")
+			-- 插件名可能来自订阅，只能作为命令名
+			f:write(api.util.shellquote(plugin_bin) .. ' "$@" &\n')
+			f:write("echo $! > " .. api.util.shellquote((plugin_sh:gsub("%.sh$", ".pid"))) .. "\n")
 			f:write("wait\n")
 			f:close()
-			luci.sys.call("chmod +x " .. plugin_sh)
+			luci.sys.call("chmod +x " .. api.util.shellquote(plugin_sh))
 		end
 	end
 end

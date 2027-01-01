@@ -322,7 +322,9 @@ function add_rule(var)
 		if not fs.access(geosite_path) then return 1, "File geosite.dat not found" end
 		if not list_arg or list_arg == "" then return 1, "Site list cannot be empty" end
 		local bin = api.finded_com("geoview")
-		local cmd = string.format("%q -type geosite -action extract -input %q -list %q -lowmem=true", bin, geosite_path, list_arg)
+		-- 列表名称来自用户的规则，不能用 %q：双引号内的 $() 仍会执行
+		local quote = api.util.shellquote
+		local cmd = string.format("%s -type geosite -action extract -input %s -list %s -lowmem=true", quote(bin), quote(geosite_path), quote(list_arg))
 		local code, out = api.exec_call(cmd)
 		if code ~= 0 then return code, out end
 		for line in out:gmatch("[^\r\n]+") do

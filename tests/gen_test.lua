@@ -1854,5 +1854,36 @@ eq("Hysteria2 服务端沿用旧版本的密码", hy2_auth({ hysteria2_auth_pass
 eq("  选择了用户时不再使用", hy2_auth({ hysteria2_auth_password = "old", users = { "u1" } }), H.encode({ type = "userpass", userpass = { me = person.password } }))
 eq("  都没有时不变", hy2_auth({}), '"没有"')
 
+-- SS 插件由核心执行一个脚本来启动。插件名可能来自订阅，只能作为命令名，不能带入其他命令
+do
+	local dir = os.tmpname()
+	os.remove(dir)
+	os.execute("mkdir -p " .. dir)
+	local script, mark = dir .. "/n_plugin.sh", dir .. "/mark"
+	local function run(plugin)
+		H.load({ n = { type = "SS-Rust", address = host("n"), port = "443", method = "aes-128-gcm", password = "p", plugin = plugin, plugin_opts = "obfs=http" } })
+		local sys = require "luci.sys"
+		local old_parse, old_call = api.jsonc.parse, sys.call
+		api.jsonc.parse = function() return { node = "n", local_socks_port = "1070", plugin_sh = script } end
+		sys.call = function(cmd) return os.execute(cmd) end
+		setfenv(assert(loadfile("luci-app-passwall/luasrc/passwall/util_shadowsocks.lua")), setmetatable({ arg = { "gen_config", "{}" }, print = function() end, module = function() end, luci = { sys = sys } }, { __index = _G }))()
+		api.jsonc.parse, sys.call = old_parse, old_call
+		os.execute(("cd %s && PLUGIN_DIR=%s sh -c '. ./n_plugin.sh' sh 'a b' >/dev/null 2>&1"):format(dir, dir))
+	end
+	local function read(path) local f = io.open(path); local text = f and f:read("*a"); if f then f:close() end return text end
+	local f = io.open(dir .. "/obfs-local", "w"); f:write(('#!/bin/sh\necho "$#:$1:$SS_PLUGIN_OPTIONS" > %s\n'):format(mark)); f:close()
+	os.execute("chmod +x " .. dir .. "/obfs-local")
+	run(dir .. "/obfs-local")
+	eq("SS 插件照常启动，参数原样传入", read(mark), "1:a b:\n")
+	os.remove(mark)
+	for name, plugin in pairs({ ["分号"] = "obfs-local;touch mark #", ["命令替换"] = "$(touch mark)", ["反引号"] = "`touch mark`", ["换行"] = "x\ntouch mark\n", ["引号"] = "x'; touch mark; '" }) do
+		run(plugin)
+		eq("SS 插件名中的" .. name .. "不会执行", read(mark), nil)
+		os.remove(mark)
+	end
+	for _, name in ipairs({ "n_plugin.sh", "n_plugin.pid", "obfs-local" }) do os.remove(dir .. "/" .. name) end
+	os.remove(dir)
+end
+
 print(("gen_test: %d 项，失败 %d"):format(total, failed))
 os.exit(failed == 0 and 0 or 1)
