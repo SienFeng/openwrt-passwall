@@ -65,27 +65,32 @@ jobs:
 
   build:
     needs: test
+    timeout-minutes: 30
     if: needs.test.outputs.publish == 'true'
     runs-on: ubuntu-26.04
     strategy:
-      # 下载编译工具偶尔会失败，不连带取消其他系统，只需重跑失败的那个
+      # 下载软件清单偶尔会失败，不连带取消其他系统，只需重跑失败的那个
       fail-fast: false
       matrix:
         include:
-          - { arch: x86_64-21.02.7, ver: "22.03-" }
-          # 24.10.x 各镜像写死了一台要密码的内部服务器，无法下载编译工具；分支镜像用公开地址
-          - { arch: x86_64-openwrt-24.10, ver: "23.05-24.10" }
-          - { arch: x86-64-SNAPSHOT, ver: "25.12+" }
+          # 插件与处理器架构无关，三组只是系统版本不同
+          - { sdk: x86_64-21.02.7, ver: "22.03-" }
+          - { sdk: x86_64-24.10.8, ver: "23.05-24.10" }
+          - { sdk: x86_64-25.12.6, ver: "25.12+" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: 写入版本号
         env:
           VERSION: ${{ needs.test.outputs.version }}
         run: sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=${VERSION%-*}/; s/^PKG_RELEASE:=.*/PKG_RELEASE:=${VERSION##*-}/" luci-app-passwall/Makefile
-      - uses: openwrt/gh-action-sdk@f5813d30eeef3534b58ac7e79c5d8842b6035434
+      - name: 打包
         env:
-          ARCH: ${{ matrix.arch }}
-          PACKAGES: luci-app-passwall
+          SDK: ${{ matrix.sdk }}
+        run: |
+          # 镜像里的用户是 1000，完成后还原
+          sudo chown -R 1000:1000 .
+          docker run --rm -v "$PWD:/feed" "ghcr.io/openwrt/sdk:$SDK" bash /feed/.github/scripts/build.sh
+          sudo chown -R "$(id -u):$(id -g)" .
       - name: 收集安装包
         env:
           VER: ${{ matrix.ver }}
