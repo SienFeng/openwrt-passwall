@@ -10,27 +10,33 @@ local function deep(v)
 	return r
 end
 
-local function encode(v)
+-- 与真实的 luci.jsonc 一致：空表写成数组，数组中的空位写成 null，同一张表第二次出现时也写成 null
+local function encode(v, seen)
 	local t = type(v)
 	if t == "string" then
 		return '"' .. v:gsub('[%c"\\]', function(c) return ("\\u%04x"):format(c:byte()) end) .. '"'
+	elseif t == "nil" then
+		return "null"
 	elseif t ~= "table" then
 		return tostring(v)
 	end
-	-- 空表写成数组，与 luci.jsonc 一致
-	if next(v) == nil then return "[]" end
-	local out = {}
-	if #v > 0 then
-		for i, x in ipairs(v) do out[i] = encode(x) end
+	seen = seen or {}
+	if seen[v] then return "null" end
+	seen[v] = true
+	local out, keys, size = {}, {}, 0
+	for k in pairs(v) do
+		keys[#keys + 1] = k
+		size = size and type(k) == "number" and k > 0 and k % 1 == 0 and math.max(size, k)
+	end
+	if size then
+		for i = 1, size do out[i] = encode(v[i], seen) end
 		return "[" .. table.concat(out, ",") .. "]"
 	end
-	local keys = {}
-	for k in pairs(v) do keys[#keys + 1] = k end
 	table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
-	for i, k in ipairs(keys) do out[i] = encode(tostring(k)) .. ":" .. encode(v[k]) end
+	for i, k in ipairs(keys) do out[i] = encode(tostring(k)) .. ":" .. encode(v[k], seen) end
 	return "{" .. table.concat(out, ",") .. "}"
 end
-H.encode = encode
+function H.encode(v) return encode(v) end
 
 local last
 local cursor = {}

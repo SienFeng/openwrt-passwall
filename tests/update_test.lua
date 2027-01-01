@@ -69,6 +69,10 @@ local BOTH = "luci-app-passwall=23.05-24.10_luci-app-passwall_26.12.26.ipk luci-
 eq("按内核选安装包和语言包，主程序在前", names(r.packages), BOTH)
 eq("各版本带有自己的安装包", names(r.releases[2].packages) .. " " .. r.releases[2].packages[1].browser_download_url:match("/download/([^/]+)/"), BOTH .. " 26.12.26-101")
 eq("两个版本都可安装", count(digests), 4)
+do
+	local text = H.encode(r)
+	eq("写成 JSON 后最新版本和各版本都带有安装包", select(2, text:gsub('"packages":%[{', "")) .. " " .. tostring(text:match("null")), "3 nil")
+end
 eq("清单请求验证证书", (" " .. requests[1]):match("%s%-%a*k") or requests[1]:match("%-%-insecure"), nil)
 eq("清单请求只允许 HTTPS", requests[1]:find("--proto =https", 1, true) ~= nil, true)
 eq("新旧版本的标记", tostring(r.releases[1].newer) .. "," .. tostring(r.releases[2].newer), "true,false")

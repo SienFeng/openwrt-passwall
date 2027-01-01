@@ -1762,7 +1762,8 @@ function to_check_self()
 		code = 0, has_update = compare_versions(local_version, "<", latest.version),
 		local_version = local_version, remote_version = latest.version, xray_version = xray_version,
 		html_url = latest.html_url, need_xray = latest.need_xray,
-		packages = latest.packages, releases = releases
+		-- 必须另外复制一份：同一张表第二次出现时，luci.jsonc 写成 null
+		packages = clone(latest.packages), releases = releases
 	}
 end
 

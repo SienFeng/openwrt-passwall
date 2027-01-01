@@ -75,6 +75,8 @@ local function gen(sections, node, extra)
 	end
 	eq("标签不重复 " .. node, dup, nil)
 	eq("引用不悬空 " .. node, dangling, nil)
+	-- 同一张表用在两处时，路由器上第二处会写成 null
+	eq("没有空值 " .. node, json:match("[%[:,]null"), nil)
 	-- 空的入口列表会匹配所有入口；分组的入口规则前面不能有会匹配到它的规则
 	local empty, open, late
 	for _, r in ipairs((conf.routing or conf.route or {}).rules or {}) do
